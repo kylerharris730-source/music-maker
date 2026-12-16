@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "music-maker": {
+      "command": "node",
+      "args": ["mcp/server.mjs"]
+    }
+  }
+}

@@ -1,0 +1,527 @@
+// The Claude interface, inside the app: each tool Claude calls (through the
+// MCP server, mcp/server.mjs, and the desktop window's local port) runs here
+// against the song that is open, as one undo step named "Claude: …", so you see
+// every change as it happens and one Ctrl+Z takes it back.
+//
+// Times are in beats (quarter notes) from the song's start; bar 1 starts at
+// beat 0. Pitches are numbers (60 = C4) or names ("C4", "F#3", "Bb2").
+import type { AppState } from '../ui/state';
+import { soundOf } from '../ui/state';
+import type { Sound } from '../library';
+import type { Command } from '../song/commands.ts';
+import { audioSound, beatsPerBar, drumSound, findRegion, findTrack, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound } from '../song/model.ts';
+import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
+import { balance, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
+import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, pitchName } from '../song/analysis.ts';
+import { measureSong } from '../audio/measure.ts';
+import { songEnd } from '../audio/render.ts';
+import { effectPresets, effects, masterParams, trackParams } from '../audio/params.ts';
+import { drumParts, kickPresets, kitPart } from '../audio/drums.ts';
+import { exportToGame } from '../ui/export';
+import type { Session } from '../ui/songs';
+import { files } from '../storage';
+
+type Args = Record<string, any>;
+
+export interface BridgeContext {
+  state: AppState;
+  session: Session;
+  firstSound: () => TrackSound;
+  openEditor: (regionId: number) => void;
+}
+
+export class ClaudeBridge {
+  private c: BridgeContext;
+  constructor(c: BridgeContext) { this.c = c; }
+
+  private get state() { return this.c.state; }
+  private get song() { return this.c.state.song; }
+
+  async call(tool: string, args: Args = {}): Promise<unknown> {
+    const fn = (this.tools as Record<string, (a: Args) => unknown>)[tool];
+    if (!fn) throw new Error(`No tool called ${tool}. Tools: ${Object.keys(this.tools).join(', ')}`);
+    return await fn.call(this, args ?? {});
+  }
+
+  // ---- helpers ------------------------------------------------------------------------
+
+  private bar() { return beatsPerBar(this.song); }
+  private where(beat: number) {
+    const bar = this.bar();
+    const b = Math.floor(beat / bar + 1e-9);
+    const within = Math.round((beat - b * bar) * 1000) / 1000;
+    return within ? `bar ${b + 1} + ${within} beats` : `bar ${b + 1}`;
+  }
+
+  private track(ref: unknown): Track {
+    const song = this.song;
+    if (typeof ref === 'number') { const t = findTrack(song, ref); if (t) return t; }
+    if (typeof ref === 'string') {
+      const t = song.tracks.find(x => x.name.toLowerCase() === ref.toLowerCase()) ?? (Number.isInteger(Number(ref)) ? findTrack(song, Number(ref)) : null);
+      if (t) return t;
+    }
+    throw new Error(`No track ${JSON.stringify(ref)}. Tracks: ${song.tracks.map(t => `${t.id} “${t.name}”`).join(', ') || 'none'}`);
+  }
+
+  private sound(name: string): TrackSound {
+    const n = String(name).replace(/\s+/g, ' ').trim().toLowerCase();
+    const s: Sound | undefined = this.state.sounds.find(x => x.name.toLowerCase() === n)
+      ?? this.state.sounds.find(x => (x.yamaha ?? '').toLowerCase() === n || (x.original ?? '').toLowerCase() === n);
+    if (!s) {
+      const near = this.state.sounds.filter(x => x.name.toLowerCase().includes(n.split(' ')[0])).slice(0, 8).map(x => x.name);
+      throw new Error(`No sound called “${name}”.${near.length ? ` Close: ${near.join(', ')}.` : ''} List them with the sounds tool.`);
+    }
+    return soundOf(s);
+  }
+
+  // Start of a part: start (beats) or bar (1-based), plus beat within the bar.
+  private startOf(a: Args): number {
+    if (a.start !== undefined) return Number(a.start);
+    if (a.bar !== undefined) return (Number(a.bar) - 1) * this.bar() + Number(a.beat ?? 0);
+    return 0;
+  }
+
+  // Runs commands as one undo step, "Claude: label". Returns what they created.
+  private step(label: string, body: (run: (cmd: Command) => number | undefined) => void): (number | undefined)[] {
+    const h = this.state.history;
+    const created: (number | undefined)[] = [];
+    h.begin(`Claude: ${label}`);
+    try {
+      body(cmd => { const id = h.do(cmd); created.push(id); return id; });
+      h.commit();
+    } catch (err) {
+      h.cancel();
+      throw err;
+    }
+    this.state.toast(`Claude: ${label}`);
+    return created;
+  }
+
+  private notesIn(list: Args[]): { pitch: number; start: number; length: number; velocity: number }[] {
+    if (!Array.isArray(list)) throw new Error('notes must be a list of { pitch, start, length, velocity? }');
+    return list.map((n, i) => {
+      const start = Number(n.start), length = Number(n.length ?? n.len ?? n.duration);
+      if (!Number.isFinite(start) || start < 0) throw new Error(`Note ${i}: start must be a number of beats from the region's start`);
+      if (!Number.isFinite(length) || length <= 0) throw new Error(`Note ${i}: length must be a positive number of beats`);
+      const velocity = n.velocity === undefined ? 96 : Math.round(Number(n.velocity));
+      return { pitch: parsePitch(n.pitch ?? n.note), start, length, velocity: Math.max(1, Math.min(127, velocity)) };
+    });
+  }
+
+  private sample(ref: unknown): SampleInfo {
+    const list = this.song.samples;
+    const s = typeof ref === 'number' || /^\d+$/.test(String(ref)) ? list.find(x => x.id === Number(ref))
+      : list.find(x => x.name.toLowerCase() === String(ref ?? '').toLowerCase());
+    if (!s) throw new Error(`No sample ${JSON.stringify(ref)}. Samples: ${list.map(x => `${x.id} “${x.name}”`).join(', ') || 'none (import one with samples action "import")'}`);
+    return s;
+  }
+  private audioOf(s: SampleInfo): SampleAudio {
+    const a = samples.get(s.file);
+    if (!a) throw new Error(`The sample “${s.name}” is not loaded (its file may be missing)`);
+    return a;
+  }
+  // A stretch of a sample in frames, from seconds.
+  private span(a: Args, audio: SampleAudio): [number, number] {
+    const from = Math.max(0, Math.round(Number(a.start_s ?? 0) * sampleRate));
+    const to = Math.min(audio.frames, a.end_s !== undefined ? Math.round(Number(a.end_s) * sampleRate) : audio.frames);
+    if (to - from < 64) throw new Error('That stretch is too short');
+    return [from, to];
+  }
+  private secs(frames: number) { return Math.round(frames / sampleRate * 1000) / 1000; }
+
+  private samplerSummary(t: Track) {
+    const s = t.sampler!;
+    const info = s.sample !== null ? this.song.samples.find(x => x.id === s.sample) : undefined;
+    return {
+      mode: s.mode, sample: info ? `${info.id} “${info.name}”` : null,
+      ...(s.mode === 'chop'
+        ? { pads: s.slices.map((x, i) => `${i + 1} (${pitchName(padNote + i)}): ${this.secs(x.start)}-${this.secs(x.end)}s${x.pitch ? ` ${x.pitch > 0 ? '+' : ''}${x.pitch}st` : ''}${x.gainDb ? ` ${x.gainDb}dB` : ''}${x.reverse ? ' rev' : ''}`), oneShot: s.oneShot, choke: s.choke }
+        : { start_s: this.secs(s.start), end_s: this.secs(s.end), root: pitchName(s.root), tune: s.tune, loop: s.loop ? `${this.secs(s.loopStart)}-${this.secs(s.loopEnd)}s` : false, reverse: s.reverse, choke: s.choke }),
+      gainDb: s.gainDb, envelope: { attack: s.attack, decay: s.decay, sustain: s.sustain, release: s.release },
+    };
+  }
+
+  private summary(song: Song) {
+    const bar = beatsPerBar(song);
+    const notes = heardNotes(song);
+    const key = detectKey(notes);
+    const chords = chordsByBar(song, notes);
+    return {
+      title: song.title, tempo: song.tempo, timeSignature: song.timeSignature.join('/'), beatsPerBar: bar,
+      lengthBars: songEnd(song) / bar, key: key?.name ?? null,
+      loop: song.loop.on ? { bars: `${+(song.loop.start / bar + 1).toFixed(3)}-${+(song.loop.end / bar).toFixed(3)}`, start: song.loop.start, end: song.loop.end } : 'off',
+      markers: song.markers.map(m => ({ id: m.id, name: m.name, beat: m.beat, at: this.where(m.beat) })),
+      master: song.master,
+      tracks: song.tracks.map(t => ({
+        id: t.id, name: t.name, kind: t.kind,
+        sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
+        ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
+        volumeDb: t.volumeDb, pan: t.pan, ...(t.mute ? { mute: true } : {}), ...(t.solo ? { solo: true } : {}),
+        ...(Object.keys(t.fx).length ? { fx: t.fx } : {}), ...(t.kind === 'drums' && Object.keys(t.kit).length ? { kit: t.kit } : {}),
+        ...(t.automation.length ? { automation: t.automation.map(l => `${l.param} (${l.points.length} points${l.on ? '' : ', off'})`) } : {}),
+        regions: t.regions.map(r => {
+          const pitches = r.notes.map(n => n.pitch);
+          return {
+            id: r.id, name: r.name || undefined, start: r.start, length: r.length, ...(r.loopLength < r.length ? { loopLength: r.loopLength } : {}),
+            bars: `${+(r.start / bar + 1).toFixed(3)}-${+(regionEnd(r) / bar).toFixed(3)}`,
+            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, seconds: Math.round(r.length * 60 / song.tempo * 1000) / 1000 } } : { notes: r.notes.length }),
+            ...(pitches.length ? { range: `${pitchName(Math.min(...pitches))}-${pitchName(Math.max(...pitches))}` } : {}),
+          };
+        }),
+      })),
+      ...(song.samples.length ? { samples: song.samples.map(s => ({ id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, ...(s.source ? { source: s.source } : {}) })) } : {}),
+      chordsByBar: chords.map((c, i) => `${i + 1}:${c || '-'}`).join(' '),
+      undo: this.state.history.undoLabel || null,
+      units: 'start/length in beats (quarter notes) from the song start; bar 1 starts at beat 0. Pitches: 60 = C4.',
+    };
+  }
+
+  // ---- the tools ------------------------------------------------------------------------
+
+  readonly tools = {
+    song(this: ClaudeBridge) {
+      return this.summary(this.song);
+    },
+
+    notes(this: ClaudeBridge, a: Args) {
+      const found = findRegion(this.song, Number(a.region));
+      if (!found) throw new Error(`No region ${a.region}`);
+      const r = found.region;
+      return {
+        region: r.id, track: found.track.name, start: r.start, length: r.length, loopLength: r.loopLength, quantize: r.quantize,
+        notes: r.notes.map(n => ({ id: n.id, pitch: pitchName(n.pitch), start: n.start, length: n.length, velocity: n.velocity })),
+        ...(r.controls.length ? { controls: r.controls } : {}),
+        units: 'note start is in beats from the region start',
+      };
+    },
+
+    write_part(this: ClaudeBridge, a: Args) {
+      const bar = this.bar();
+      const notes = this.notesIn(a.notes ?? []);
+      const start = this.startOf(a);
+      const last = Math.max(0, ...notes.map(n => n.start + n.length));
+      const length = a.length !== undefined ? Number(a.length) : a.bars !== undefined ? Number(a.bars) * bar : Math.max(bar, Math.ceil(last / bar - 1e-9) * bar);
+      if (!(length > 0)) throw new Error('length must be positive');
+      let trackId: number | undefined;
+      const label = a.label ?? '';
+      const created = this.step(label || 'write a part', run => {
+        if (a.new_track) {
+          const nt = a.new_track as Args;
+          const drums = nt.kind === 'drums' || nt.sound === '808' || nt.sound === 'drums';
+          trackId = run({ type: 'addTrack', kind: drums ? 'drums' : 'instrument', sound: drums ? drumSound : this.sound(nt.sound ?? 'E.PIANO 1'), name: nt.name });
+          if (trackId === undefined) throw new Error('Could not add the track');
+          if (nt.volumeDb !== undefined || nt.pan !== undefined) run({ type: 'updateTrack', id: trackId, props: { ...(nt.volumeDb !== undefined ? { volumeDb: Number(nt.volumeDb) } : {}), ...(nt.pan !== undefined ? { pan: Number(nt.pan) } : {}) } });
+        } else {
+          trackId = this.track(a.track).id;
+        }
+        if (a.replace) {
+          const t = findTrack(this.state.history.song, trackId)!;
+          const hit = t.regions.filter(r => r.start < start + length - 1e-9 && regionEnd(r) > start + 1e-9).map(r => r.id);
+          if (hit.length) run({ type: 'removeRegions', ids: hit });
+        }
+        run({
+          type: 'addRegion', trackId,
+          region: { name: a.name ?? '', start, length, loopLength: a.loop_length !== undefined ? Number(a.loop_length) : length, notes, ...(a.quantize ? { quantize: a.quantize } : {}) },
+        });
+      });
+      const regionId = created.at(-1)!;
+      const t = findTrack(this.song, trackId!)!;
+      this.c.openEditor(regionId);
+      return { track: { id: t.id, name: t.name }, region: regionId, start, length, at: this.where(start), notes: notes.length, undo: this.state.history.undoLabel };
+    },
+
+    edit(this: ClaudeBridge, a: Args) {
+      const commands = a.commands as Args[];
+      if (!Array.isArray(commands) || !commands.length) throw new Error('commands must be a non-empty list');
+      const label = String(a.label ?? `${commands.length} edit${commands.length === 1 ? '' : 's'}`);
+      const created = this.step(label, run => {
+        const ids: (number | undefined)[] = [];
+        commands.forEach((raw, i) => {
+          // "$2" stands for the id created by command 2 of this list.
+          const cmd = JSON.parse(JSON.stringify(raw), (_k, v) => {
+            if (typeof v === 'string' && /^\$\d+$/.test(v)) {
+              const id = ids[Number(v.slice(1))];
+              if (id === undefined) throw new Error(`Command ${i}: ${v} created nothing`);
+              return id;
+            }
+            return v;
+          }) as Args;
+          if (cmd.soundName !== undefined) {
+            if (cmd.type === 'addTrack' && (cmd.kind === 'drums' || cmd.soundName === '808')) cmd.sound = drumSound;
+            else cmd.sound = this.sound(cmd.soundName);
+            delete cmd.soundName;
+          }
+          if (cmd.type === 'addTrack' && cmd.kind === 'drums' && !cmd.sound) cmd.sound = drumSound;
+          if (cmd.type === 'addTrack' && cmd.kind === 'sampler' && !cmd.sound) cmd.sound = samplerSound;
+          if (cmd.type === 'addTrack' && cmd.kind === 'audio' && !cmd.sound) cmd.sound = audioSound;
+          // Sampler positions may be given in seconds: values.seconds = true.
+          if (cmd.type === 'setSampler' && cmd.values?.seconds) {
+            const v = cmd.values;
+            delete v.seconds;
+            const f = (x: unknown) => Math.round(Number(x) * sampleRate);
+            for (const k of ['start', 'end', 'loopStart', 'loopEnd']) if (v[k] !== undefined) v[k] = f(v[k]);
+            if (Array.isArray(v.slices)) v.slices = v.slices.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end) }));
+          }
+          if (cmd.type === 'setSampler' && cmd.values?.root !== undefined) cmd.values.root = parsePitch(cmd.values.root);
+          if (cmd.type === 'addNotes' || (cmd.type === 'addRegion' && cmd.region?.notes)) {
+            const target = cmd.type === 'addNotes' ? cmd : cmd.region;
+            target.notes = this.notesIn(target.notes);
+          }
+          if (cmd.type === 'updateNotes') for (const ch of cmd.changes ?? []) if (ch.pitch !== undefined) ch.pitch = parsePitch(ch.pitch);
+          try { ids.push(run(cmd as Command)); } catch (err) { throw new Error(`Command ${i} (${cmd.type}): ${(err as Error).message}`); }
+        });
+      });
+      return { created: created.map((id, i) => id === undefined ? null : { command: i, id }).filter(Boolean), undo: this.state.history.undoLabel };
+    },
+
+    sounds(this: ClaudeBridge, a: Args) {
+      const q = String(a.query ?? '').toLowerCase();
+      const list = this.state.sounds.filter(s => (!a.category || s.category.toLowerCase() === String(a.category).toLowerCase())
+        && (!q || s.name.toLowerCase().includes(q) || (s.yamaha ?? '').toLowerCase().includes(q) || s.category.toLowerCase().includes(q)));
+      const by: Record<string, string[]> = {};
+      for (const s of list) (by[s.category] ??= []).push(s.name + (s.yamaha && s.yamaha !== s.name ? ` (=${s.yamaha})` : ''));
+      return { count: list.length, byCategory: by, drums: 'Drum tracks use the 808 kit: addTrack with kind "drums".' };
+    },
+
+    controls(this: ClaudeBridge) {
+      const info = this.state.engine.info;
+      const spec = (p: typeof trackParams[number]) => ({ key: p.key, name: p.name, min: p.min, max: p.max, default: p.def, ...(p.unit ? { unit: p.unit } : {}), ...(p.options ? { options: p.options } : {}), ...(p.choices ? { choices: p.choices } : {}) });
+      return {
+        track: trackParams.filter(p => p.key !== 'trim' && p.key !== 'mute').map(spec),
+        effects: effects.map(e => ({ id: e.id, name: e.name, keys: e.keys })),
+        effectPresets: effectPresets.map(p => ({ name: p.name, values: p.values })),
+        master: masterParams.map(spec),
+        drums: {
+          notes: drumParts.map(d => `${d.name} ${d.note}${d.notes.length > 1 ? ` (also ${d.notes.filter(n => n !== d.note).join(', ')})` : ''}`),
+          parts: [...drumParts.map(d => d.part), kitPart].map(part => ({
+            part, name: part === kitPart ? 'Whole kit' : drumParts[part].name,
+            params: info.drumParams[part].filter(p => p.name !== 'Dly').map(p => `${part}.${p.index} ${p.name} 0-${p.max}${p.options ? ` [${p.options.join(', ')}]` : ''}`),
+          })),
+          kickPresets: kickPresets.map(p => ({ name: p.name, hint: p.hint, kit: Object.fromEntries(p.values.map((v, i) => [`0.${i}`, v])) })),
+        },
+        commands: 'edit takes a list of these: setSong{tempo,timeSignature,title}, setLoop{on,start,end}, addMarker{beat,name}, updateMarker, removeMarker{id}, '
+          + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange}}, '
+          + 'setTrackSound{id,soundName}, addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing}}}, '
+          + 'updateRegion{id,props:{name,start,length,loopLength,quantize,trackId}}, removeRegions{ids}, splitRegion{id,beat}, '
+          + 'addNotes{regionId,notes}, updateNotes{regionId,changes:[{id,pitch?,start?,length?,velocity?}]}, removeNotes{regionId,ids}, '
+          + 'setControls{regionId,kind:sustain|bend|mod,from,to,points:[{beat,value}]}, setTrackParams{id,values:{key:value|null},reset?}, '
+          + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation{id,param,points:[{beat,value}],on?}, removeAutomation{id,param}. '
+          + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
+          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release, seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). `
+          + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb}}} on an audio track; updateRegion props.audio trims. '
+          + '"$n" in a later command stands for the id command n created.',
+      };
+    },
+
+    async analyze(this: ClaudeBridge, a: Args) {
+      const song = this.song;
+      const bar = beatsPerBar(song);
+      const start = a.start_bar !== undefined ? (Number(a.start_bar) - 1) * bar : 0;
+      const end = a.end_bar !== undefined ? Number(a.end_bar) * bar : songEnd(song);
+      const notes = heardNotes(song).filter(n => n.end > start && n.start < end);
+      const key = detectKey(notes);
+      const out: Record<string, unknown> = {
+        range: `bars ${start / bar + 1}-${end / bar}`,
+        key: key ? { name: key.name, confidence: key.confidence } : null,
+        outOfKey: key ? outOfKey(song, key, notes) : [],
+        clashes: findClashes(song, notes, Number(a.clashes ?? 20)),
+      };
+      if (a.audio !== false) out.audio = await measureSong(this.state.engine.module, song, { start, end }, 400);
+      return out;
+    },
+
+    // Samples: import, look, chop.
+    async samples(this: ClaudeBridge, a: Args) {
+      const st = this.state;
+      const action = String(a.action ?? 'list');
+      if (action === 'list') {
+        return {
+          samples: this.song.samples.map(s => ({
+            id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, source: s.source ?? null,
+            loaded: samples.has(s.file),
+            usedBy: this.song.tracks.filter(t => t.sampler?.sample === s.id || t.regions.some(r => r.audio?.sample === s.id)).map(t => t.name),
+          })),
+        };
+      }
+      if (action === 'browse') {
+        const list = await files.listAudio(String(a.folder ?? ''));
+        return { count: list.length, files: list.slice(0, Number(a.limit ?? 300)).map(f => ({ path: f.path, kb: Math.round(f.bytes / 1024) })) };
+      }
+      if (action === 'import') {
+        const paths = (Array.isArray(a.paths) ? a.paths : [a.path]).filter(Boolean).map(String);
+        if (!paths.length) throw new Error('Give path (or paths): the full path of an audio file');
+        const read = await Promise.all(paths.map(p => files.readAudio(p)));
+        const to = String(a.to ?? 'audio');
+        if (to === 'sampler') {
+          const track = a.track !== undefined ? this.track(a.track).id : null;
+          const id = await st.sampling.toSampler(read[0], track, a.mode === 'classic' ? 'classic' : 'chop');
+          const t = findTrack(this.song, id)!;
+          st.selectTrack(id);
+          st.history.setView({ panel: 'sound' });
+          return { track: { id, name: t.name }, sampler: this.samplerSummary(t), undo: st.history.undoLabel };
+        }
+        if (to === 'pool') {
+          const out = [];
+          for (const f of read) {
+            const audio = await st.sampling.decode(f.bytes);
+            const name = String(a.name ?? f.name.replace(/\.[^.]+$/, ''));
+            const add = await st.sampling.store(audio, name, f.name);
+            const id = st.do(add, `Claude: add sample ${f.name}`);
+            out.push({ id, name, seconds: this.secs(audio.frames) });   // the name it is stored (and found) by
+          }
+          return { samples: out };
+        }
+        const beat = this.startOf(a);
+        const track = a.track !== undefined ? this.track(a.track).id : undefined;
+        const regions = await st.sampling.toTimeline(read, beat, track);
+        return { regions: regions.map(id => { const f = findRegion(this.song, id)!; return { id, track: f.track.name, trackId: f.track.id, start: f.region.start, length: f.region.length, at: this.where(f.region.start) }; }), undo: st.history.undoLabel };
+      }
+      if (action === 'analyze') {
+        const s = this.sample(a.sample);
+        const audio = this.audioOf(s);
+        const [from, to] = this.span(a, audio);
+        const hits = onsets(audio, from, to);
+        const top = strongest(hits, padCount);
+        return {
+          sample: { id: s.id, name: s.name }, from_s: this.secs(from), to_s: this.secs(to), channels: audio.channels.length,
+          ...levels(audio, from, to), pitch: mainPitch(audio, from, to), tempoBpm: tempoOf(hits, (to - from) / sampleRate),
+          ...balance(audio, from, to),
+          hits: hits.slice(0, Number(a.max_hits ?? 64)).map(h => ({ s: Math.round(h.seconds * 1000) / 1000, strength: Math.round(h.strength * 100) / 100 })),
+          hitCount: hits.length,
+          strongest16_s: top.map(h => Math.round(h.seconds * 1000) / 1000),
+          note: 'Seconds are from the sample start. strength is relative to the strongest hit here (1).',
+        };
+      }
+      if (action === 'chop') {
+        const t = this.track(a.track);
+        if (t.kind !== 'sampler' || !t.sampler || t.sampler.sample === null) throw new Error('chop needs a sampler track with a sample');
+        const audio = this.audioOf(this.sample(t.sampler.sample));
+        const [from, to] = this.span(a, audio);
+        let slices;
+        if (Array.isArray(a.at_s)) slices = slicesAt(a.at_s.map((x: number) => Math.round(Number(x) * sampleRate)), to);
+        else if (a.how === 'even') slices = evenSlices(from, to, Math.min(padCount, Number(a.count ?? padCount)));
+        else slices = slicesAt(strongest(onsets(audio, from, to), Math.min(padCount, Number(a.count ?? padCount))).map(h => h.frame), to);
+        this.step(String(a.label ?? 'chop'), run => run({ type: 'setSampler', id: t.id, values: { mode: 'chop', slices } }));
+        return { sampler: this.samplerSummary(findTrack(this.song, t.id)!), undo: st.history.undoLabel };
+      }
+      if (action === 'picture') {
+        const s = this.sample(a.sample);
+        const audio = this.audioOf(s);
+        const [from, to] = this.span(a, audio);
+        const width = Math.max(200, Math.min(1600, Number(a.width ?? 1000))), height = Math.max(100, Math.min(800, Number(a.height ?? 360)));
+        const kind = a.kind === 'waveform' ? 'waveform' : 'spectrogram';
+        const overlay = a.track !== undefined ? this.track(a.track).sampler : undefined;
+        const data = await picture(audio, from, to, width, height, kind, overlay?.mode === 'chop' ? overlay.slices : []);
+        return {
+          image: { data, mimeType: 'image/png' },
+          about: `${kind} of “${s.name}” from ${this.secs(from)} s to ${this.secs(to)} s, ${width}×${height}. `
+            + (kind === 'spectrogram' ? 'Time left to right; frequency up, on a log scale from 30 Hz to 20 kHz with lines at C2, C4, C6, C8 and 10 kHz; brighter is louder (80 dB range). ' : 'Time left to right; amplitude up and down. ')
+            + 'Tick marks along the bottom are labelled in seconds.' + (overlay?.mode === 'chop' ? ' Coloured lines numbered 1-16 are the pads\' slice starts.' : ''),
+        };
+      }
+      throw new Error('action is one of list, import, analyze, picture, chop, browse');
+    },
+
+    transport(this: ClaudeBridge, a: Args) {
+      const s = this.state, bar = this.bar();
+      if (a.loop === false) s.do({ type: 'setLoop', on: false }, 'Loop off');
+      else if (a.loop) s.do({ type: 'setLoop', on: true, start: (Number(a.loop.start_bar) - 1) * bar, end: Number(a.loop.end_bar) * bar }, 'Loop range');
+      if (a.bar !== undefined || a.beat !== undefined) s.setPlayhead(a.bar !== undefined ? (Number(a.bar) - 1) * bar : Number(a.beat));
+      if (a.action === 'play' && !s.engine.playing) s.play();
+      if (a.action === 'stop' && s.engine.playing) s.stop();
+      return { playing: s.engine.playing, at: this.where(s.playhead), loop: s.song.loop };
+    },
+
+    undo(this: ClaudeBridge, a: Args) {
+      const h = this.state.history;
+      const label = a.redo ? h.redoLabel : h.undoLabel;
+      if (a.redo) h.redo(); else h.undo();
+      return { [a.redo ? 'redid' : 'undid']: label || null, undoNext: h.undoLabel || null };
+    },
+
+    async songs(this: ClaudeBridge, a: Args) {
+      const session = this.c.session;
+      if (a.action === 'new') {
+        const song = newSong(String(a.title ?? 'Claude song'));
+        if (a.tempo) song.tempo = Math.min(maxTempo, Math.max(minTempo, Number(a.tempo)));
+        if (a.timeSignature) song.timeSignature = String(a.timeSignature).split('/').map(Number) as [number, number];
+        song.metronome = false;
+        await session.createFrom(song);
+        return this.summary(this.song);
+      }
+      if (a.action === 'open') {
+        const list = await files.list();
+        const hit = list.find(s => s.id === a.id || s.title.toLowerCase() === String(a.title ?? '').toLowerCase());
+        if (!hit) throw new Error(`No song ${a.title ?? a.id}`);
+        await session.open(hit.id);
+        return this.summary(this.song);
+      }
+      const list = await files.list();
+      return { open: this.song.title, songs: list.map(s => ({ id: s.id, title: s.title, modified: new Date(s.modified).toISOString() })) };
+    },
+
+    async export_game(this: ClaudeBridge, a: Args) {
+      const song = this.song, bar = beatsPerBar(song);
+      const range = a.start_bar !== undefined
+        ? { start: (Number(a.start_bar) - 1) * bar, end: Number(a.end_bar) * bar }
+        : song.loop.on && song.loop.end > song.loop.start ? { start: song.loop.start, end: song.loop.end } : { start: 0, end: songEnd(song) };
+      const out = await exportToGame(this.state, String(a.track ?? 'boss'), range);
+      return { ...out, range: `bars ${range.start / bar + 1}-${range.end / bar}`, note: out.replaced ? 'Written.' : out.written.length ? '' : 'The person declined to replace the track.' };
+    },
+  };
+}
+
+// A PNG of a stretch of a sample: spectrogram or waveform, with a seconds
+// ruler and, given chop slices, numbered slice lines. Base64, no data: prefix.
+async function picture(audio: SampleAudio, from: number, to: number, width: number, height: number, kind: 'spectrogram' | 'waveform', slices: { start: number; end: number }[]): Promise<string> {
+  const ruler = 18;
+  const canvas = new OffscreenCanvas(width, height + ruler);
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#121317';
+  ctx.fillRect(0, 0, width, height + ruler);
+  if (kind === 'spectrogram') {
+    const px = spectrogramPixels(audio, from, to, width, height);
+    ctx.putImageData(new ImageData(px as unknown as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
+    const lo = Math.log(30), hi = Math.log(20000);
+    ctx.font = '11px sans-serif';
+    for (const [hz, label] of [[65.4, 'C2 65Hz'], [261.6, 'C4 262Hz'], [1046.5, 'C6 1kHz'], [4186, 'C8 4.2kHz'], [10000, '10kHz']] as [number, string][]) {
+      const y = (1 - (Math.log(hz) - lo) / (hi - lo)) * height;
+      ctx.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.fillRect(0, y, width, 1);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillText(label, 4, y - 3);
+    }
+  } else {
+    const mid = height / 2, per = (to - from) / width;
+    ctx.fillStyle = '#2a2d35';
+    ctx.fillRect(0, mid, width, 1);
+    ctx.fillStyle = '#d6dce6';
+    for (let x = 0; x < width; x++) {
+      let lo = 0, hi = 0;
+      for (let f = Math.floor(from + x * per); f < Math.floor(from + (x + 1) * per) && f < audio.frames; f++) for (const c of audio.channels) { if (c[f] < lo) lo = c[f]; if (c[f] > hi) hi = c[f]; }
+      ctx.fillRect(x, mid - hi * mid * 0.95, 1, Math.max(1, (hi - lo) * mid * 0.95));
+    }
+  }
+  ctx.font = '600 12px sans-serif';
+  slices.forEach((s, i) => {
+    if (s.start < from || s.start > to) return;
+    const x = (s.start - from) / (to - from) * width;
+    ctx.fillStyle = 'rgba(80,220,255,0.9)';
+    ctx.fillRect(x, 0, 2, height);
+    ctx.fillText(String(i + 1), x + 3, 13);
+  });
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.font = '11px sans-serif';
+  const secs = (to - from) / sampleRate;
+  const step = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60].find(x => secs / x <= 12) ?? 120;
+  for (let t = Math.ceil(from / sampleRate / step) * step; t * sampleRate < to; t += step) {
+    const x = (t * sampleRate - from) / (to - from) * width;
+    ctx.fillRect(x, height, 1, 5);
+    ctx.fillText(`${+t.toFixed(2)}s`, x + 2, height + 14);
+  }
+  const blob = await canvas.convertToBlob({ type: 'image/png' });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}

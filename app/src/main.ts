@@ -1,0 +1,383 @@
+import './style.css';
+import { h } from './dom';
+import { Engine } from './engine';
+import { loadLibrary, type Sound } from './library';
+import { Notes } from './notes';
+import { SoundBrowser } from './browser';
+import { connectMidi } from './midi';
+import { Recorder } from './recorder';
+import { History } from './song/history.ts';
+import { findTrack, newSong, serializeSong, type Song } from './song/model.ts';
+import { AppState, soundOf } from './ui/state';
+import { Arrange } from './ui/arrange';
+import { PianoRoll } from './ui/pianoroll';
+import { KeyboardPanel, SoundPanel } from './ui/panels';
+import { buildDemo } from './song/demo.ts';
+import { EffectsPanel, MixerPanel } from './ui/effects';
+import { KitPanel, StepGrid } from './ui/drums';
+import { AutomationPanel } from './ui/automation';
+import { TopBar } from './ui/topbar';
+import { updatesButton } from './ui/updates';
+import { Session, songsDialog } from './ui/songs';
+import { icon } from './ui/icons';
+import { exportDialog, importMidiFile } from './ui/export';
+import { ClaudeBridge } from './claude/bridge';
+import { Sampling } from './ui/sampling';
+import { SamplerPanel, AudioPanel } from './ui/sampler';
+import { samples } from './audio/samples.ts';
+
+declare global {
+  interface Window {
+    appEvents?: { onFlush(cb: () => Promise<void>): void };
+    claudeBridge?: { onCall(cb: (tool: string, args: Record<string, unknown>) => Promise<unknown>): void };
+  }
+}
+
+async function boot() {
+  const root = document.getElementById('app')!;
+  root.replaceChildren(h('div.loading', {}, 'Starting the synth…'));
+  const [engine, sounds] = await Promise.all([Engine.start(), loadLibrary()]);
+  engine.setVolume(Number(localStorage.getItem('volume') ?? 0.8));
+
+  const history = new History(newSong());
+  const state = new AppState(history, engine, sounds);
+  const session = new Session(history);
+  const sampling = new Sampling(state, session);
+  state.sampling = sampling;
+  const notes = new Notes(engine, () => state.selectedTrack?.id ?? null);
+  const recorder = new Recorder(state, notes);
+  const patchToSound = new Map<string, Sound>();
+  const firstSound = () => soundOf(sounds[0]);
+  const demo = () => buildDemo(name => {
+    const found = sounds.find(x => x.name === name);
+    if (!found) throw new Error(`The demo needs the sound ${name}`);
+    return soundOf(found);
+  });
+
+  // --- Toasts -----------------------------------------------------------------
+  const toastBox = h('div.toasts', { role: 'status', 'aria-live': 'polite' });
+  state.toast = (text: string) => {
+    const t = h('div.toast', {}, text);
+    toastBox.append(t);
+    setTimeout(() => t.remove(), 3500);
+  };
+  session.onError = state.toast;
+
+  // --- Views ------------------------------------------------------------------
+  const browser = new SoundBrowser(sounds, sounds[0], sound => {
+    const s = state;
+    const t = s.selectedTrack;
+    if (!t) {
+      const id = s.do({ type: 'addTrack', sound: soundOf(sound) });
+      if (id !== undefined) s.selectTrack(id);
+      return;
+    }
+    // Keep the track's engine choice when trying other sounds.
+    s.do({ type: 'setTrackSound', id: t.id, sound: { ...soundOf(sound), engine: t.sound.engine } }, 'Change sound', `sound:${t.id}`);
+  });
+  browser.element.addEventListener('pointerdown', () => { state.focus = 'browser'; });
+  browser.element.addEventListener('focusin', () => { state.focus = 'browser'; });
+  for (const s of sounds) patchToSound.set(soundOf(s).patch, s);
+  state.librarySound = () => browser.selected;
+
+  const arrange = new Arrange(state, recorder);
+  const roll = new PianoRoll(state);
+  const keyboard = new KeyboardPanel(state, notes);
+  const soundPanel = new SoundPanel(state);
+  const kitPanel = new KitPanel(state);
+  const grid = new StepGrid(state);
+  const effectsPanel = new EffectsPanel(state);
+  const mixer = new MixerPanel(state);
+  const automation = new AutomationPanel(state);
+  const samplerPanel = new SamplerPanel(state, notes);
+  const audioPanel = new AudioPanel(state);
+  // Pads light up whichever keyboard plays them.
+  const pianoLights = notes.onChange;
+  notes.onChange = (n, down) => { pianoLights(n, down); samplerPanel.light(n, down); };
+  // A sample read from disk reaches the engine, and the views redraw.
+  samples.onLoad = () => { engine.sync(state.song); state.notify('song'); };
+
+  const playStop = () => {
+    if (audioPanel.recording) audioPanel.stopRecording();
+    else if (state.recording) recorder.stop();
+    else if (engine.playing) state.stop();
+    else state.play();
+  };
+  const record = () => {
+    if (state.recording) { recorder.stop(); return; }
+    let t = state.selectedTrack;
+    if (!t) {
+      const id = state.do({ type: 'addTrack', sound: soundOf(browser.selected) });
+      if (id === undefined) return;
+      state.selectTrack(id);
+      t = state.selectedTrack;
+    }
+    recorder.start(t!.id);
+  };
+  const toStart = () => {
+    const s = state.song;
+    state.setPlayhead(s.loop.on && state.playhead > s.loop.start ? s.loop.start : 0);
+    if (!engine.playing) state.history.setView({ scrollBeat: 0 });
+  };
+  const panic = () => {
+    if (state.recording) recorder.stop();
+    notes.releaseAll();
+    keyboard.piano.releaseTyped();
+    keyboard.setSustain(false);
+    engine.panic();
+    state.history.setView({ playhead: state.playhead });
+    state.notify('transport');
+  };
+  keyboard.onPanic = panic;
+
+  // The library stays closed until you want a sound.
+  let libraryShown = localStorage.getItem('library.open') === 'true';
+  const workspace = h('main.workspace');
+  const libraryFor = h('span.library-for');
+  const closeLibrary = h('button.icon-button', { 'aria-label': 'Close the sound library', title: 'Close' }, icon('close'));
+  closeLibrary.addEventListener('click', () => setLibrary(false));
+  browser.element.prepend(h('div.library-head', {}, h('div', {}, h('strong', {}, 'Sounds'), libraryFor), closeLibrary));
+  const setLibrary = (shown: boolean) => {
+    libraryShown = shown;
+    localStorage.setItem('library.open', String(shown));
+    workspace.classList.toggle('library-hidden', !shown);
+    topbar.setLibraryShown(shown);
+  };
+  state.showLibrary = () => {
+    setLibrary(true);
+    const t = state.selectedTrack;
+    browser.show(t ? patchToSound.get(t.sound.patch) ?? null : null);
+  };
+
+  const topbar = new TopBar(state, {
+    playStop, record, toStart,
+    songs: () => void songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound)),
+    exportSong: () => void exportDialog(state),
+    toggleLibrary: () => setLibrary(!libraryShown),
+  });
+  session.onStatus = text => topbar.setSaveState(text);
+  topbar.element.append(updatesButton());
+
+  // Bottom panel with tabs. The editor and sound tabs show what suits the track:
+  // piano roll or step grid, FM sound or drum kit.
+  type Panel = Song['view']['panel'];
+  const drumsShown = () => {
+    const editing = state.editingRegion;
+    return (editing ? editing.track : state.selectedTrack)?.kind === 'drums';
+  };
+  const soundPanelFor = () => {
+    const kind = state.selectedTrack?.kind;
+    return kind === 'drums' ? kitPanel.element : kind === 'sampler' ? samplerPanel.element : kind === 'audio' ? audioPanel.element : soundPanel.element;
+  };
+  const panelFor = (key: Panel): HTMLElement => {
+    switch (key) {
+      case 'editor': {
+        const kind = state.editingRegion?.track.kind;
+        return kind === 'drums' ? grid.element : kind === 'audio' ? audioPanel.element : roll.element;
+      }
+      case 'keyboard': return keyboard.element;
+      case 'sound': return soundPanelFor();
+      case 'effects': return effectsPanel.element;
+      case 'mixer': return mixer.element;
+      case 'automation': return automation.element;
+    }
+  };
+  const tabNames: Record<Panel, () => string> = {
+    editor: () => drumsShown() && state.editingRegion ? 'Step grid' : state.editingRegion?.track.kind === 'audio' ? 'Clip' : 'Piano roll',
+    keyboard: () => 'Keyboard',
+    sound: () => ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound' })[state.selectedTrack?.kind ?? 'instrument'],
+    effects: () => 'Effects', mixer: () => 'Mixer', automation: () => 'Automation',
+  };
+  const tabs = (['editor', 'keyboard', 'sound', 'effects', 'mixer', 'automation'] as Panel[]).map(key => {
+    const b = h('button.tab', { role: 'tab' }, tabNames[key]());
+    b.addEventListener('click', () => state.history.setView({ panel: key }));
+    return { key, b };
+  });
+  const panelBody = h('div.panel-body');
+  const splitter = h('div.splitter', { role: 'separator', 'aria-orientation': 'horizontal', title: 'Drag to resize' });
+  const bottom = h('section.bottom', {}, splitter, h('div.tabs', { role: 'tablist' }, ...tabs.map(t => t.b)), panelBody);
+  let bottomHeight = Number(localStorage.getItem('bottomHeight') ?? 330);
+  const setBottom = (px: number) => {
+    bottomHeight = Math.max(180, Math.min(innerHeight - 260, px));
+    root.style.setProperty('--bottom', `${bottomHeight}px`);
+    localStorage.setItem('bottomHeight', String(bottomHeight));
+  };
+  setBottom(bottomHeight);
+  splitter.addEventListener('pointerdown', e => {
+    splitter.setPointerCapture(e.pointerId);
+    const y0 = e.clientY, h0 = bottomHeight;
+    const move = (m: PointerEvent) => setBottom(h0 - (m.clientY - y0));
+    splitter.addEventListener('pointermove', move);
+    splitter.addEventListener('pointerup', () => splitter.removeEventListener('pointermove', move), { once: true });
+  });
+  let shownPanel: HTMLElement | null = null;
+  const showPanel = () => {
+    const key = state.song.view.panel;
+    for (const t of tabs) {
+      t.b.setAttribute('aria-selected', String(t.key === key));
+      const name = tabNames[t.key]();
+      if (t.b.textContent !== name) t.b.textContent = name;
+    }
+    const el = panelFor(key);
+    if (shownPanel !== el) {
+      shownPanel = el;
+      panelBody.replaceChildren(el);
+      if (el === roll.element) roll.draw();
+      if (el === grid.element) grid.update();
+      if (el === kitPanel.element) kitPanel.update();
+      if (el === automation.element) automation.update();
+      if (el === samplerPanel.element) samplerPanel.update();
+      if (el === audioPanel.element) audioPanel.update();
+    }
+  };
+
+  workspace.append(browser.element, arrange.element);
+  // A file dropped anywhere else would open in place of the app.
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => e.preventDefault());
+  root.replaceChildren(topbar.element, workspace, bottom, toastBox);
+  setLibrary(libraryShown);
+
+  // --- Keeping everything in step with the song ----------------------------------
+  let lastTrackShown: number | null = -1;
+  let lastPatchShown = '';
+  let samplesSeen: unknown = null;
+  history.onChange = (song, why) => {
+    engine.sync(song);
+    if (why === 'load' || song.samples !== samplesSeen) { samplesSeen = song.samples; void sampling.ensureLoaded(song); }
+    if (why === 'load') {
+      state.selectedRegions.clear();
+      state.selectedNotes.clear();
+      state.playhead = song.view.playhead;
+      if (engine.playing) engine.stop();
+      engine.locate(song.view.playhead);
+    }
+    session.changed();
+    // Show the selected track's sound in the library.
+    const t = findTrack(song, song.view.selectedTrack) ?? song.tracks[0] ?? null;
+    if (t && (t.id !== lastTrackShown || t.sound.patch !== lastPatchShown)) {
+      lastTrackShown = t.id;
+      lastPatchShown = t.sound.patch;
+      browser.show(patchToSound.get(t.sound.patch) ?? null);
+    }
+    libraryFor.textContent = t ? `for “${t.name}”` : '';
+    showPanel();
+    state.notify(why === 'load' ? 'load' : why === 'view' ? 'view' : 'song');
+  };
+
+  // --- Meters, delay, playhead ---------------------------------------------------
+  engine.onMeter = m => {
+    const dropouts = engine.dropouts?.events ?? null;
+    topbar.meter(m, dropouts);
+    arrange.meter(m.tracks);
+    mixer.meter(m.tracks, m.master, dropouts);
+  };
+  engine.onDelay = () => {
+    const ms = engine.delay;
+    if (ms !== null) topbar.delayText.textContent = `Key to sound: ${Math.round(ms)} ms`;
+  };
+  const frame = () => {
+    if (engine.playing) {
+      const beat = engine.beatAt(performance.now());
+      if (beat !== null) {
+        state.playhead = beat;
+        arrange.follow(beat);
+        arrange.draw();
+        const panel = state.song.view.panel;
+        if (panel === 'editor') { roll.draw(); grid.draw(); }
+        if (panel === 'effects') effectsPanel.tick();
+        if (panel === 'mixer') mixer.tick();
+        if (panel === 'automation') automation.tick();
+        topbar.tick();
+      }
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+
+  // --- Computer keyboard -----------------------------------------------------------
+  const typingInto = (t: EventTarget | null) =>
+    t instanceof HTMLElement && ((t.tagName === 'INPUT' && !['range', 'checkbox'].includes((t as HTMLInputElement).type))
+      || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+  window.addEventListener('keydown', e => {
+    if (typingInto(e.target) || document.querySelector('dialog[open]')) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl) {
+      const k = e.code;
+      if (k === 'KeyZ' && !e.shiftKey) { history.undo(); e.preventDefault(); return; }
+      if ((k === 'KeyZ' && e.shiftKey) || k === 'KeyY') { history.redo(); e.preventDefault(); return; }
+      if (k === 'KeyS') { e.preventDefault(); void session.flush().then(() => state.toast('Saved. Songs save themselves as you work.')); return; }
+      if (k === 'KeyO') { e.preventDefault(); void songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound)); return; }
+      if (k === 'KeyE') { e.preventDefault(); void exportDialog(state); return; }
+      if (k === 'KeyF') { e.preventDefault(); setLibrary(true); browser.focusSearch(); return; }
+      const handled = state.focus === 'roll' ? roll.keydown(e) : state.focus === 'arrange' ? arrange.keydown(e) : false;
+      if (handled) e.preventDefault();
+      return;
+    }
+    if (e.altKey) return;
+    if (keyboard.piano.keyDown(e)) { e.preventDefault(); return; }
+    // Panels with focus take Delete, arrows and Escape.
+    if (state.focus === 'roll' && roll.keydown(e)) { e.preventDefault(); return; }
+    if (state.focus === 'arrange' && arrange.keydown(e)) { e.preventDefault(); return; }
+    switch (e.code) {
+      case 'Space': if (!e.repeat) playStop(); break;
+      case 'KeyR': if (!e.repeat) record(); break;
+      case 'Enter': case 'NumpadEnter': case 'Home': toStart(); break;
+      case 'KeyZ': keyboard.shiftOctave(-1); break;
+      case 'KeyX': keyboard.shiftOctave(1); break;
+      case 'KeyC': keyboard.setVelocity(keyboard.velocity - 10); break;
+      case 'KeyV': keyboard.setVelocity(keyboard.velocity + 10); break;
+      case 'Tab': if (!e.repeat) keyboard.setSustain(true, e.timeStamp); break;
+      case 'ArrowDown': if (state.focus === 'browser') browser.step(1); else return; break;
+      case 'ArrowUp': if (state.focus === 'browser') browser.step(-1); else return; break;
+      case 'Escape': panic(); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  window.addEventListener('keyup', e => {
+    if (keyboard.piano.keyUp(e)) return;
+    if (e.code === 'Tab') { e.preventDefault(); keyboard.setSustain(false, e.timeStamp); }
+  });
+  // Keys let go while the window was in the background would stick otherwise.
+  window.addEventListener('blur', () => { keyboard.piano.releaseTyped(); keyboard.setSustain(false); });
+
+  // --- MIDI -------------------------------------------------------------------------
+  const midiProblem = await connectMidi({
+    noteOn: (n, v, t) => notes.press(n, v, t),
+    noteOff: (n, t) => notes.release(n, t),
+    sustain: (down, t) => keyboard.setSustain(down, t),
+    modWheel: (v, t) => { keyboard.mod.value = String(v); notes.control('mod', v, t); },
+    pitchBend: (v, t) => { keyboard.bend.value = String(v); notes.control('bend', v, t); },
+    program: i => { if (sounds[i]) browser.select(sounds[i]); },
+    devicesChanged: names => {
+      topbar.midiText.textContent = names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: no keyboard connected';
+    },
+  });
+  if (midiProblem) {
+    topbar.midiText.textContent = 'MIDI: not available';
+    topbar.midiText.title = midiProblem;
+  }
+
+  // --- The song ---------------------------------------------------------------------
+  await session.start(firstSound());
+  window.appEvents?.onFlush(() => session.flush());
+  window.addEventListener('beforeunload', () => { void session.flush(); });
+
+  // Browsers start audio only after a click or key press.
+  if (engine.context.state !== 'running') {
+    const resume = () => void engine.context.resume();
+    window.addEventListener('pointerdown', resume, { once: true });
+    window.addEventListener('keydown', resume, { once: true });
+  }
+  // Claude's tools (mcp/server.mjs reaches them through the desktop window).
+  const claude = new ClaudeBridge({ state, session, firstSound, openEditor: id => state.openEditor(id) });
+  window.claudeBridge?.onCall((tool, args) => claude.call(tool, args));
+
+  (window as unknown as { musicMaker: object }).musicMaker = { claude, demo, engine, notes, browser, sounds, state, session, recorder, arrange, roll, grid, keyboard, mixer, effectsPanel, automation, kitPanel, serialize: serializeSong };
+}
+
+boot().catch(err => {
+  console.error(err);
+  document.getElementById('app')!.replaceChildren(h('div.loading.error', {}, `Could not start: ${err?.message ?? err}`));
+});

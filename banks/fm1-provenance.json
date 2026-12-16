@@ -1,0 +1,518 @@
+{
+ "source": "https://github.com/KingParamount/fm1-factory-presets/blob/04b34cabd69745cf3a549af588619108e2866c0d/docs/protocol-and-provenance.md",
+ "licence": "CC BY-SA 4.0",
+ "slots": [
+  {
+   "original": "E.PIANO 1",
+   "yamaha": "ROM1A v11 E.PIANO 1"
+  },
+  {
+   "original": "E.ORGAN 1",
+   "yamaha": "ROM1A v17 E.ORGAN 1"
+  },
+  {
+   "original": "LEADSYN 7",
+   "yamaha": null
+  },
+  {
+   "original": "PERFECTPAD",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 20",
+   "yamaha": null
+  },
+  {
+   "original": "E.Organ 2",
+   "yamaha": null
+  },
+  {
+   "original": "LEADSYN 2",
+   "yamaha": null
+  },
+  {
+   "original": "Voc Pad  1",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 58",
+   "yamaha": "ROM3B v06 E.PIANO 3"
+  },
+  {
+   "original": "E.Organ 3",
+   "yamaha": null
+  },
+  {
+   "original": "LEADSYN 3",
+   "yamaha": "ROM4B v12 LEAD GUITR"
+  },
+  {
+   "original": "StringPad\\",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 4",
+   "yamaha": "ROM3B v07 E.PIANO 4"
+  },
+  {
+   "original": "E.ORGAN 40",
+   "yamaha": null
+  },
+  {
+   "original": "LEADSYN 4",
+   "yamaha": null
+  },
+  {
+   "original": "SPACE PAD",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 5A",
+   "yamaha": "ROM1A v11 E.PIANO 1"
+  },
+  {
+   "original": "E.ORGAN 2",
+   "yamaha": "ROM3B v13 E.ORGAN 2"
+  },
+  {
+   "original": "FAT LEAD",
+   "yamaha": null
+  },
+  {
+   "original": "Slow3D Pad",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 13",
+   "yamaha": null
+  },
+  {
+   "original": "E.ORGAN 39",
+   "yamaha": "ROM3B v14 E.ORGAN 3"
+  },
+  {
+   "original": "LEADSYN 5",
+   "yamaha": null
+  },
+  {
+   "original": "MODERN PAD",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 7",
+   "yamaha": "VRC101A v09 E.PIANO  3"
+  },
+  {
+   "original": "E.ORGAN 60",
+   "yamaha": "ROM1B v15 E.ORGAN 4"
+  },
+  {
+   "original": "LEADSYN 6",
+   "yamaha": null
+  },
+  {
+   "original": "'JudgemtHM",
+   "yamaha": null
+  },
+  {
+   "original": "E.PIANO 7",
+   "yamaha": "VRC101A v10 E.PIANO  4"
+  },
+  {
+   "original": "E.ORGAN 52",
+   "yamaha": null
+  },
+  {
+   "original": "METAL LEAD",
+   "yamaha": null
+  },
+  {
+   "original": "MOVIE PAD",
+   "yamaha": null
+  },
+  {
+   "original": "BLUES GUIT",
+   "yamaha": null
+  },
+  {
+   "original": "DIST.GUIT",
+   "yamaha": "VRC109A v22 DIST.GUIT"
+  },
+  {
+   "original": "*Bass-Synt",
+   "yamaha": null
+  },
+  {
+   "original": "DENTIST",
+   "yamaha": null
+  },
+  {
+   "original": "NYLON G1TR",
+   "yamaha": null
+  },
+  {
+   "original": "DS.GUITAR1",
+   "yamaha": null
+  },
+  {
+   "original": "*DISCOBASS",
+   "yamaha": null
+  },
+  {
+   "original": "DigiBass \\",
+   "yamaha": null
+  },
+  {
+   "original": "BANJO",
+   "yamaha": "ROM1B v28 BANJO"
+  },
+  {
+   "original": "DS.GUITAR2",
+   "yamaha": null
+  },
+  {
+   "original": "Ac.Bass*5",
+   "yamaha": "ROM1B v32 BASS    4"
+  },
+  {
+   "original": "DOLBY BASS",
+   "yamaha": null
+  },
+  {
+   "original": "GUITAR  1",
+   "yamaha": null
+  },
+  {
+   "original": "E.GUITAR 2",
+   "yamaha": "VRC101A v26 E.GUITAR 2"
+  },
+  {
+   "original": "*Walk Bass",
+   "yamaha": null
+  },
+  {
+   "original": "DONT FRET.",
+   "yamaha": null
+  },
+  {
+   "original": "JAZZ GUITR",
+   "yamaha": "ROM3A v15 JAZZ GUIT1"
+  },
+  {
+   "original": "PWR-GUITAR",
+   "yamaha": null
+  },
+  {
+   "original": "*Funkbass",
+   "yamaha": null
+  },
+  {
+   "original": "DX9. 8",
+   "yamaha": null
+  },
+  {
+   "original": "FOLK GUIT",
+   "yamaha": "ROM3B v25 FOLK GUIT"
+  },
+  {
+   "original": "HEAVYMETL2",
+   "yamaha": "ROM3A v21 HEAVYMETAL"
+  },
+  {
+   "original": "*Slap Bass",
+   "yamaha": null
+  },
+  {
+   "original": "E BASS 4",
+   "yamaha": "VRC106B v04 SYN.BASS10"
+  },
+  {
+   "original": "GUITAR  3",
+   "yamaha": "ROM1B v23 GUITAR  3"
+  },
+  {
+   "original": "LEAD-GUITR",
+   "yamaha": "ROM4B v12 LEAD GUITR"
+  },
+  {
+   "original": "E BASS 5",
+   "yamaha": null
+  },
+  {
+   "original": "E BASS 6",
+   "yamaha": null
+  },
+  {
+   "original": "Guit el 24",
+   "yamaha": null
+  },
+  {
+   "original": "FUZZ GUIT1",
+   "yamaha": null
+  },
+  {
+   "original": "E BASS 85",
+   "yamaha": null
+  },
+  {
+   "original": "E BASS IC",
+   "yamaha": null
+  },
+  {
+   "original": "*Bay.Brass",
+   "yamaha": null
+  },
+  {
+   "original": "*Bassoon 1",
+   "yamaha": "VRC102A v17 BASSOON  3"
+  },
+  {
+   "original": "WARM STRNG",
+   "yamaha": null
+  },
+  {
+   "original": "*TheRiddle",
+   "yamaha": null
+  },
+  {
+   "original": "*Bellbrass",
+   "yamaha": null
+  },
+  {
+   "original": "*Bassoon 2",
+   "yamaha": "VRC102A v15 BASSOON  1"
+  },
+  {
+   "original": "STRG ENS 1",
+   "yamaha": "ROM3A v03 STRG ENS 1"
+  },
+  {
+   "original": "*Vox Human",
+   "yamaha": null
+  },
+  {
+   "original": "*Brass 5+",
+   "yamaha": null
+  },
+  {
+   "original": "*Harmonica",
+   "yamaha": null
+  },
+  {
+   "original": "NSTRNG 425",
+   "yamaha": null
+  },
+  {
+   "original": "COSMVOICE",
+   "yamaha": null
+  },
+  {
+   "original": "*Fl.Horn",
+   "yamaha": null
+  },
+  {
+   "original": "*Oboe",
+   "yamaha": "VRC102A v09 OBOE     2"
+  },
+  {
+   "original": "HI STR.ENS",
+   "yamaha": "ROM1A v05 STRINGS 2"
+  },
+  {
+   "original": "FL.CLOUD A",
+   "yamaha": null
+  },
+  {
+   "original": "*Horn 2",
+   "yamaha": "VRC102A v23 HORN     2"
+  },
+  {
+   "original": "9accordian",
+   "yamaha": null
+  },
+  {
+   "original": "Orchestra",
+   "yamaha": null
+  },
+  {
+   "original": "99  VOICES",
+   "yamaha": null
+  },
+  {
+   "original": "*Keybrass",
+   "yamaha": null
+  },
+  {
+   "original": "*Panfloete",
+   "yamaha": null
+  },
+  {
+   "original": "STRG ENS 2",
+   "yamaha": "ROM4A v14 STRG ENS 2"
+  },
+  {
+   "original": "ANGELS AAH",
+   "yamaha": "ROM2A v21 VOICE   3"
+  },
+  {
+   "original": "*Pia-Brass",
+   "yamaha": null
+  },
+  {
+   "original": "ACCORDION",
+   "yamaha": "ROM1B v21 ACCORDION"
+  },
+  {
+   "original": "FAT ENSEM",
+   "yamaha": null
+  },
+  {
+   "original": "ANGEL A --",
+   "yamaha": null
+  },
+  {
+   "original": "*Trombone",
+   "yamaha": null
+  },
+  {
+   "original": "?Flooty",
+   "yamaha": null
+  },
+  {
+   "original": "HI STRINGS",
+   "yamaha": null
+  },
+  {
+   "original": "ANGEL B --",
+   "yamaha": null
+  },
+  {
+   "original": "BOWOAN",
+   "yamaha": null
+  },
+  {
+   "original": "BDWHOCARES",
+   "yamaha": null
+  },
+  {
+   "original": "BLOCK",
+   "yamaha": "ROM2A v30 BLOCK"
+  },
+  {
+   "original": "WAVES",
+   "yamaha": null
+  },
+  {
+   "original": "FROGBELL",
+   "yamaha": null
+  },
+  {
+   "original": "ELECT.GONG",
+   "yamaha": null
+  },
+  {
+   "original": "TORIMTORA2",
+   "yamaha": null
+  },
+  {
+   "original": "MONO M",
+   "yamaha": null
+  },
+  {
+   "original": "TIBET",
+   "yamaha": null
+  },
+  {
+   "original": "LOG DRUM",
+   "yamaha": "ROM4A v30 LOG DRUM"
+  },
+  {
+   "original": "COWBELL",
+   "yamaha": "ROM2A v29 COW BELL"
+  },
+  {
+   "original": "MONO Z",
+   "yamaha": null
+  },
+  {
+   "original": "FINGERCYM",
+   "yamaha": null
+  },
+  {
+   "original": "TIMPANI",
+   "yamaha": "ROM3A v20 TIMPANI"
+  },
+  {
+   "original": "TAMBOURINE",
+   "yamaha": "VRC104B v05 TAMBLN.  1"
+  },
+  {
+   "original": "DESCENT",
+   "yamaha": "ROM2B v28 DESCENT"
+  },
+  {
+   "original": "CLANG BELL",
+   "yamaha": null
+  },
+  {
+   "original": "STEEL DRUM",
+   "yamaha": "ROM3A v22 STEEL DRUM"
+  },
+  {
+   "original": "CONGA",
+   "yamaha": null
+  },
+  {
+   "original": "SAW EM UP",
+   "yamaha": null
+  },
+  {
+   "original": "BIG  BEN",
+   "yamaha": "VRC105B v18 BIG BEN"
+  },
+  {
+   "original": "-KALIMBA-",
+   "yamaha": null
+  },
+  {
+   "original": "GAMALONG",
+   "yamaha": null
+  },
+  {
+   "original": "SAW EM UP",
+   "yamaha": null
+  },
+  {
+   "original": "TUB BELLS",
+   "yamaha": "ROM1A v26 TUB BELLS"
+  },
+  {
+   "original": "-BRUSHES-",
+   "yamaha": null
+  },
+  {
+   "original": "TOM TOMS",
+   "yamaha": null
+  },
+  {
+   "original": "SAW EM UP",
+   "yamaha": null
+  },
+  {
+   "original": "ECHO------",
+   "yamaha": null
+  },
+  {
+   "original": "TIMBALI 1",
+   "yamaha": "VRC104A v16 TIMBALES 2"
+  },
+  {
+   "original": "PERCUSSION",
+   "yamaha": null
+  },
+  {
+   "original": "WHAT IF...",
+   "yamaha": null
+  }
+ ]
+}

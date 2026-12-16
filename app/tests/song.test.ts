@@ -1,0 +1,168 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { apply, expandLoop } from '../src/song/commands.ts';
+import { History } from '../src/song/history.ts';
+import { findRegion, newSong, parseSong, serializeSong } from '../src/song/model.ts';
+import { compileSong } from '../src/audio/compile.ts';
+import { oneRegion, run, sound } from './helpers.ts';
+
+test('commands never change the song they are given', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }]);
+  const before = serializeSong(song);
+  apply(song, { type: 'addNotes', regionId, notes: [{ pitch: 64, start: 1, length: 1, velocity: 90 }] });
+  apply(song, { type: 'updateNotes', regionId, changes: [{ id: findRegion(song, regionId)!.region.notes[0].id, pitch: 62 }] });
+  assert.equal(serializeSong(song), before);
+});
+
+test('ids are unique and come from the song', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }, { pitch: 62, start: 1, length: 1 }]);
+  const next = run(song, { type: 'addNotes', regionId, notes: [{ pitch: 64, start: 2, length: 1, velocity: 90 }] });
+  const ids = [...next.tracks.map(t => t.id), ...next.tracks[0].regions.map(r => r.id), ...findRegion(next, regionId)!.region.notes.map(n => n.id)];
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ids.every(id => id < next.nextId));
+});
+
+test('values are kept in range', () => {
+  const { song, regionId, trackId } = oneRegion([]);
+  const next = run(song,
+    { type: 'addNotes', regionId, notes: [{ pitch: 200, start: 0, length: -3, velocity: 0 }] },
+    { type: 'updateTrack', id: trackId, props: { volumeDb: 40, pan: -9 } },
+    { type: 'setSong', tempo: 1000 });
+  const n = findRegion(next, regionId)!.region.notes[0];
+  assert.equal(n.pitch, 127);
+  assert.ok(n.length > 0);
+  assert.equal(n.velocity, 1);
+  assert.equal(next.tracks[0].volumeDb, 6);
+  assert.equal(next.tracks[0].pan, -1);
+  assert.equal(next.tempo, 300);
+  assert.throws(() => apply(song, { type: 'addNotes', regionId, notes: [{ pitch: NaN, start: 0, length: 1, velocity: 1 }] }));
+});
+
+test('splitting keeps every note at the same song time', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }, { pitch: 62, start: 1.5, length: 2 }, { pitch: 64, start: 3, length: 0.5 }]);
+  const looped = run(song, { type: 'updateRegion', id: regionId, props: { length: 8 } });  // repeats twice
+  const r = apply(looped, { type: 'splitRegion', id: regionId, beat: 6 });
+  const [left, right] = r.song.tracks[0].regions;
+  const times = (s: typeof r.song) => compileSong(s, () => 0).notes.filter((_, i) => i % 5 === 0);
+  // The split cuts the note at beat 5.5 (62, two beats long) at beat 6, nothing else changes.
+  assert.deepEqual(times(r.song), times(looped));
+  assert.equal(left.length, 6);
+  assert.equal(right.start, 6);
+  assert.equal(right.length, 2);
+  assert.deepEqual(right.notes.map(n => [n.pitch, n.start]), [[64, 1]]);
+});
+
+test('a looped region repeats its notes, cut at each pass', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 3, length: 4 }]);
+  const looped = run(song, { type: 'updateRegion', id: regionId, props: { length: 10 } });
+  const c = compileSong(looped, () => 7);
+  // passes at 0, 4, 8 (the last cut at 10): [start, end, slot, pitch, velocity]
+  assert.deepEqual([...c.notes], [3, 4, 7, 60, 100, 7, 8, 7, 60, 100]);
+  assert.equal(expandLoop(findRegion(looped, regionId)!.region).notes.length, 2);
+});
+
+test('quantize moves notes by its strength and keeps the played timing', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 1.1, length: 0.5 }]);
+  const q = run(song, { type: 'updateRegion', id: regionId, props: { quantize: { grid: 0.5, strength: 0.5 } } });
+  assert.ok(Math.abs(compileSong(q, () => 0).notes[0] - 1.05) < 1e-9);
+  assert.equal(findRegion(q, regionId)!.region.notes[0].start, 1.1);
+});
+
+test('pedal and bend are let go at the end of a region', () => {
+  const { song, regionId } = oneRegion([]);
+  const s = run(song, { type: 'setControls', regionId, kind: 'sustain', from: 0, to: 4, points: [{ beat: 1, value: 127 }] });
+  assert.deepEqual([...compileSong(s, () => 3).controls], [1, 3, 0, 127, 4, 3, 0, 0]);
+});
+
+test('drawing controls replaces only the drawn range', () => {
+  const { song, regionId } = oneRegion([]);
+  const s = run(song,
+    { type: 'setControls', regionId, kind: 'mod', from: 0, to: 4, points: [0, 1, 2, 3].map(b => ({ beat: b, value: 10 })) },
+    { type: 'setControls', regionId, kind: 'mod', from: 1, to: 3, points: [{ beat: 1.5, value: 99 }] });
+  assert.deepEqual(findRegion(s, regionId)!.region.controls.map(c => [c.beat, c.value]), [[0, 10], [1.5, 99], [3, 10]]);
+});
+
+test('undo and redo restore exact songs and keep the view', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }]);
+  const h = new History(song);
+  h.do({ type: 'addNotes', regionId, notes: [{ pitch: 67, start: 2, length: 1, velocity: 80 }] });
+  const after = h.song;
+  h.setView({ zoom: 99 });
+  h.undo();
+  assert.equal(findRegion(h.song, regionId)!.region.notes.length, 1);
+  assert.equal(h.song.view.zoom, 99);
+  h.redo();
+  assert.equal(findRegion(h.song, regionId)!.region.notes.length, 2);
+  assert.deepEqual(h.song.tracks, after.tracks);
+});
+
+test('merged commands are one undo step', () => {
+  const { song, trackId } = oneRegion([]);
+  const h = new History(song);
+  for (let i = 0; i < 20; i++) h.do({ type: 'setTrackSound', id: trackId, sound: { ...sound, name: `S${i}` } }, 'Change sound', `sound:${trackId}`);
+  h.undo();
+  assert.equal(h.song.tracks[0].sound.name, 'PIANO 1');
+  assert.equal(h.canUndo, false);  // all twenty were one step
+});
+
+test('a gesture is one undo step and previews from its start', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }]);
+  const id = findRegion(song, regionId)!.region.notes[0].id;
+  const h = new History(song);
+  h.begin('Move notes');
+  for (let d = 1; d <= 5; d++) h.preview([{ type: 'updateNotes', regionId, changes: [{ id, start: d * 0.25 }] }]);
+  h.commit();
+  assert.equal(findRegion(h.song, regionId)!.region.notes[0].start, 1.25);
+  h.undo();
+  assert.equal(findRegion(h.song, regionId)!.region.notes[0].start, 0);
+  h.redo();
+  assert.equal(h.undoLabel, 'Move notes');
+});
+
+test('song.json round-trips exactly', () => {
+  const { song } = oneRegion([{ pitch: 60, start: 0.333, length: 1 }]);
+  const text = serializeSong(song);
+  assert.equal(serializeSong(parseSong(text)), text);
+  assert.throws(() => parseSong('{"format":"other"}'));
+  // Files missing newer fields still open.
+  const old = JSON.parse(text);
+  delete old.view;
+  delete old.tracks[0].regions[0].quantize;
+  const opened = parseSong(JSON.stringify(old));
+  assert.equal(opened.view.zoom, newSong().view.zoom);
+  assert.deepEqual(opened.tracks[0].regions[0].quantize, { grid: 0, strength: 1, swing: 0 });
+});
+
+test('effect settings keep only what differs from the default', () => {
+  const { song, trackId } = oneRegion([]);
+  let s = run(song, { type: 'setTrackParams', id: trackId, values: { 'chorus.on': 1, 'chorus.rate': 99, 'eq.low': 0, volume: -6 } });
+  const t = s.tracks[0];
+  assert.deepEqual(t.fx, { 'chorus.on': 1, 'chorus.rate': 5 });   // clamped to the knob's range; eq.low is the default
+  assert.equal(t.volumeDb, -6);
+  s = run(s, { type: 'setTrackParams', id: trackId, values: { 'chorus.rate': null } });
+  assert.deepEqual(s.tracks[0].fx, { 'chorus.on': 1 });
+  s = run(s, { type: 'setTrackParams', id: trackId, values: { 'delay.on': 1 }, reset: true });
+  assert.deepEqual(s.tracks[0].fx, { 'delay.on': 1 });
+  assert.throws(() => run(s, { type: 'setTrackParams', id: trackId, values: { 'nope.on': 1 } }));
+});
+
+test('master settings and drum settings', () => {
+  const { song } = oneRegion([]);
+  let s = run(song, { type: 'setMaster', values: { 'limiter.ceiling': -3, 'reverb.decay': 0.6 } });
+  assert.deepEqual(s.master, { 'limiter.ceiling': -3 });
+  const d = apply(s, { type: 'addTrack', sound, kind: 'drums', name: 'Drums' });
+  s = run(d.song, { type: 'setDrum', id: d.created!, values: { '0.2': 100, '1.0': 300 } });
+  assert.deepEqual(s.tracks[1].kit, { '0.2': 100, '1.0': 127 });
+  assert.throws(() => run(s, { type: 'setDrum', id: s.tracks[0].id, values: { '0.2': 1 } }), /Not a drum track/);
+});
+
+test('a song saved before effects and drums opens with them filled in', () => {
+  const { song } = oneRegion([]);
+  const old = JSON.parse(serializeSong(song));
+  delete old.master;
+  for (const t of old.tracks) { delete t.kind; delete t.fx; delete t.kit; delete t.automation; }
+  const opened = parseSong(JSON.stringify(old));
+  assert.deepEqual(opened.master, {});
+  assert.equal(opened.tracks[0].kind, 'instrument');
+  assert.deepEqual([opened.tracks[0].fx, opened.tracks[0].kit, opened.tracks[0].automation], [{}, {}, []]);
+});

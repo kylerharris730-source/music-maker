@@ -1,0 +1,100 @@
+// Opens the built app in Electron against a throwaway profile, three times:
+//   write:  plays every sound and edits a song, then closes at once;
+//   read:   reopens it; the song must come back exactly as it was left;
+//   claude: plays the whole demo in real time, after 3 s for the sound card
+//           to settle (no dropouts allowed), while this
+//           script calls Claude's tools over the app's local port, then
+//           exports to a stand-in Cinderlift folder and checks the files.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import electron from 'electron';
+
+const profile = mkdtempSync(join(tmpdir(), 'music-maker-smoke-'));
+const env = mode => ({ ...process.env, MUSIC_MAKER_SMOKE: mode, MUSIC_MAKER_PROFILE: profile });
+function result(stdout, mode, status, stderr) {
+  const line = (stdout ?? '').split(/\r?\n/).find(l => l.startsWith('SMOKE '));
+  if (stdout) process.stdout.write(stdout.split(/\r?\n/).filter(l => l && !l.startsWith('SMOKE ')).map(l => l + '\n').join(''));
+  if (!line) throw new Error(`${mode} run gave no result (exit ${status})\n${stderr ?? ''}`);
+  return JSON.parse(line.slice(6));
+}
+function run(mode) {
+  const r = spawnSync(electron, ['.'], { env: env(mode), encoding: 'utf8', timeout: 120000 });
+  return result(r.stdout, mode, r.status, r.stderr);
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let failed = false;
+const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}`); if (!ok) failed = true; };
+
+async function claudeRun() {
+  // A stand-in for the Cinderlift folder, with no boss track yet (so nothing to confirm).
+  const game = join(profile, 'cinderlift');
+  for (const d of ['res/music', 'web/music']) mkdirSync(join(game, d), { recursive: true });
+  writeFileSync(join(game, 'res', 'music.rc'), '');
+  mkdirSync(join(profile, 'user'), { recursive: true });
+  writeFileSync(join(profile, 'user', 'game.json'), JSON.stringify({ folder: game }));
+  const bridge = join(profile, 'user', 'claude-bridge.json');
+  process.env.MUSIC_MAKER_BRIDGE = bridge;
+  const { callApp } = await import('../mcp/server.mjs');
+
+  const child = spawn(electron, ['.'], { env: { ...env('claude'), MUSIC_MAKER_SMOKE_SECONDS: '80', MUSIC_MAKER_SMOKE_SETTLE: '3' } });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', d => { stdout += d; });
+  child.stderr.on('data', d => { stderr += d; });
+  const exited = new Promise(r => child.on('exit', r));
+  for (let i = 0; i < 300 && !existsSync(bridge); i++) await sleep(100);
+  check(existsSync(bridge), 'the app wrote its Claude bridge file');
+  let before = null;
+  for (let i = 0; i < 100 && !before?.title?.startsWith('Cinderlift demo'); i++) { await sleep(200); before = await callApp('song', {}).catch(() => null); }
+  check(before.tracks.length === 6 && before.key === 'D minor', `Claude reads the demo: ${before.tracks.length} tracks, ${before.key}`);
+  await callApp('write_part', { new_track: { name: 'Claude part', sound: 'VIBE 1' }, bar: 5, label: 'smoke part',
+    notes: [{ pitch: 'D5', start: 0, length: 1 }, { pitch: 'F5', start: 1, length: 1 }, { pitch: 'A5', start: 2, length: 2 }] });
+  const during = await callApp('song', {});
+  check(during.tracks.length === 7 && during.undo === 'Claude: smoke part', `Claude writes a part while it plays (undo: ${during.undo})`);
+  await callApp('undo', {});
+  const after = await callApp('song', {});
+  check(after.tracks.length === 6 && !after.tracks.some(t => t.name === 'Claude part'), 'one undo removes all of it');
+  const bad = await callApp('write_part', { track: 'Nobody', notes: [] }).then(() => null, e => e.message);
+  check(/No track/.test(bad ?? ''), `a bad call gets a readable error: ${bad}`);
+  const measured = await callApp('analyze', { start_bar: 5, end_bar: 12 });
+  check(measured.audio.integratedLufs > -30 && measured.audio.clippedSamples === 0, `analyze measures it: ${measured.audio.integratedLufs} LUFS, ${measured.clashes.count} clashes`);
+  const exported = await callApp('export_game', { track: 'boss', start_bar: 1, end_bar: 4 });
+  const wav = join(game, 'res', 'music', 'boss.wav'), m4a = join(game, 'web', 'music', 'boss.m4a');
+  const b = existsSync(wav) ? readFileSync(wav) : null;
+  const seconds = b ? b.readUInt32LE(40) / 4 / 22050 : 0;
+  check(!!b && b.readUInt16LE(22) === 2 && b.readUInt32LE(24) === 22050 && b.readUInt16LE(34) === 16, 'export writes a stereo 22,050 Hz 16-bit WAV into the game');
+  check(Math.abs(seconds - 4 * 4 * 60 / 104) < 1e-3, `the loop is exactly 4 bars: ${seconds.toFixed(4)} s`);
+  check(existsSync(m4a) && readFileSync(m4a).length > 10000, `and an .m4a (${existsSync(m4a) ? readFileSync(m4a).length : 0} bytes); ${exported.lines?.[0]}`);
+  // The page finishes its real-time play, reports and closes.
+  const status = await exited;
+  const res = result(stdout, 'claude', status, stderr);
+  if (res.error) throw new Error(res.error);
+  return res;
+}
+
+try {
+  const written = run('write');
+  if (written.error) throw new Error(written.error);
+  const { song, ...rest } = written;
+  console.log('Played every sound:', JSON.stringify(rest));
+  check(!written.silent.length && written.state === 'running', 'every sound plays');
+  const songs = readdirSync(join(profile, 'docs', 'Music Maker'));
+  console.log('Song folders written:', songs.join(', '));
+  const reopened = run('read');
+  check(reopened.song === song, `"${reopened.id}" reopened exactly as it was closed (${song.length} bytes)`);
+  if (reopened.song !== song) {
+    const a = song.split('\n'), b = (reopened.song ?? '').split('\n');
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) { console.log(` line ${i + 1}:\n  closed:   ${a[i]}\n  reopened: ${b[i]}`); break; }
+  }
+  const c = await claudeRun();
+  console.log('Real-time demo:', JSON.stringify(c));
+  check(c.dropouts !== null && c.dropouts.events === 0, `the demo played ${c.seconds} s in real time with ${c.dropouts?.events ?? '?'} dropouts`);
+} catch (err) {
+  failed = true;
+  console.log('FAIL:', err.message);
+} finally {
+  rmSync(profile, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,381 @@
+// Main-thread handle on the audio thread: tracks to engine slots, mixer and
+// effect settings, live notes, transport, meters, and the clock that maps key
+// presses to song beats.
+import workletUrl from './audio/worklet.ts?worker&url';
+import { compileSong } from './audio/compile.ts';
+import { kitPart, type DrumParam } from './audio/drums.ts';
+import { masterParams, masterValue, trackParams, trackValue } from './audio/params.ts';
+import { patchFromBase64, type Song, type Track } from './song/model.ts';
+import { samplerSetup, samples } from './audio/samples.ts';
+import { engineImports } from './audio/samples-engine.ts';
+
+// The engine's kind of track: FM synth, 808 kit, or sampler (sampler and audio tracks).
+export const engineKind = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : 0;
+export const maxSampleSlots = 1024;
+
+export interface MasterMeter {
+  peakL: number; peakR: number; reduction: number;          // linear peaks, limiter dB
+  momentary: number; shortTerm: number; integrated: number;  // LUFS
+  maxPeak: number; overs: number;                            // dBFS since play; samples over full scale
+}
+export interface Meter { peak: number; voices: number; tracks: Map<number, number>; master: MasterMeter }
+export interface Anchor { frame: number; beat: number; tempo: number; playing: boolean }
+
+interface Sent {
+  kind: string; patch: string; engine: string; ops: number; mono: boolean; glide: number; bendRange: number;
+  params: Float64Array;          // NaN: not sent, or left to automation
+  kit: Map<string, number>;      // "part.param" -> value sent
+  sampler: string;               // the sampler setup sent, as JSON
+}
+
+// What the engine can tell without playing: the drum kit's controls and defaults.
+export class EngineInfo {
+  readonly drumParams: DrumParam[][] = [];
+  private defaults = new Map<string, number>();     // "part.variant.param"
+  constructor(module: WebAssembly.Module) {
+    const e = new WebAssembly.Instance(module, engineImports).exports as Record<string, any>;
+    e._initialize?.();
+    const text = (ptr: number) => {
+      const b = new Uint8Array(e.memory.buffer, ptr);
+      let s = '';
+      for (let i = 0; b[i]; i++) s += String.fromCharCode(b[i]);
+      return s;
+    };
+    for (let part = 0; part <= kitPart; part++) {
+      const list: DrumParam[] = [];
+      for (let i = 0; i < e.mm_drum_param_count(part); i++) {
+        const max = e.mm_drum_param_max(part, i);
+        const first = text(e.mm_drum_option_name(part, i, 0));
+        list.push({
+          part, index: i, name: text(e.mm_drum_param_name(part, i)), max, def: e.mm_drum_param_default(part, i),
+          options: first ? Array.from({ length: max + 1 }, (_, k) => text(e.mm_drum_option_name(part, i, k))) : null,
+        });
+      }
+      this.drumParams.push(list);
+    }
+    // Each sound variant (tom or conga, ...) starts from its own settings.
+    e.mm_track_kind(0, 1);
+    for (let part = 0; part <= kitPart; part++) {
+      const sw = this.switchOf(part);
+      for (let variant = 0; variant < (sw ? 2 : 1); variant++) {
+        e.mm_drum_reset(0);
+        if (sw) e.mm_drum_set(0, part, sw.index, variant);
+        for (const p of this.drumParams[part]) this.defaults.set(`${part}.${variant}.${p.index}`, e.mm_drum_get(0, part, p.index));
+      }
+    }
+  }
+  // The control that picks a drum's sound (TOM/CONGA, ...), if it has one.
+  switchOf(part: number): DrumParam | undefined { return this.drumParams[part]?.find(p => p.name === 'Sound'); }
+  drumDefault(part: number, variant: number, index: number): number {
+    return this.defaults.get(`${part}.${variant}.${index}`) ?? this.drumParams[part][index].def;
+  }
+  // A drum control's value on a track: the stored setting or its sound's default.
+  drumValue(kit: Record<string, number>, part: number, index: number): number {
+    const own = kit[`${part}.${index}`];
+    if (own !== undefined) return own;
+    const sw = this.switchOf(part);
+    const variant = sw ? kit[`${part}.${sw.index}`] ?? 0 : 0;
+    return this.drumDefault(part, variant, index);
+  }
+}
+
+export class Engine {
+  readonly context: AudioContext;
+  readonly info: EngineInfo;
+  private node: AudioWorkletNode;
+  private slots = new Map<number, number>();     // track id -> engine slot
+  private sent = new Map<number, Sent>();          // by slot
+  private masterSent = new Float64Array(masterParams.length).fill(NaN);
+  private maxSlots = 32;
+  private compiledFrom: unknown[] = [];
+  private sampleSlots = new Map<string, number>();  // sample file -> engine sample slot
+  private samplesSent = 0;                          // grows each time a sample reaches the engine
+  private anchors: Anchor[] = [];
+  private noteTimes = new Map<number, number>();
+  private nextId = 1;
+  private delays: number[] = [];
+  playing = false;
+  onMeter: (m: Meter) => void = () => {};
+  onDelay: (ms: number) => void = () => {};
+  onTransport: (a: Anchor) => void = () => {};
+
+  readonly module: WebAssembly.Module;    // for renders away from the speakers (audio/render.ts)
+
+  private constructor(context: AudioContext, node: AudioWorkletNode, info: EngineInfo, module: WebAssembly.Module) {
+    this.module = module;
+    this.context = context;
+    this.node = node;
+    this.info = info;
+    node.port.onmessage = e => this.receive(e.data);
+  }
+
+  static async start(): Promise<Engine> {
+    // The engine, its envelopes and the reference tests all run at 44.1 kHz.
+    // latencyHint 0 asks for the smallest buffer the device allows: about
+    // 19 ms key to speaker on Windows here, against 50 ms with 'interactive'.
+    const context = new AudioContext({ sampleRate: 44100, latencyHint: 0 });
+    const [module] = await Promise.all([
+      WebAssembly.compileStreaming(fetch('engine.wasm')),
+      context.audioWorklet.addModule(workletUrl),
+    ]);
+    const node = new AudioWorkletNode(context, 'fm-synth', {
+      numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module },
+    });
+    node.connect(context.destination);
+    return new Engine(context, node, new EngineInfo(module), module);
+  }
+
+  private send(m: object) { this.node.port.postMessage(m); }
+  slotOf(trackId: number | null): number { return trackId === null ? -1 : this.slots.get(trackId) ?? -1; }
+
+  // Brings the audio thread in line with the song: sounds, mixer, effects, notes.
+  sync(song: Song) {
+    const ids = new Set(song.tracks.map(t => t.id));
+    for (const [id, slot] of this.slots) if (!ids.has(id)) {
+      this.send({ type: 'release', slot });
+      this.send({ type: 'param', slot, id: trackParams.findIndex(p => p.key === 'mute'), value: 1 });
+      this.slots.delete(id);
+      this.sent.delete(slot);
+    }
+    const used = new Set(this.slots.values());
+    for (const t of song.tracks) if (!this.slots.has(t.id)) {
+      let slot = 0;
+      while (used.has(slot) && slot < this.maxSlots) slot++;
+      if (slot >= this.maxSlots) continue;
+      used.add(slot);
+      this.slots.set(t.id, slot);
+    }
+    const soloing = song.tracks.some(t => t.solo);
+    this.syncSamples(song);
+    for (const t of song.tracks) this.syncTrack(t, soloing, song);
+    masterParams.forEach((p, id) => {
+      const v = masterValue(song, p.key);
+      if (v !== this.masterSent[id]) { this.masterSent[id] = v; this.send({ type: 'master', id, value: v }); }
+    });
+
+    const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent];
+    if (inputs.some((x, i) => x !== this.compiledFrom[i])) {
+      this.compiledFrom = inputs;
+      this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id)) });
+    }
+  }
+
+  // Samples the song uses and the page has read go to the engine; ones it no longer uses leave.
+  private syncSamples(song: Song) {
+    const wanted = new Set(song.samples.map(s => s.file));
+    for (const [file, slot] of this.sampleSlots) if (!wanted.has(file)) {
+      this.send({ type: 'sampleFree', slot });
+      this.sampleSlots.delete(file);
+    }
+    const used = new Set(this.sampleSlots.values());
+    for (const s of song.samples) {
+      if (this.sampleSlots.has(s.file)) continue;
+      const audio = samples.get(s.file);
+      if (!audio) continue;
+      let slot = 0;
+      while (used.has(slot) && slot < maxSampleSlots) slot++;
+      if (slot >= maxSampleSlots) break;
+      used.add(slot);
+      this.sampleSlots.set(s.file, slot);
+      this.send({ type: 'sample', slot, channels: audio.channels });
+      this.samplesSent++;
+    }
+  }
+
+  sampleSlotOf(song: Song, id: number): number {
+    const info = song.samples.find(s => s.id === id);
+    return info ? this.sampleSlots.get(info.file) ?? -1 : -1;
+  }
+
+  private syncTrack(t: Track, soloing: boolean, song: Song) {
+    const slot = this.slotOf(t.id);
+    if (slot < 0) return;
+    let had = this.sent.get(slot);
+    if (!had) {
+      had = { kind: '', patch: '', engine: '', ops: -1, mono: false, glide: -1, bendRange: -1, params: new Float64Array(trackParams.length).fill(NaN), kit: new Map(), sampler: '' };
+      this.sent.set(slot, had);
+    }
+    const drums = t.kind === 'drums';
+    const sampled = engineKind(t) === 2;
+    if (had.kind !== t.kind) {
+      this.send({ type: 'kind', slot, value: engineKind(t) });
+      if (drums) { this.send({ type: 'drumReset', slot }); had.kit.clear(); }
+      had.kind = t.kind;
+      had.patch = '';
+      had.ops = -1;
+      had.sampler = '';
+      had.bendRange = -1;
+    }
+    if (sampled) {
+      const setup = t.sampler ? samplerSetup(t.sampler, this.sampleSlotOf(song, t.sampler.sample ?? -1))
+        : { zones: [], envelope: [0.001, 0.3, 1, 0.08] as [number, number, number, number], choke: false };
+      const key = JSON.stringify(setup);
+      if (had.sampler !== key) { this.send({ type: 'sampler', slot, setup }); had.sampler = key; }
+      if (had.bendRange !== t.bendRange) this.send({ type: 'bendRange', slot, value: t.bendRange });
+      had.bendRange = t.bendRange;
+    } else if (!drums) {
+      const s = t.sound;
+      if (had.engine !== s.engine) this.send({ type: 'model', slot, value: s.engine === 'clean' ? 1 : 0 });
+      // The engine reads the LFO's arithmetic when a patch loads, so a model change reloads it.
+      if (had.patch !== s.patch || had.engine !== s.engine) this.send({ type: 'patch', slot, bytes: patchFromBase64(s.patch) });
+      had.patch = s.patch;
+      had.engine = s.engine;
+      const ops = s.ops ?? 63;
+      if (had.ops !== ops) this.send({ type: 'ops', slot, value: ops });
+      had.ops = ops;
+      if (had.mono !== t.mono) this.send({ type: 'mono', slot, value: t.mono });
+      if (had.glide !== t.glide) this.send({ type: 'glide', slot, value: t.glide });
+      if (had.bendRange !== t.bendRange) this.send({ type: 'bendRange', slot, value: t.bendRange });
+      had.mono = t.mono; had.glide = t.glide; had.bendRange = t.bendRange;
+    } else {
+      this.syncKit(slot, t, had);
+    }
+
+    // Mixer and effects. Automated controls are the player's to set.
+    const automated = new Set(t.automation.filter(l => l.on && l.points.length).map(l => l.param));
+    const audible = !t.mute && (!soloing || t.solo);
+    trackParams.forEach((p, id) => {
+      if (automated.has(p.key)) { had!.params[id] = NaN; return; }
+      const v = p.key === 'trim' ? (drums ? 0 : t.sound.trimDb) : p.key === 'mute' ? (audible ? 0 : 1) : trackValue(t, p.key);
+      if (v !== had!.params[id]) { had!.params[id] = v; this.send({ type: 'param', slot, id, value: v }); }
+    });
+  }
+
+  private syncKit(slot: number, t: Track, had: Sent) {
+    const info = this.info;
+    for (let part = 0; part <= kitPart; part++) {
+      const sw = info.switchOf(part);
+      if (sw) {
+        const key = `${part}.${sw.index}`;
+        const v = t.kit[key] ?? 0;
+        if (had.kit.get(key) !== v) {
+          this.send({ type: 'drum', slot, part, param: sw.index, value: v });
+          had.kit.set(key, v);
+          // The new sound has its own settings: send them all again.
+          for (const p of info.drumParams[part]) if (p !== sw) had.kit.delete(`${part}.${p.index}`);
+        }
+      }
+      for (const p of info.drumParams[part]) {
+        if (p === sw) continue;
+        const key = `${part}.${p.index}`;
+        const v = info.drumValue(t.kit, part, p.index);
+        if (had.kit.get(key) !== v) { had.kit.set(key, v); this.send({ type: 'drum', slot, part, param: p.index, value: v }); }
+      }
+    }
+  }
+
+  // eventTime: the input event's timeStamp, for the key-to-speaker readout.
+  noteOn(trackId: number, note: number, velocity: number, eventTime?: number) {
+    const slot = this.slotOf(trackId);
+    if (slot < 0) return;
+    if (this.context.state !== 'running') void this.context.resume();
+    let id = 0;
+    if (eventTime !== undefined) {
+      id = this.nextId++;
+      this.noteTimes.set(id, eventTime);
+      if (this.noteTimes.size > 64) this.noteTimes.delete(this.noteTimes.keys().next().value!);
+    }
+    this.send({ type: 'on', slot, note, velocity, id });
+  }
+  noteOff(trackId: number, note: number) { this.send({ type: 'off', slot: this.slotOf(trackId), note }); }
+  sustain(trackId: number, down: boolean) { this.send({ type: 'sustain', slot: this.slotOf(trackId), value: down }); }
+  pitchBend(trackId: number, value: number) { this.send({ type: 'bend', slot: this.slotOf(trackId), value }); }
+  modWheel(trackId: number, value: number) { this.send({ type: 'mod', slot: this.slotOf(trackId), value }); }
+  setVolume(gain: number) { this.send({ type: 'volume', value: gain }); }
+  // Plays everything as Cinderlift would: 22,050 Hz and the game's 18% music level.
+  gameEar = false;
+  onGameEar: (on: boolean) => void = () => {};
+  setGameEar(on: boolean) { this.gameEar = on; this.send({ type: 'gameEar', on }); this.onGameEar(on); }
+  panic() { this.playing = false; this.send({ type: 'panic' }); }
+  // Where the playhead rests while stopped: automation follows it.
+  locate(beat: number) { this.send({ type: 'locate', beat }); }
+  resetMeters() { this.send({ type: 'resetMeters' }); this.dropoutBase = this.rawDropouts(); }
+
+  play(beat: number, preRoll = 0) {
+    if (this.context.state !== 'running') void this.context.resume();
+    this.playing = true;
+    this.dropoutBase = this.rawDropouts();
+    this.send({ type: 'play', beat, preRoll });
+  }
+  stop() { this.playing = false; this.send({ type: 'stop' }); }
+
+  // Times the sound card could not be fed in time, as Chromium counts them.
+  // Times the sound card ran dry since play (or the last meter reset), as
+  // Chromium counts them; null where the browser does not say.
+  private dropoutBase: { events: number; seconds: number } | null = null;   // null: not played yet
+  private rawDropouts() {
+    const stats = (this.context as unknown as { playbackStats?: { underrunEvents: number; underrunDuration: number } }).playbackStats;
+    return stats ? { events: stats.underrunEvents, seconds: stats.underrunDuration } : null;
+  }
+  get dropouts(): { events: number; seconds: number } | null {
+    const now = this.rawDropouts();
+    if (!now) return null;
+    if (!this.dropoutBase) return { events: 0, seconds: 0 };
+    return { events: now.events - this.dropoutBase.events, seconds: now.seconds - this.dropoutBase.seconds };
+  }
+
+  // The audio-clock time of the sound reaching the speakers at a performance.now() time.
+  heardTime(performanceTime: number): number | null {
+    const stamp = this.context.getOutputTimestamp();
+    if (stamp.contextTime === undefined || stamp.performanceTime === undefined) return null;
+    return stamp.contextTime + (performanceTime - stamp.performanceTime) / 1000;
+  }
+
+  // The song beat you were hearing at a performance.now() time, or null if stopped.
+  beatAt(performanceTime: number): number | null {
+    const t = this.heardTime(performanceTime);
+    if (t === null || !this.anchors.length) return null;
+    const frame = t * this.context.sampleRate;
+    let a = this.anchors[0];
+    for (const x of this.anchors) if (x.frame <= frame) a = x;
+    if (!a.playing) return null;
+    return a.beat + (frame - a.frame) / this.context.sampleRate * a.tempo / 60;
+  }
+
+  // The song beat the engine sent out at an audio-clock frame (before the sound
+  // card's own delay), or null if it has not played. Before playback started,
+  // it counts back from the start.
+  beatAtFrame(frame: number): number | null {
+    const playing = this.anchors.filter(a => a.playing);
+    if (!playing.length) return null;
+    let a = playing[0];
+    for (const x of playing) if (x.frame <= frame) a = x;
+    return a.beat + (frame - a.frame) / this.context.sampleRate * a.tempo / 60;
+  }
+
+  get delay(): number | null {
+    if (!this.delays.length) return null;
+    const sorted = [...this.delays].sort((a, b) => a - b);
+    return sorted[sorted.length >> 1];
+  }
+
+  private receive(m: any) {
+    if (m.type === 'meter') {
+      const tracks = new Map<number, number>();
+      for (const [id, slot] of this.slots) tracks.set(id, m.tracks[slot]);
+      const [peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs] = m.master as number[];
+      this.onMeter({ peak: m.peak, voices: m.voices, tracks, master: { peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs } });
+    } else if (m.type === 'transport') {
+      const a: Anchor = { frame: m.frame, beat: m.beat, tempo: m.tempo, playing: m.playing };
+      this.anchors.push(a);
+      if (this.anchors.length > 8) this.anchors.shift();
+      this.onTransport(a);
+    } else if (m.type === 'heard') {
+      const heardFrame = m.frame / this.context.sampleRate;
+      const stamp = this.context.getOutputTimestamp();
+      if (stamp.contextTime === undefined || stamp.performanceTime === undefined) return;
+      const heardAt = stamp.performanceTime + (heardFrame - stamp.contextTime) * 1000;
+      for (const id of m.ids as number[]) {
+        const pressed = this.noteTimes.get(id);
+        this.noteTimes.delete(id);
+        if (pressed === undefined) continue;
+        const ms = heardAt - pressed;
+        if (ms > 0 && ms < 1000) {
+          this.delays.push(ms);
+          if (this.delays.length > 15) this.delays.shift();
+          this.onDelay(ms);
+        }
+      }
+    }
+  }
+}

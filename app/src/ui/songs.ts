@@ -1,0 +1,205 @@
+// Songs: which one is open, saving it as you work, and the songs list.
+// There is no Save button: every change is written within half a second,
+// and each time a song is opened its previous file goes to backups/.
+import { h } from '../dom';
+import { icon } from './icons';
+import { confirmDialog } from './inline';
+import { files, type SongEntry } from '../storage';
+import { newSong, parseSong, serializeSong, type Song, type TrackSound } from '../song/model.ts';
+import type { History } from '../song/history.ts';
+
+export class Session {
+  id: string | null = null;
+  private history: History;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private writing: Promise<void> = Promise.resolve();
+  private savedText = '';
+  private savedTitle = '';
+  onStatus: (text: string) => void = () => {};
+  onError: (text: string) => void = () => {};
+
+  constructor(history: History) {
+    this.history = history;
+  }
+
+  // Opens the song you had open last, or makes a first one.
+  async start(firstSound: TrackSound): Promise<void> {
+    const last = localStorage.getItem('lastSong');
+    if (last) {
+      try { await this.open(last); return; } catch (err) { console.warn('Could not reopen', last, err); }
+    }
+    const songs = await files.list();
+    if (songs.length) {
+      try { await this.open(songs[0].id); return; } catch { /* fall through to a new song */ }
+    }
+    await this.create(firstSound);
+  }
+
+  async open(id: string) {
+    await this.flush();
+    const text = await files.read(id);
+    const song = parseSong(text);
+    await files.backup(id);
+    this.id = id;
+    this.savedText = serializeSong(song);
+    this.savedTitle = song.title;
+    localStorage.setItem('lastSong', id);
+    // A folder left with an old name, when a rename failed, catches up with the title.
+    try { this.moveTo(await files.rename(id, song.title)); } catch (err) { console.warn('Could not rename', id, err); }
+    this.history.load(song);
+    this.onStatus('Saved');
+  }
+
+  // Saves a ready-made song (the demo) as a new song and opens it.
+  async createFrom(made: Song) {
+    await this.flush();
+    const existing = new Set((await files.list()).map(s => s.title));
+    let name = made.title;
+    for (let n = 2; existing.has(name); n++) name = `${made.title} ${n}`;
+    const id = await files.create(name);
+    const song = { ...made, title: name };
+    const text = serializeSong(song);
+    await files.write(id, text);
+    this.id = id;
+    this.savedText = text;
+    this.savedTitle = name;
+    localStorage.setItem('lastSong', id);
+    this.history.load(song);
+    this.onStatus('Saved');
+  }
+
+  async create(firstSound: TrackSound, title?: string) {
+    await this.flush();
+    const existing = new Set((await files.list()).map(s => s.title));
+    let name = title ?? 'Untitled';
+    for (let n = 2; !title && existing.has(name); n++) name = `Untitled ${n}`;
+    const id = await files.create(name);
+    let song = newSong(name);
+    // A first track, so a new song plays straight away.
+    song = {
+      ...song,
+      tracks: [{ id: 1, name: firstSound.name, kind: 'instrument', sound: firstSound, volumeDb: 0, pan: 0, mute: false, solo: false,
+        mono: false, glide: 0, bendRange: 2, fx: {}, kit: {}, automation: [], regions: [] }],
+      nextId: 2,
+      view: { ...song.view, selectedTrack: 1 },
+    };
+    const text = serializeSong(song);
+    await files.write(id, text);
+    this.id = id;
+    this.savedText = text;
+    this.savedTitle = song.title;
+    localStorage.setItem('lastSong', id);
+    this.history.load(song);
+    this.onStatus('Saved');
+  }
+
+  // Call on every change; writes once things are quiet for a moment.
+  changed() {
+    if (!this.id) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.onStatus('Editing…');
+    this.timer = setTimeout(() => { this.timer = null; void this.save(); }, 400);
+  }
+
+  private save(): Promise<void> {
+    const id = this.id;
+    if (!id) return this.writing;
+    const song = this.history.song;
+    const text = serializeSong(song);
+    if (text === this.savedText && song.title === this.savedTitle) { this.onStatus('Saved'); return this.writing; }
+    this.writing = this.writing.then(async () => {
+      try {
+        await files.write(this.id!, text);
+        this.savedText = text;
+        if (song.title !== this.savedTitle) {
+          // The song is saved by now; only its folder name lags. The next change tries again.
+          try {
+            this.moveTo(await files.rename(this.id!, song.title));
+            this.savedTitle = song.title;
+          } catch (err) {
+            this.onStatus('Saved');
+            this.onError(`Saved, but the song's folder could not be renamed yet: ${(err as Error).message}`);
+            return;
+          }
+        }
+        this.onStatus('Saved');
+      } catch (err) {
+        this.onStatus('Not saved');
+        this.onError(`Could not save: ${(err as Error).message}`);
+      }
+    });
+    return this.writing;
+  }
+
+  private moveTo(next: string) {
+    if (next !== this.id) { this.id = next; localStorage.setItem('lastSong', next); }
+  }
+
+  async flush() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    await this.save();
+    await this.writing;
+  }
+}
+
+function ago(ms: number) {
+  if (!ms) return '';
+  const s = (Date.now() - ms) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+export async function songsDialog(session: Session, firstSound: () => TrackSound, toast: (t: string) => void, demo?: () => Song, midi?: () => Promise<boolean>) {
+  const list = h('div.song-list', { role: 'list' });
+  const dialog = h('dialog.songs', { 'aria-label': 'Songs' },
+    h('div.songs-head', {}, h('h2', {}, 'Songs'),
+      h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
+    h('p.where', {}, `Saved in ${files.where}`),
+    list,
+    h('div.row.end', {},
+      h('button', {
+        onclick: async () => {
+          try {
+            const id = await files.openFolder();
+            if (id) { await session.open(id); dialog.close(); }
+          } catch (err) { toast((err as Error).message); }
+        },
+      }, icon('folder'), 'Open folder…'),
+      midi ? h('button', { title: 'Adds a MIDI file to this song as new tracks', onclick: async () => { if (await midi()) dialog.close(); } }, 'Import MIDI…') : null,
+      demo ? h('button', { title: 'A finished example with drums, effects and automation, saved as a new song', onclick: async () => { await session.createFrom(demo()); dialog.close(); } }, 'Open the demo') : null,
+      h('button.primary', { onclick: async () => { await session.create(firstSound()); dialog.close(); } }, icon('plus'), 'New song')));
+  const render = (songs: SongEntry[]) => {
+    list.replaceChildren();
+    if (!songs.length) list.append(h('p.muted-text', {}, 'No songs yet.'));
+    for (const s of songs) {
+      const current = s.id === session.id;
+      const open = h('button.song-open', { 'aria-current': current ? 'true' : 'false' },
+        h('span.song-title', {}, s.title), h('span.song-when', {}, current ? 'open now' : ago(s.modified)));
+      open.addEventListener('click', async () => {
+        try { if (!current) await session.open(s.id); dialog.close(); } catch (err) { toast(`Could not open: ${(err as Error).message}`); }
+      });
+      const reveal = h('button.small.quiet', { title: 'Show in File Explorer' }, 'Show');
+      reveal.addEventListener('click', () => void files.reveal(s.id));
+      const del = h('button.small.quiet', { title: 'Move to the Recycle Bin' }, 'Delete');
+      del.addEventListener('click', async () => {
+        if (!await confirmDialog(`Move “${s.title}” to the Recycle Bin?`, 'Delete')) return;
+        await files.remove(s.id);
+        if (current) {
+          const rest = (await files.list()).filter(x => x.id !== s.id);
+          if (rest.length) await session.open(rest[0].id); else await session.create(firstSound());
+        }
+        render(await files.list());
+      });
+      list.append(h('div.song-row', { role: 'listitem' }, open, reveal, del));
+    }
+  };
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('keydown', e => e.stopPropagation());
+  dialog.addEventListener('keyup', e => e.stopPropagation());
+  document.body.append(dialog);
+  await session.flush();
+  render(await files.list());
+  dialog.showModal();
+}

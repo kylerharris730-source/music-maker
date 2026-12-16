@@ -1,0 +1,143 @@
+// Recorded sounds in memory: each song sample's audio once read from its WAV
+// file, keyed by file name (file names carry a random tag, so two songs never
+// share one by accident). Also what a sampler track asks of the engine.
+import { decodeWav, encodeWav } from './wav.ts';
+import { padCount, padNote, type SamplerSettings, type SampleInfo } from '../song/model.ts';
+
+export const sampleRate = 44100;
+
+export interface SampleAudio {
+  channels: Float32Array[];   // one or two, at 44.1 kHz
+  frames: number;
+}
+
+class SampleStore {
+  private audio = new Map<string, SampleAudio>();
+  private peakCache = new Map<string, Map<number, Float32Array>>();
+  readonly missing = new Set<string>();      // files that could not be read
+  onLoad: () => void = () => {};
+
+  get(file: string): SampleAudio | undefined { return this.audio.get(file); }
+  has(file: string) { return this.audio.has(file); }
+  set(file: string, a: SampleAudio) {
+    this.audio.set(file, a);
+    this.missing.delete(file);
+    this.peakCache.delete(file);
+    this.onLoad();
+  }
+  of(song: { samples: SampleInfo[] }, id: number): SampleAudio | undefined {
+    const info = song.samples.find(s => s.id === id);
+    return info ? this.audio.get(info.file) : undefined;
+  }
+
+  // Min and max of every `bucket` frames, both channels together: [min, max] × n.
+  // Kept for bucket sizes that are powers of two.
+  peaks(file: string, bucket: number): Float32Array | null {
+    const a = this.audio.get(file);
+    if (!a) return null;
+    const size = 2 ** Math.max(4, Math.min(16, Math.round(Math.log2(Math.max(1, bucket)))));
+    let byFile = this.peakCache.get(file);
+    if (!byFile) { byFile = new Map(); this.peakCache.set(file, byFile); }
+    let p = byFile.get(size);
+    if (!p) {
+      const n = Math.ceil(a.frames / size);
+      p = new Float32Array(n * 2);
+      for (let b = 0; b < n; b++) {
+        let lo = 0, hi = 0;
+        const end = Math.min(a.frames, (b + 1) * size);
+        for (const ch of a.channels) for (let i = b * size; i < end; i++) { const x = ch[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
+        p[b * 2] = lo;
+        p[b * 2 + 1] = hi;
+      }
+      byFile.set(size, p);
+    }
+    return p;
+  }
+  bucketSize(bucket: number) { return 2 ** Math.max(4, Math.min(16, Math.round(Math.log2(Math.max(1, bucket))))); }
+}
+
+export const samples = new SampleStore();
+
+// A file name for a new sample: its name made safe, plus a random tag.
+export function sampleFileName(name: string): string {
+  const base = name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[^a-zA-Z0-9 _-]+/g, '').trim().replace(/\s+/g, '-').slice(0, 40) || 'sample';
+  const tag = Math.random().toString(36).slice(2, 8);
+  return `${base}-${tag}.wav`;
+}
+
+export function wavBytes(a: SampleAudio): Uint8Array { return encodeWav(a.channels, sampleRate, 16); }
+
+// Reads a stored sample. Files we write are already 44.1 kHz; anything else is
+// resampled (linear: only for hand-placed files).
+export function readSampleWav(bytes: Uint8Array): SampleAudio {
+  const w = decodeWav(bytes);
+  let channels = w.channels.slice(0, 2);
+  if (w.rate !== sampleRate) channels = channels.map(c => resample(c, w.rate, sampleRate));
+  return { channels, frames: channels[0]?.length ?? 0 };
+}
+
+export function resample(x: Float32Array, from: number, to: number): Float32Array {
+  const n = Math.floor(x.length * to / from);
+  const out = new Float32Array(n);
+  const step = from / to;
+  for (let i = 0; i < n; i++) {
+    const p = i * step, k = Math.floor(p), t = p - k;
+    out[i] = (x[k] ?? 0) * (1 - t) + (x[k + 1] ?? x[k] ?? 0) * t;
+  }
+  return out;
+}
+
+// Two identical channels become one.
+export function tidyChannels(channels: Float32Array[]): Float32Array[] {
+  if (channels.length < 2) return channels.slice(0, 1);
+  const [l, r] = channels;
+  for (let i = 0; i < l.length; i += 7) if (Math.abs(l[i] - r[i]) > 1e-6) return [l, r];
+  return [l];
+}
+
+// --- The engine's view of a sampler track ------------------------------------
+
+export const flags = { oneShot: 1, loop: 2, reverse: 4 };
+
+// [sample slot, start, end, keyLo, keyHi, root, tune, gainDb, flags, loopStart, loopEnd] per zone.
+export type ZoneArgs = [number, number, number, number, number, number, number, number, number, number, number];
+
+export interface SamplerSetup {
+  zones: ZoneArgs[];
+  envelope: [number, number, number, number];
+  choke: boolean;
+}
+
+export function samplerSetup(s: SamplerSettings, slot: number): SamplerSetup {
+  const zones: ZoneArgs[] = [];
+  if (slot >= 0) {
+    if (s.mode === 'chop') {
+      s.slices.slice(0, padCount).forEach((x, i) => {
+        if (x.end - x.start < 2) return;
+        const note = padNote + i;
+        zones.push([slot, x.start, x.end, note, note, note, x.pitch ?? 0, s.gainDb + (x.gainDb ?? 0),
+          (s.oneShot ? flags.oneShot : 0) | (x.reverse ? flags.reverse : 0), x.start, x.end]);
+      });
+    } else if (s.end - s.start >= 2) {
+      zones.push([slot, s.start, s.end, 0, 127, s.root, s.tune, s.gainDb,
+        (s.loop ? flags.loop : 0) | (s.reverse ? flags.reverse : 0), s.loopStart, s.loopEnd]);
+    }
+  }
+  return { zones, envelope: [s.attack, s.decay, s.sustain, s.release], choke: s.choke };
+}
+
+// 16 equal slices of [start, end).
+export function evenSlices(start: number, end: number, count = padCount) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const a = Math.round(start + (end - start) * i / count), b = Math.round(start + (end - start) * (i + 1) / count);
+    out.push({ start: a, end: b });
+  }
+  return out;
+}
+
+// Slices that start at the given onsets (frames) and run to the next one.
+export function slicesAt(onsets: number[], end: number) {
+  const sorted = [...new Set(onsets.map(Math.round))].filter(x => x < end).sort((a, b) => a - b).slice(0, padCount);
+  return sorted.map((s, i) => ({ start: s, end: sorted[i + 1] ?? end }));
+}

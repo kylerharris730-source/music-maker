@@ -1,0 +1,11 @@
+node_modules/
+build/
+dist/
+release/
+*.exe
+*.o
+app/public/engine.wasm
+app/public/library.json
+app/public/banks/
+.claude/settings.local.json
+emsdk-cache/

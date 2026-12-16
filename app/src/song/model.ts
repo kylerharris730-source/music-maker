@@ -1,0 +1,296 @@
+// A song, as saved in song.json. Plain data: every change goes through a
+// command (commands.ts), so it can be undone, saved and, later, made by Claude.
+//
+// Time is in beats, where a beat is a quarter note whatever the time signature.
+
+export type EngineModel = 'fm1' | 'clean';
+export type ControlKind = 'sustain' | 'bend' | 'mod';
+
+export interface Note {
+  id: number;
+  pitch: number;       // MIDI note, 0..127
+  start: number;       // beats from the region's start, as played
+  length: number;      // beats
+  velocity: number;    // 1..127
+}
+
+export interface Control {
+  kind: ControlKind;
+  beat: number;        // from the region's start
+  value: number;       // sustain 0/127, mod 0..127, bend -8192..8191
+}
+
+export interface Quantize {
+  grid: number;        // beats; 0 = off
+  strength: number;    // 0..1; the notes keep the timing they were played with
+  swing: number;       // 0..1: every second note of the grid (or sixteenth) plays later, 50% to 75% of the pair
+}
+
+export interface Region {
+  id: number;
+  name: string;
+  start: number;       // beats from the song's start
+  length: number;      // beats
+  loopLength: number;  // the content repeats every loopLength beats
+  quantize: Quantize;
+  notes: Note[];
+  controls: Control[];
+  audio?: AudioClip;   // audio tracks: the recording this region plays
+}
+
+// A region of an audio track plays a sample from offset onward, at its own
+// speed whatever the tempo. Audio regions do not loop.
+export interface AudioClip {
+  sample: number;      // a song sample id
+  offset: number;      // seconds into the sample at the region's start
+  gainDb: number;
+}
+
+// A recording the song uses, kept as a WAV file in the song folder's samples/.
+// Stored at the engine's 44.1 kHz.
+export interface SampleInfo {
+  id: number;
+  name: string;
+  file: string;        // file name in samples/
+  frames: number;
+  channels: number;    // 1 or 2
+  source?: string;     // where it came from, for display
+}
+
+// One of a chop sampler's 16 pads: a stretch of the sample, in frames.
+export interface Slice {
+  start: number;
+  end: number;
+  pitch?: number;      // semitones
+  gainDb?: number;
+  reverse?: boolean;
+}
+
+// A sampler track. Chop mode cuts one sample across 16 pads, played by notes
+// padNote..padNote+15, as on a Pocket Operator. Classic mode plays one stretch
+// of the sample pitched across the keyboard, as Ableton's Simpler.
+export interface SamplerSettings {
+  mode: 'chop' | 'classic';
+  sample: number | null;
+  slices: Slice[];
+  oneShot: boolean;    // chop: a pad plays its whole slice, however briefly pressed
+  choke: boolean;      // a new note cuts the others
+  start: number;       // classic: frames
+  end: number;
+  root: number;        // classic: the note that plays the sample at its own pitch
+  tune: number;        // classic: semitones
+  loop: boolean;
+  loopStart: number;
+  loopEnd: number;
+  reverse: boolean;
+  gainDb: number;
+  attack: number;      // seconds
+  decay: number;       // seconds
+  sustain: number;     // 0..1
+  release: number;     // seconds
+}
+
+export const padNote = 60;
+export const padCount = 16;
+
+export function newSampler(): SamplerSettings {
+  return {
+    mode: 'chop', sample: null, slices: [], oneShot: true, choke: false,
+    start: 0, end: 0, root: 60, tune: 0, loop: false, loopStart: 0, loopEnd: 0, reverse: false,
+    gainDb: 0, attack: 0.001, decay: 0.3, sustain: 1, release: 0.08,
+  };
+}
+
+export interface TrackSound {
+  name: string;
+  source: string;      // where it came from, for display: "FM-1 Bank A, voice 1"
+  patch: string;       // the 128-byte packed DX7 voice, base64
+  engine: EngineModel;
+  trimDb: number;      // levels this sound against the others
+  ops?: number;        // operators on: bit 5 = OP1 .. bit 0 = OP6; absent = all six
+  edited?: boolean;    // changed in the sound editor since it was picked
+}
+
+export type TrackKind = 'instrument' | 'drums' | 'sampler' | 'audio';
+
+export interface AutomationPoint { beat: number; value: number }
+// A control's movement over the song: values in the control's own units,
+// joined by straight lines. Song time, so moving a region leaves it.
+export interface AutomationLane { param: string; on: boolean; points: AutomationPoint[] }
+
+export interface Track {
+  id: number;
+  name: string;
+  kind: TrackKind;
+  sound: TrackSound;   // instrument tracks; a drum track keeps one for display
+  volumeDb: number;    // -60 (silent) .. +6
+  pan: number;         // -1 .. 1
+  mute: boolean;
+  solo: boolean;
+  mono: boolean;
+  glide: number;       // 0..99
+  bendRange: number;   // semitones
+  fx: Record<string, number>;   // effect settings and reverb send that differ from the defaults (audio/params.ts)
+  kit: Record<string, number>;  // drum tracks: "part.param" settings that differ from the kit's defaults
+  automation: AutomationLane[];
+  regions: Region[];
+  sampler?: SamplerSettings;   // sampler tracks
+}
+
+export interface Marker { id: number; beat: number; name: string }
+
+export interface SongView {
+  playhead: number;
+  zoom: number;              // pixels per beat in the timeline
+  scrollBeat: number;
+  selectedTrack: number | null;
+  editingRegion: number | null;
+  panel: 'editor' | 'keyboard' | 'sound' | 'effects' | 'mixer' | 'automation';
+  lanes: Record<number, string>;   // track id -> the automation lane shown under it
+  rollZoom: number;          // pixels per beat in the piano roll
+  rollPitch: number;         // the pitch at the piano roll's vertical centre
+}
+
+export interface Song {
+  format: 'music-maker-song';
+  version: 1;
+  title: string;
+  tempo: number;             // quarter notes per minute, 30..300
+  timeSignature: [number, number];
+  loop: { on: boolean; start: number; end: number };
+  metronome: boolean;
+  countIn: boolean;
+  markers: Marker[];
+  tracks: Track[];
+  samples: SampleInfo[];
+  master: Record<string, number>;   // reverb, limiter and master gain that differ from the defaults
+  nextId: number;
+  view: SongView;            // where you left off; not part of undo
+}
+
+export const maxTracks = 32;
+export const minTempo = 30;
+export const maxTempo = 300;
+
+export function beatsPerBar(song: Pick<Song, 'timeSignature'>): number {
+  const [count, unit] = song.timeSignature;
+  return count * 4 / unit;
+}
+
+export function dbToGain(db: number): number {
+  return db <= -60 ? 0 : 10 ** (db / 20);
+}
+
+export function newSong(title = 'Untitled'): Song {
+  return {
+    format: 'music-maker-song',
+    version: 1,
+    title,
+    tempo: 110,
+    timeSignature: [4, 4],
+    loop: { on: false, start: 0, end: 16 },
+    metronome: true,
+    countIn: true,
+    markers: [],
+    tracks: [],
+    samples: [],
+    master: {},
+    nextId: 1,
+    view: {
+      playhead: 0, zoom: 28, scrollBeat: 0, selectedTrack: null, editingRegion: null,
+      panel: 'keyboard', rollZoom: 80, rollPitch: 60, lanes: {},
+    },
+  };
+}
+
+export function regionEnd(r: Region): number { return r.start + r.length; }
+
+// The beat a note is heard at, after the region's quantize and swing, from the region's start.
+export function quantized(start: number, q: Quantize): number {
+  let t = start;
+  if (q.grid && q.strength) {
+    const target = Math.round(start / q.grid) * q.grid;
+    t = start + (target - start) * q.strength;
+  }
+  return q.swing ? swung(t, q.grid > 0 && q.grid <= 0.5 ? q.grid : 0.25, q.swing) : t;
+}
+
+// Swing bends time within each pair of grid steps: the second step moves from
+// halfway to as late as three quarters through the pair; what lies between follows.
+export function swung(t: number, grid: number, amount: number): number {
+  const pair = grid * 2;
+  const base = Math.floor(t / pair + 1e-9) * pair;
+  const x = t - base;
+  const mid = grid * (1 + 0.5 * Math.min(1, Math.max(0, amount)));
+  return base + (x < grid ? x * mid / grid : mid + (x - grid) * (pair - mid) / grid);
+}
+
+export const drumSound: TrackSound = { name: '808 Kit', source: 'FM-1 808 drums', patch: '', engine: 'fm1', trimDb: 0 };
+// Sampler and audio tracks keep one for display, as drum tracks do.
+export const samplerSound: TrackSound = { name: 'Sampler', source: 'Samples', patch: '', engine: 'fm1', trimDb: 0 };
+export const audioSound: TrackSound = { name: 'Audio', source: 'Recordings', patch: '', engine: 'fm1', trimDb: 0 };
+
+// Seconds and beats, at the song's tempo.
+export const secondsToBeats = (song: Pick<Song, 'tempo'>, s: number) => s * song.tempo / 60;
+export const beatsToSeconds = (song: Pick<Song, 'tempo'>, b: number) => b * 60 / song.tempo;
+
+export function findRegion(song: Song, id: number): { track: Track; region: Region } | null {
+  for (const track of song.tracks)
+    for (const region of track.regions)
+      if (region.id === id) return { track, region };
+  return null;
+}
+
+export function findTrack(song: Song, id: number | null): Track | null {
+  return song.tracks.find(t => t.id === id) ?? null;
+}
+
+// Bytes to and from the base64 kept in song.json.
+export function patchToBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+export function patchFromBase64(text: string): Uint8Array {
+  const s = atob(text);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+// Reads a song.json, filling anything an older or hand-edited file lacks.
+export function parseSong(json: string): Song {
+  const raw = JSON.parse(json) as Partial<Song>;
+  if (raw.format !== 'music-maker-song') throw new Error('Not a Music Maker song');
+  if (raw.version !== 1) throw new Error(`Song version ${raw.version} is newer than this app`);
+  const base = newSong(raw.title ?? 'Untitled');
+  const song: Song = { ...base, ...raw, view: { ...base.view, ...(raw.view ?? {}) } } as Song;
+  let maxId = 0;
+  const seen = (id: number) => { if (id > maxId) maxId = id; return id; };
+  song.master ??= {};
+  song.samples ??= [];
+  song.view.lanes ??= {};
+  for (const s of song.samples) seen(s.id);
+  for (const t of song.tracks) {
+    seen(t.id);
+    t.kind ??= 'instrument';
+    t.fx ??= {};
+    t.kit ??= {};
+    t.automation ??= [];
+    if (t.kind === 'sampler') t.sampler = { ...newSampler(), ...(t.sampler ?? {}) };
+    for (const r of t.regions) {
+      seen(r.id);
+      r.quantize ??= { grid: 0, strength: 1, swing: 0 };
+      r.quantize.swing ??= 0;
+      r.controls ??= [];
+      for (const n of r.notes) seen(n.id);
+    }
+  }
+  for (const m of song.markers) seen(m.id);
+  song.nextId = Math.max(song.nextId ?? 1, maxId + 1);
+  return song;
+}
+
+export function serializeSong(song: Song): string {
+  return JSON.stringify(song, null, 1) + '\n';
+}

@@ -1,0 +1,169 @@
+// Song folders on disk, for the page's songFiles API (see preload.cjs).
+// A song is a folder holding song.json, and backups/ with earlier versions.
+// The page can reach only Documents\Music Maker and folders the user picked.
+const { app, dialog, ipcMain, shell, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const base = () => path.join(app.getPath('documents'), 'Music Maker');
+const knownFile = () => path.join(app.getPath('userData'), 'song-folders.json');
+const keepBackups = 20;
+const audioTypes = /\.(wav|mp3|ogg|oga|flac|m4a|aac|opus|webm|aif|aiff)$/i;
+const maxAudioBytes = 1024 * 1024 * 1024;
+
+function known() {
+  try { return new Set(JSON.parse(fs.readFileSync(knownFile(), 'utf8'))); } catch { return new Set(); }
+}
+function remember(folder) {
+  const k = known();
+  k.add(folder);
+  fs.writeFileSync(knownFile(), JSON.stringify([...k], null, 1));
+}
+
+// An id is a folder name inside base(), or the full path of a folder the user picked.
+function folderOf(id) {
+  if (typeof id !== 'string' || !id) throw new Error('Bad song id');
+  if (path.isAbsolute(id)) {
+    if (!known().has(id)) throw new Error('That folder was not opened here');
+    return id;
+  }
+  const folder = path.join(base(), id);
+  if (path.dirname(folder) !== base()) throw new Error('Bad song id');
+  return folder;
+}
+
+function safeName(title) {
+  const name = String(title).replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim().slice(0, 80);
+  return name || 'Untitled';
+}
+function unique(name) {
+  let id = name, n = 2;
+  while (fs.existsSync(path.join(base(), id))) id = `${name} ${n++}`;
+  return id;
+}
+
+function writeAtomic(file, text) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+const handlers = {
+  list() {
+    fs.mkdirSync(base(), { recursive: true });
+    const out = [];
+    for (const d of fs.readdirSync(base(), { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const file = path.join(base(), d.name, 'song.json');
+      try {
+        const stat = fs.statSync(file);
+        const title = JSON.parse(fs.readFileSync(file, 'utf8')).title ?? d.name;
+        out.push({ id: d.name, title, modified: stat.mtimeMs });
+      } catch { /* not a song folder */ }
+    }
+    for (const folder of known()) {
+      try {
+        const file = path.join(folder, 'song.json');
+        const stat = fs.statSync(file);
+        out.push({ id: folder, title: JSON.parse(fs.readFileSync(file, 'utf8')).title ?? path.basename(folder), modified: stat.mtimeMs });
+      } catch { /* moved or deleted */ }
+    }
+    return out.sort((a, b) => b.modified - a.modified);
+  },
+  read(id) { return fs.readFileSync(path.join(folderOf(id), 'song.json'), 'utf8'); },
+  write(id, text) {
+    if (typeof text !== 'string') throw new Error('Bad song text');
+    const folder = folderOf(id);
+    fs.mkdirSync(folder, { recursive: true });
+    writeAtomic(path.join(folder, 'song.json'), text);
+  },
+  create(title) {
+    fs.mkdirSync(base(), { recursive: true });
+    const id = unique(safeName(title));
+    fs.mkdirSync(path.join(base(), id));
+    return id;
+  },
+  // The folder follows the song's title. "Untitled 2" already fits a song called "Untitled".
+  async rename(id, title) {
+    if (path.isAbsolute(id)) return id;
+    const name = safeName(title);
+    if (id === name || (id.startsWith(`${name} `) && /^\d+$/.test(id.slice(name.length + 1)))) return id;
+    const next = unique(name);
+    // Windows briefly locks a folder while antivirus or the search indexer reads a file
+    // just written in it, so wait and try again for a few seconds before giving up.
+    for (let wait = 50; ; wait *= 2) {
+      try {
+        fs.renameSync(folderOf(id), path.join(base(), next));
+        return next;
+      } catch (err) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || wait > 1600) throw err;
+        await new Promise(r => setTimeout(r, wait));
+      }
+    }
+  },
+  backup(id) {
+    const folder = folderOf(id);
+    const file = path.join(folder, 'song.json');
+    if (!fs.existsSync(file)) return;
+    const dir = path.join(folder, 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+    fs.copyFileSync(file, path.join(dir, `song ${stamp}.json`));
+    const all = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    for (const old of all.slice(0, Math.max(0, all.length - keepBackups))) fs.unlinkSync(path.join(dir, old));
+  },
+  async remove(id) { await shell.trashItem(folderOf(id)); },
+  // A song's samples live in its samples/ folder as WAV files.
+  writeSample(id, file, bytes) {
+    if (!/^[^\\/:*?"<>|]+\.wav$/i.test(String(file))) throw new Error('Bad sample file name');
+    if (!(bytes instanceof Uint8Array)) throw new Error('Bad sample data');
+    const dir = path.join(folderOf(id), 'samples');
+    fs.mkdirSync(dir, { recursive: true });
+    writeAtomic(path.join(dir, file), bytes);
+  },
+  readSample(id, file) {
+    if (!/^[^\\/:*?"<>|]+\.wav$/i.test(String(file))) throw new Error('Bad sample file name');
+    return new Uint8Array(fs.readFileSync(path.join(folderOf(id), 'samples', file)));
+  },
+  // An audio file anywhere on disk, for importing (by Claude, given a path).
+  readAudio(file) {
+    if (typeof file !== 'string' || !path.isAbsolute(file) || !audioTypes.test(file)) throw new Error('Give the full path of an audio file (.wav, .mp3, .ogg, .flac, .m4a, .aif)');
+    const stat = fs.statSync(file);
+    if (stat.size > maxAudioBytes) throw new Error('That file is over 1 GB');
+    return { name: path.basename(file), bytes: new Uint8Array(fs.readFileSync(file)) };
+  },
+  // Files in a folder that are audio, for browsing a sample library.
+  listAudio(dir) {
+    if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new Error('Give the full path of a folder');
+    const out = [];
+    const walk = (d, depth) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (out.length >= 2000) return;
+        const p = path.join(d, e.name);
+        if (e.isDirectory() && depth < 4) walk(p, depth + 1);
+        else if (e.isFile() && audioTypes.test(e.name)) out.push({ path: p, bytes: fs.statSync(p).size });
+      }
+    };
+    walk(dir, 0);
+    return out;
+  },
+  reveal(id) { shell.showItemInFolder(path.join(folderOf(id), 'song.json')); },
+  async openFolder() {
+    const win = BrowserWindow.getFocusedWindow();
+    const r = await dialog.showOpenDialog(win, { title: 'Open a song folder', properties: ['openDirectory'], defaultPath: base() });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const folder = r.filePaths[0];
+    if (!fs.existsSync(path.join(folder, 'song.json'))) throw new Error('That folder has no song.json');
+    if (path.dirname(folder) === base()) return path.basename(folder);
+    remember(folder);
+    return folder;
+  },
+};
+
+function registerSongFiles() {
+  ipcMain.on('songs:where', e => { e.returnValue = base(); });
+  for (const [name, fn] of Object.entries(handlers))
+    ipcMain.handle(`songs:${name}`, (_e, ...args) => fn(...args));
+}
+
+module.exports = { registerSongFiles, songsFolder: base };

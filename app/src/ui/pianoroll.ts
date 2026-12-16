@@ -1,0 +1,755 @@
+// The piano roll: edit the notes of one region, with a lane below for
+// velocity, mod wheel, pitch bend or sustain pedal.
+import { h } from '../dom';
+import { context2d, editInPlace, fitCanvas } from './inline';
+import { trackColors, type AppState } from './state';
+import type { Command } from '../song/commands.ts';
+import { quantized, type ControlKind, type Note, type Region, type Song } from '../song/model.ts';
+
+const keysWidth = 54;
+const rulerHeight = 22;
+const laneHeight = 78;
+const rowHeight = 13;
+const noteNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+const isBlack = (p: number) => [1, 3, 6, 8, 10].includes(p % 12);
+
+const scales: Record<string, number[]> = {
+  Major: [0, 2, 4, 5, 7, 9, 11],
+  Minor: [0, 2, 3, 5, 7, 8, 10],
+  Dorian: [0, 2, 3, 5, 7, 9, 10],
+  'Major pentatonic': [0, 2, 4, 7, 9],
+  'Minor pentatonic': [0, 3, 5, 7, 10],
+  Blues: [0, 3, 5, 6, 7, 10],
+  'Harmonic minor': [0, 2, 3, 5, 7, 8, 11],
+};
+
+const grids: [string, number][] = [
+  ['Bar', -1], ['1/2', 2], ['1/4', 1], ['1/8', 0.5], ['1/16', 0.25], ['1/32', 0.125], ['1/8 triplet', 1 / 3], ['1/16 triplet', 1 / 6],
+];
+
+type Lane = 'velocity' | ControlKind;
+type Drag =
+  | { kind: 'move'; ids: number[]; x0: number; y0: number; anchor: number; copy: boolean; moved: boolean; lastPitch: number }
+  | { kind: 'resize'; ids: number[]; x0: number; anchor: number }
+  | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: Set<number> }
+  | { kind: 'velocity'; changes: Map<number, number> }
+  | { kind: 'draw'; lane: ControlKind; points: Map<number, number>; lastX: number; lastY: number }
+  | { kind: 'key'; pitch: number }
+  | { kind: 'playhead' };
+
+const prefs = {
+  get<T>(k: string, d: T): T { try { const v = localStorage.getItem(`roll.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k: string, v: unknown) { localStorage.setItem(`roll.${k}`, JSON.stringify(v)); },
+};
+
+export class PianoRoll {
+  readonly element: HTMLElement;
+  private state: AppState;
+  private canvas: HTMLCanvasElement;
+  private toolbar: HTMLElement;
+  private empty: HTMLElement;
+  private drag: Drag | null = null;
+  private scrollBeat = 0;
+  private topPitch = 84;
+  private regionShown: number | null = null;
+  private lane: Lane = prefs.get('lane', 'velocity');
+  private snapSetting: number = prefs.get('snap', 0.25);
+  private scaleRoot: number = prefs.get('scaleRoot', 0);
+  private scaleName: string = prefs.get('scale', 'Off');
+  private scaleLock: boolean = prefs.get('scaleLock', false);
+  private lastLength = 1;
+  private lastVelocity = 100;
+  private clipboard: Note[] = [];
+  private redraw: () => void;
+  private controls = {} as Record<string, HTMLElement>;
+
+  constructor(state: AppState) {
+    this.state = state;
+    this.canvas = h('canvas.roll', { tabindex: '0', 'aria-label': 'Piano roll' }) as HTMLCanvasElement;
+    this.toolbar = h('div.roll-toolbar');
+    this.empty = h('div.roll-empty', {}, 'Double-click a region to edit its notes, or double-click an empty part of a track to make one.');
+    this.element = h('div.roll-panel', {}, this.toolbar, h('div.roll-canvas-wrap', {}, this.canvas, this.empty));
+    this.buildToolbar();
+    this.redraw = fitCanvas(this.canvas, () => this.draw());
+    this.bind();
+    this.canvas.addEventListener('focus', () => { state.focus = 'roll'; });
+    state.on(why => {
+      if (why !== 'transport' || state.engine.playing) this.refresh();
+      else this.draw();
+    });
+    this.refresh();
+  }
+
+  // ---- data ------------------------------------------------------------------
+  private get region(): Region | null { return this.state.editingRegion?.region ?? null; }
+  private get zoom() { return this.state.song.view.rollZoom; }
+  private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - laneHeight) / rowHeight); }
+  private xOf(beat: number) { return keysWidth + (beat - this.scrollBeat) * this.zoom; }
+  private beatOf(x: number) { return (x - keysWidth) / this.zoom + this.scrollBeat; }
+  private yOf(pitch: number) { return rulerHeight + (this.topPitch - pitch) * rowHeight; }
+  private pitchAt(y: number) { return Math.round(this.topPitch - (y - rulerHeight) / rowHeight + 0.5); }
+  private get gridTop() { return rulerHeight; }
+  private get gridBottom() { return this.canvas.clientHeight - laneHeight; }
+
+  private snapStep(): number {
+    if (this.snapSetting === -1) return this.state.barBeats;
+    return this.snapSetting;
+  }
+  // Region-relative beat to the grid.
+  private snap(beat: number, free = false, floor = false) {
+    if (free) return beat;
+    const g = this.snapStep();
+    return (floor ? Math.floor(beat / g + 1e-9) : Math.round(beat / g)) * g;
+  }
+  // With the scale locked, new and moved notes land on its nearest note,
+  // leaning the way they were moving (dir) on a tie.
+  private toScale(pitch: number, dir = 1) {
+    if (!this.scaleLock || !scales[this.scaleName]) return pitch;
+    for (let k = 0; k < 12; k++) {
+      const a = pitch + k * Math.sign(dir || 1), b = pitch - k * Math.sign(dir || 1);
+      if (a >= 0 && a <= 127 && this.inScale(a)) return a;
+      if (b >= 0 && b <= 127 && this.inScale(b)) return b;
+    }
+    return pitch;
+  }
+
+  private inScale(pitch: number) {
+    const sc = scales[this.scaleName];
+    return !sc || sc.includes(((pitch - this.scaleRoot) % 12 + 12) % 12);
+  }
+
+  // Where a note is drawn: after quantize, in song beats.
+  private noteStart(r: Region, n: Note) { return r.start + quantized(n.start, r.quantize); }
+
+  private refresh() {
+    const r = this.region;
+    if (r && r.id !== this.regionShown) {
+      this.regionShown = r.id;
+      this.scrollBeat = Math.max(0, r.start - 0.5);
+      const pitches = r.notes.map(n => n.pitch);
+      const centre = pitches.length ? Math.round((Math.min(...pitches) + Math.max(...pitches)) / 2) : 62;
+      this.topPitch = Math.min(127, centre + Math.floor(this.rows / 2));
+      this.state.selectedNotes.clear();
+    }
+    if (!r) this.regionShown = null;
+    this.element.classList.toggle('no-region', !r);
+    this.updateToolbar();
+    this.draw();
+  }
+
+  // ---- toolbar ---------------------------------------------------------------
+  private buildToolbar() {
+    const s = this.state;
+    const name = h('button.region-name', { title: 'Rename region' });
+    name.addEventListener('click', () => {
+      const r = this.region;
+      if (!r) return;
+      editInPlace(name, r.name || s.editingRegion!.track.name, text => {
+        if (text !== null) s.do({ type: 'updateRegion', id: r.id, props: { name: text.trim() } }, 'Rename region');
+      });
+    });
+    const qGrid = h('select', { 'aria-label': 'Quantize grid' },
+      h('option', { value: '0' }, 'Off'),
+      ...grids.filter(g => g[1] > 0 && g[1] <= 1).map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
+    const qStrength = h('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': 'Quantize strength' }) as HTMLInputElement;
+    const qValue = h('output.value');
+    const setQ = () => {
+      const r = this.region;
+      if (!r) return;
+      s.do({ type: 'updateRegion', id: r.id, props: { quantize: { grid: Number(qGrid.value), strength: Number(qStrength.value) / 100 } } },
+        'Quantize', `quantize:${r.id}`);
+    };
+    qGrid.addEventListener('change', setQ);
+    qStrength.addEventListener('input', setQ);
+    const qSwing = h('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': 'Swing' }) as HTMLInputElement;
+    const qSwingValue = h('output.value');
+    qSwing.addEventListener('input', () => {
+      const r = this.region;
+      if (r) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { swing: Number(qSwing.value) / 100 } } }, 'Swing', `swing:${r.id}`);
+    });
+    const snap = h('select', { 'aria-label': 'Snap' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
+    snap.value = String(this.snapSetting);
+    snap.addEventListener('change', () => { this.snapSetting = Number(snap.value); prefs.set('snap', this.snapSetting); this.draw(); });
+    const transpose = (by: number) => h('button.small', { onclick: () => this.transpose(by), title: `Transpose ${by > 0 ? 'up' : 'down'} ${Math.abs(by) === 12 ? 'an octave' : 'a semitone'}` },
+      `${by > 0 ? '+' : '−'}${Math.abs(by)}`);
+    const root = h('select', { 'aria-label': 'Scale key' }, ...noteNames.map((n, i) => h('option', { value: String(i) }, n))) as HTMLSelectElement;
+    root.value = String(this.scaleRoot);
+    const scale = h('select', { 'aria-label': 'Scale' }, h('option', {}, 'Off'), ...Object.keys(scales).map(n => h('option', {}, n))) as HTMLSelectElement;
+    scale.value = this.scaleName;
+    root.addEventListener('change', () => { this.scaleRoot = Number(root.value); prefs.set('scaleRoot', this.scaleRoot); this.draw(); });
+    scale.addEventListener('change', () => { this.scaleName = scale.value; prefs.set('scale', this.scaleName); lock.disabled = scale.value === 'Off'; this.draw(); });
+    const lock = h('button.small.toggle', { 'aria-pressed': String(this.scaleLock), title: 'Lock to scale: new and moved notes land on the scale’s notes' }, 'Lock') as HTMLButtonElement;
+    lock.disabled = this.scaleName === 'Off';
+    lock.addEventListener('click', () => { this.scaleLock = !this.scaleLock; prefs.set('scaleLock', this.scaleLock); lock.setAttribute('aria-pressed', String(this.scaleLock)); });
+    const laneButtons = (['velocity', 'mod', 'bend', 'sustain'] as Lane[]).map(l => {
+      const b = h('button', { 'aria-pressed': String(l === this.lane) }, l === 'velocity' ? 'Velocity' : l === 'mod' ? 'Vibrato' : l === 'bend' ? 'Bend' : 'Pedal');
+      b.addEventListener('click', () => {
+        this.lane = l;
+        prefs.set('lane', l);
+        laneButtons.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+        this.draw();
+      });
+      return b;
+    });
+    this.controls = { name, qGrid, qStrength, qValue, qSwing, qSwingValue };
+    this.toolbar.append(
+      name,
+      h('label.tool', {}, h('span.caption', {}, 'Quantize'), qGrid, qStrength, qValue),
+      h('label.tool', { title: 'Plays every second 1/8 or 1/16 later: 50% is straight, 66% a triplet feel. Works with quantize on.' }, h('span.caption', {}, 'Swing'), qSwing, qSwingValue),
+      h('label.tool', {}, h('span.caption', {}, 'Snap'), snap),
+      h('div.tool', {}, h('span.caption', {}, 'Transpose'), transpose(-12), transpose(-1), transpose(1), transpose(12)),
+      h('div.tool', {}, h('span.caption', {}, 'Scale'), root, scale, lock),
+      h('div.tool', {}, h('span.caption', {}, 'Lane'), h('div.segmented.small-seg', {}, ...laneButtons)),
+    );
+  }
+
+  private updateToolbar() {
+    const r = this.region;
+    const c = this.controls as { name: HTMLElement; qGrid: HTMLSelectElement; qStrength: HTMLInputElement; qValue: HTMLElement; qSwing: HTMLInputElement; qSwingValue: HTMLElement };
+    if (!r) return;
+    c.name.textContent = r.name || this.state.editingRegion!.track.name;
+    const g = String(r.quantize.grid);
+    if (c.qGrid.value !== g) c.qGrid.value = [...c.qGrid.options].some(o => o.value === g) ? g : '0';
+    if (document.activeElement !== c.qStrength) c.qStrength.value = String(Math.round(r.quantize.strength * 100));
+    c.qStrength.disabled = !r.quantize.grid;
+    c.qValue.textContent = r.quantize.grid ? `${Math.round(r.quantize.strength * 100)}%` : '';
+    if (document.activeElement !== c.qSwing) c.qSwing.value = String(Math.round(r.quantize.swing * 100));
+    c.qSwing.disabled = !r.quantize.grid;
+    c.qSwingValue.textContent = r.quantize.grid ? `${Math.round(50 + 25 * r.quantize.swing)}%` : '';
+  }
+
+  // ---- drawing ---------------------------------------------------------------
+  draw() {
+    const { ctx, w, h: height } = context2d(this.canvas);
+    ctx.fillStyle = '#121317';
+    ctx.fillRect(0, 0, w, height);
+    const r = this.region;
+    if (!r) return;
+    const s = this.state;
+    const song = s.song;
+    const track = s.editingRegion!.track;
+    const color = trackColors[track.id % trackColors.length];
+    const top = this.gridTop, bottom = this.gridBottom;
+
+    // Rows.
+    for (let p = this.topPitch; this.yOf(p) < bottom; p--) {
+      if (p < 0) break;
+      const y = this.yOf(p);
+      ctx.fillStyle = isBlack(p) ? '#15161a' : '#1a1b20';
+      if (!this.inScale(p)) ctx.fillStyle = '#111215';
+      ctx.fillRect(keysWidth, y, w - keysWidth, rowHeight);
+      if (p % 12 === 0) { ctx.fillStyle = '#2a2c33'; ctx.fillRect(keysWidth, y + rowHeight - 1, w - keysWidth, 1); }
+    }
+    // Vertical grid.
+    const bar = s.barBeats, step = this.snapStep();
+    const startBeat = Math.floor(this.scrollBeat / bar) * bar;
+    if (step * this.zoom >= 6) for (let b = Math.floor(this.scrollBeat / step) * step; this.xOf(b) < w; b += step) {
+      ctx.fillStyle = '#1e2025';
+      ctx.fillRect(Math.round(this.xOf(b)), top, 1, bottom - top);
+    }
+    for (let b = startBeat; this.xOf(b) < w; b += 1) {
+      const isBar = Math.abs(b / bar - Math.round(b / bar)) < 1e-9;
+      ctx.fillStyle = isBar ? '#33363e' : '#25272d';
+      ctx.fillRect(Math.round(this.xOf(b)), top, 1, bottom - top);
+    }
+    // Outside the region.
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    const rx0 = this.xOf(r.start), rx1 = this.xOf(r.start + r.length);
+    if (rx0 > keysWidth) ctx.fillRect(keysWidth, top, rx0 - keysWidth, bottom - top);
+    if (rx1 < w) ctx.fillRect(Math.max(keysWidth, rx1), top, w - rx1, bottom - top);
+    // Repeats of a looped region, dimmed.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(keysWidth, top, w - keysWidth, bottom - top);
+    ctx.clip();
+    for (let at = r.loopLength; at < r.length; at += r.loopLength) {
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(this.xOf(r.start + at), top, Math.min(r.loopLength, r.length - at) * this.zoom, bottom - top);
+      for (const n of r.notes) {
+        if (n.start < 0 || n.start >= r.loopLength) continue;
+        const x = this.xOf(this.noteStart(r, n) + at);
+        const len = Math.min(n.length, r.loopLength - n.start, r.length - at - n.start);
+        if (len <= 0) continue;
+        ctx.fillStyle = withAlpha(color, 0.22);
+        ctx.fillRect(x, this.yOf(n.pitch) + 1, Math.max(2, len * this.zoom - 1), rowHeight - 2);
+      }
+    }
+    // Notes.
+    for (const n of r.notes) {
+      const x = this.xOf(this.noteStart(r, n));
+      const nw = Math.max(3, n.length * this.zoom - 1);
+      if (x > w || x + nw < keysWidth) continue;
+      const y = this.yOf(n.pitch);
+      if (y > bottom || y + rowHeight < top) continue;
+      const selected = s.selectedNotes.has(n.id);
+      const hidden = n.start < 0 || n.start >= r.loopLength;
+      ctx.fillStyle = withAlpha(selected ? '#ffd9bf' : color, hidden ? 0.2 : 0.45 + 0.55 * n.velocity / 127);
+      ctx.beginPath();
+      ctx.roundRect(x, y + 1, nw, rowHeight - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = selected ? '#ffffff' : 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = selected ? 1.5 : 1;
+      ctx.stroke();
+      if (nw > 26 && rowHeight >= 12) {
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.font = '600 9px "Segoe UI", sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(noteNames[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), x + 3, y + rowHeight / 2);
+      }
+    }
+    // Marquee.
+    const d = this.drag;
+    if (d?.kind === 'marquee') {
+      ctx.strokeStyle = 'rgba(255,138,61,0.8)';
+      ctx.fillStyle = 'rgba(255,138,61,0.08)';
+      const x = Math.min(d.x0, d.x1), y = Math.min(d.y0, d.y1);
+      ctx.fillRect(x, y, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+      ctx.strokeRect(x + 0.5, y + 0.5, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+    }
+    ctx.restore();
+
+    this.drawKeys(ctx, height);
+    this.drawRuler(ctx, w, song);
+    this.drawLane(ctx, w, height, r, color);
+    // Playhead.
+    const px = this.xOf(s.playhead);
+    if (px >= keysWidth) {
+      ctx.fillStyle = s.recording ? '#ff5f56' : '#ff8a3d';
+      ctx.fillRect(Math.round(px), 0, 1.5, height);
+    }
+  }
+
+  private drawKeys(ctx: CanvasRenderingContext2D, height: number) {
+    ctx.fillStyle = '#0f1013';
+    ctx.fillRect(0, 0, keysWidth, height);
+    ctx.font = '9px "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let p = this.topPitch; this.yOf(p) < this.gridBottom && p >= 0; p--) {
+      const y = this.yOf(p);
+      const black = isBlack(p);
+      const down = this.drag?.kind === 'key' && this.drag.pitch === p;
+      ctx.fillStyle = down ? '#ff9a52' : black ? '#24262b' : '#dcdad3';
+      ctx.fillRect(black ? 0 : 0, y + 0.5, black ? keysWidth * 0.62 : keysWidth - 1, rowHeight - 1);
+      if (p % 12 === 0) {
+        ctx.fillStyle = '#56544e';
+        ctx.fillText(`C${p / 12 - 1}`, keysWidth - 22, y + rowHeight / 2);
+      }
+    }
+    ctx.fillStyle = '#121317';
+    ctx.fillRect(0, 0, keysWidth, rulerHeight);
+    ctx.fillRect(0, this.gridBottom, keysWidth, laneHeight);
+  }
+
+  private drawRuler(ctx: CanvasRenderingContext2D, w: number, song: Song) {
+    const bar = this.state.barBeats;
+    ctx.fillStyle = '#17191e';
+    ctx.fillRect(keysWidth, 0, w - keysWidth, rulerHeight);
+    ctx.font = '10px "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+    const first = Math.floor(this.scrollBeat / bar) * bar;
+    for (let b = first; this.xOf(b) < w; b += bar) {
+      const x = Math.round(this.xOf(b));
+      if (x < keysWidth) continue;
+      ctx.fillStyle = '#4a4e58';
+      ctx.fillRect(x, rulerHeight - 8, 1, 8);
+      ctx.fillStyle = '#9b9ea6';
+      ctx.fillText(String(Math.round(b / bar) + 1), x + 3, rulerHeight / 2 - 1);
+    }
+    if (song.loop.on) {
+      ctx.fillStyle = 'rgba(255,186,73,0.5)';
+      const x0 = Math.max(keysWidth, this.xOf(song.loop.start));
+      ctx.fillRect(x0, rulerHeight - 3, Math.max(0, this.xOf(song.loop.end) - x0), 3);
+    }
+  }
+
+  private drawLane(ctx: CanvasRenderingContext2D, w: number, height: number, r: Region, color: string) {
+    const top = this.gridBottom, laneTop = top + 6, laneBottom = height - 6, span = laneBottom - laneTop;
+    ctx.fillStyle = '#16171b';
+    ctx.fillRect(keysWidth, top, w - keysWidth, laneHeight);
+    ctx.fillStyle = '#2a2c33';
+    ctx.fillRect(keysWidth, top, w - keysWidth, 1);
+    ctx.fillStyle = '#6b6e76';
+    ctx.font = '10px "Segoe UI", sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillText({ velocity: 'Velocity', mod: 'Vibrato', bend: 'Bend', sustain: 'Pedal' }[this.lane], 6, top + 6);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(keysWidth, top, w - keysWidth, laneHeight);
+    ctx.clip();
+    if (this.lane === 'velocity') {
+      for (const n of r.notes) {
+        const x = this.xOf(this.noteStart(r, n));
+        if (x < keysWidth - 4 || x > w) continue;
+        const y = laneBottom - n.velocity / 127 * span;
+        const sel = this.state.selectedNotes.has(n.id);
+        ctx.fillStyle = sel ? '#ffd9bf' : color;
+        ctx.fillRect(x, y, 2, laneBottom - y);
+        ctx.beginPath();
+        ctx.arc(x + 1, y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      const kind = this.lane;
+      const toY = (v: number) => kind === 'bend' ? laneTop + (1 - (v + 8192) / 16383) * span : laneBottom - v / 127 * span;
+      if (kind === 'bend') { ctx.fillStyle = '#2a2c33'; ctx.fillRect(keysWidth, toY(0), w - keysWidth, 1); }
+      const points = r.controls.filter(c => c.kind === kind);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let value = 0;
+      let x = keysWidth;
+      ctx.moveTo(x, toY(0));
+      for (const c of points) {
+        const cx = this.xOf(r.start + c.beat);
+        ctx.lineTo(cx, toY(value));
+        ctx.lineTo(cx, toY(c.value));
+        value = c.value;
+        x = cx;
+      }
+      ctx.lineTo(this.xOf(r.start + r.length), toY(value));
+      ctx.stroke();
+      ctx.fillStyle = color;
+      for (const c of points) ctx.fillRect(this.xOf(r.start + c.beat) - 1.5, toY(c.value) - 1.5, 3, 3);
+    }
+    ctx.restore();
+  }
+
+  // ---- interaction -----------------------------------------------------------
+  private noteAt(x: number, y: number): { note: Note; part: 'body' | 'end' } | null {
+    const r = this.region;
+    if (!r || y < this.gridTop || y > this.gridBottom) return null;
+    for (const n of [...r.notes].reverse()) {
+      const nx = this.xOf(this.noteStart(r, n)), nw = Math.max(3, n.length * this.zoom);
+      const ny = this.yOf(n.pitch);
+      if (x >= nx && x <= nx + nw && y >= ny && y < ny + rowHeight)
+        return { note: n, part: x > nx + nw - Math.min(8, nw / 3) ? 'end' : 'body' };
+    }
+    return null;
+  }
+
+  private preview(pitch: number, on: boolean) {
+    const t = this.state.editingRegion?.track;
+    if (!t) return;
+    if (on) this.state.engine.noteOn(t.id, pitch, this.lastVelocity);
+    else this.state.engine.noteOff(t.id, pitch);
+  }
+
+  private bind() {
+    const c = this.canvas;
+    const pos = (e: MouseEvent) => { const b = c.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+    c.addEventListener('pointerdown', e => {
+      c.focus();
+      const r = this.region;
+      if (!r || e.button !== 0) return;
+      const { x, y } = pos(e);
+      const s = this.state;
+      c.setPointerCapture(e.pointerId);
+      if (y < rulerHeight && x > keysWidth) {
+        this.drag = { kind: 'playhead' };
+        s.setPlayhead(Math.max(0, this.beatOf(x)));
+        return;
+      }
+      if (x < keysWidth && y < this.gridBottom) {
+        const pitch = this.pitchAt(y);
+        this.drag = { kind: 'key', pitch };
+        this.preview(pitch, true);
+        this.draw();
+        return;
+      }
+      if (y > this.gridBottom) {
+        if (this.lane === 'velocity') {
+          this.drag = { kind: 'velocity', changes: new Map() };
+          s.history.begin('Velocity');
+          this.paintVelocity(x, y);
+        } else {
+          this.drag = { kind: 'draw', lane: this.lane, points: new Map(), lastX: x, lastY: y };
+          s.history.begin(`Draw ${this.lane}`);
+          this.paintControl(x, y);
+        }
+        return;
+      }
+      const hit = this.noteAt(x, y);
+      if (!hit && (e.ctrlKey || e.metaKey)) { this.createNote(x, y, e.pointerId); return; }
+      if (!hit) {
+        const base = e.shiftKey ? new Set(s.selectedNotes) : new Set<number>();
+        if (!e.shiftKey) s.selectedNotes.clear();
+        this.drag = { kind: 'marquee', x0: x, y0: y, x1: x, y1: y, base };
+        this.draw();
+        return;
+      }
+      if (e.shiftKey) {
+        if (s.selectedNotes.has(hit.note.id)) s.selectedNotes.delete(hit.note.id); else s.selectedNotes.add(hit.note.id);
+      } else if (!s.selectedNotes.has(hit.note.id)) s.selectedNotes = new Set([hit.note.id]);
+      this.lastLength = hit.note.length;
+      this.lastVelocity = hit.note.velocity;
+      const ids = [...s.selectedNotes].filter(id => r.notes.some(n => n.id === id));
+      if (hit.part === 'end') {
+        this.drag = { kind: 'resize', ids, x0: x, anchor: hit.note.id };
+        s.history.begin('Note length');
+      } else {
+        this.drag = { kind: 'move', ids, x0: x, y0: y, anchor: hit.note.id, copy: e.altKey, moved: false, lastPitch: hit.note.pitch };
+        s.history.begin(e.altKey ? 'Copy notes' : 'Move notes');
+        this.preview(hit.note.pitch, true);
+      }
+      this.draw();
+    });
+    c.addEventListener('pointermove', e => {
+      const { x, y } = pos(e);
+      const d = this.drag;
+      if (!d) {
+        const hit = this.noteAt(x, y);
+        c.style.cursor = y > this.gridBottom ? 'crosshair' : x < keysWidth ? 'pointer' : hit ? (hit.part === 'end' ? 'ew-resize' : 'grab') : 'default';
+        return;
+      }
+      if (d.kind === 'playhead') this.state.setPlayhead(Math.max(0, this.beatOf(x)));
+      else if (d.kind === 'key') {
+        const p = this.pitchAt(y);
+        if (p !== d.pitch && y < this.gridBottom) { this.preview(d.pitch, false); d.pitch = p; this.preview(p, true); this.draw(); }
+      } else if (d.kind === 'marquee') { d.x1 = x; d.y1 = y; this.marquee(d); }
+      else if (d.kind === 'move') this.moveNotes(d, x, y, e.shiftKey);
+      else if (d.kind === 'resize') this.resizeNotes(d, x, e.shiftKey);
+      else if (d.kind === 'velocity') this.paintVelocity(x, y);
+      else if (d.kind === 'draw') this.paintControl(x, y);
+    });
+    const up = () => {
+      const d = this.drag;
+      this.drag = null;
+      if (!d) return;
+      if (d.kind === 'key') this.preview(d.pitch, false);
+      if (d.kind === 'move') this.preview(d.lastPitch, false);
+      if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'velocity' || d.kind === 'draw') this.state.history.commit();
+      this.draw();
+    };
+    c.addEventListener('pointerup', up);
+    c.addEventListener('pointercancel', up);
+    c.addEventListener('dblclick', e => {
+      const { x, y } = pos(e);
+      if (y < this.gridTop || y > this.gridBottom || x < keysWidth) return;
+      const hit = this.noteAt(x, y);
+      if (hit) {
+        this.state.do({ type: 'removeNotes', regionId: this.region!.id, ids: [hit.note.id] });
+        this.state.selectedNotes.delete(hit.note.id);
+      } else this.createNote(x, y);
+    });
+    c.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (e.ctrlKey) {
+        const at = this.beatOf(pos(e).x);
+        const zoom = Math.min(600, Math.max(10, this.zoom * Math.exp(-e.deltaY * 0.0025)));
+        this.state.history.setView({ rollZoom: zoom });
+        this.scrollBeat = Math.max(0, at - (pos(e).x - keysWidth) / zoom);
+      } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        this.scrollBeat = Math.max(0, this.scrollBeat + (e.shiftKey ? e.deltaY : e.deltaX) / this.zoom);
+      } else {
+        this.topPitch = Math.max(Math.ceil(this.rows), Math.min(127, this.topPitch - Math.sign(e.deltaY) * 3));
+      }
+      this.draw();
+    }, { passive: false });
+  }
+
+  private createNote(x: number, y: number, pointerId?: number) {
+    const r = this.region!;
+    const s = this.state;
+    const pitch = this.toScale(Math.max(0, Math.min(127, this.pitchAt(y))));
+    const start = Math.max(0, this.snap(this.beatOf(x) - r.start, false, true));
+    if (start >= r.loopLength) return;
+    const length = Math.min(this.lastLength, r.loopLength - start);
+    s.history.begin('Add note');
+    const id = s.history.do({ type: 'addNotes', regionId: r.id, notes: [{ pitch, start, length, velocity: this.lastVelocity }] });
+    if (id === undefined) { s.history.cancel(); return; }
+    s.selectedNotes = new Set([id]);
+    this.preview(pitch, true);
+    setTimeout(() => this.preview(pitch, false), 180);
+    if (pointerId !== undefined) {
+      // Ctrl+drag draws the note out to its length.
+      this.canvas.setPointerCapture(pointerId);
+      this.drag = { kind: 'resize', ids: [id], x0: this.xOf(r.start + start + length), anchor: id };
+    } else s.history.commit();
+    this.draw();
+  }
+
+  private marquee(d: Extract<Drag, { kind: 'marquee' }>) {
+    const r = this.region!;
+    const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1), y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1);
+    const picked = new Set(d.base);
+    for (const n of r.notes) {
+      const nx = this.xOf(this.noteStart(r, n)), nw = n.length * this.zoom, ny = this.yOf(n.pitch);
+      if (nx < x1 && nx + nw > x0 && ny < y1 && ny + rowHeight > y0) picked.add(n.id);
+    }
+    this.state.selectedNotes = picked;
+    this.draw();
+  }
+
+  private moveNotes(d: Extract<Drag, { kind: 'move' }>, x: number, y: number, free: boolean) {
+    if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < 3) return;
+    d.moved = true;
+    const s = this.state;
+    const base = s.history.gestureBase;
+    const r = findIn(base, this.region!.id);
+    const anchor = r.notes.find(n => n.id === d.anchor)!;
+    const raw = anchor.start + (x - d.x0) / this.zoom;
+    const dBeat = this.snap(raw, free) - anchor.start;
+    const dPitch = Math.round(-(y - d.y0) / rowHeight);
+    const notes = r.notes.filter(n => d.ids.includes(n.id));
+    const lo = Math.min(...notes.map(n => n.pitch)), hi = Math.max(...notes.map(n => n.pitch));
+    const dp = Math.max(-lo, Math.min(127 - hi, dPitch));
+    // Locked to a scale, each note lands on the scale near where it would go.
+    const moved = (n: Note) => dp ? this.toScale(n.pitch + dp, dp) : n.pitch;
+    const pitch = moved(anchor);
+    if (pitch !== d.lastPitch) { this.preview(d.lastPitch, false); this.preview(pitch, true); d.lastPitch = pitch; }
+    const cmd: Command = d.copy
+      ? { type: 'addNotes', regionId: r.id, notes: notes.map(n => ({ pitch: moved(n), start: n.start + dBeat, length: n.length, velocity: n.velocity })) }
+      : { type: 'updateNotes', regionId: r.id, changes: notes.map(n => ({ id: n.id, pitch: moved(n), start: n.start + dBeat })) };
+    s.history.preview([cmd]);
+    if (d.copy) {
+      // Select the copies: they are the notes added last.
+      const now = findIn(s.song, r.id);
+      const before = new Set(r.notes.map(n => n.id));
+      s.selectedNotes = new Set(now.notes.filter(n => !before.has(n.id)).map(n => n.id));
+    }
+  }
+
+  private resizeNotes(d: Extract<Drag, { kind: 'resize' }>, x: number, free: boolean) {
+    const s = this.state;
+    const base = s.history.gestureBase;
+    const r = findIn(base, this.region!.id);
+    const anchor = r.notes.find(n => n.id === d.anchor);
+    const dx = (x - d.x0) / this.zoom;
+    const changes = r.notes.filter(n => d.ids.includes(n.id)).map(n => {
+      const end = n.start + n.length + dx;
+      const snapped = free ? end : this.snap(end);
+      return { id: n.id, length: Math.max(free ? 1 / 64 : this.snapStep() / 2, snapped - n.start) };
+    });
+    if (anchor) this.lastLength = changes.find(c => c.id === anchor.id)?.length ?? this.lastLength;
+    s.history.preview([{ type: 'updateNotes', regionId: r.id, changes }]);
+  }
+
+  private laneValue(y: number, kind: Lane) {
+    const top = this.gridBottom + 6, bottom = this.canvas.clientHeight - 6;
+    const f = Math.max(0, Math.min(1, (bottom - y) / (bottom - top)));
+    if (kind === 'bend') return Math.round(f * 16383 - 8192);
+    if (kind === 'sustain') return f >= 0.5 ? 127 : 0;
+    return Math.round(f * 127);
+  }
+
+  private paintVelocity(x: number, y: number) {
+    const d = this.drag as Extract<Drag, { kind: 'velocity' }>;
+    const s = this.state;
+    const r = findIn(s.history.gestureBase, this.region!.id);
+    const v = Math.max(1, this.laneValue(y, 'velocity'));
+    for (const n of r.notes) {
+      const nx = this.xOf(this.noteStart(r, n));
+      if (Math.abs(x - nx) < 5 || (x >= nx && x <= nx + n.length * this.zoom && !d.changes.size)) d.changes.set(n.id, v);
+    }
+    // Several selected notes under the pointer move together.
+    if (d.changes.size) {
+      this.lastVelocity = v;
+      s.history.preview([{ type: 'updateNotes', regionId: r.id, changes: [...d.changes].map(([id, velocity]) => ({ id, velocity })) }]);
+    }
+  }
+
+  private paintControl(x: number, y: number) {
+    const d = this.drag as Extract<Drag, { kind: 'draw' }>;
+    const s = this.state;
+    const r = this.region!;
+    const step = 1 / 32;
+    const b0 = this.beatOf(Math.min(d.lastX, x)) - r.start, b1 = this.beatOf(Math.max(d.lastX, x)) - r.start;
+    const v0 = d.lastX <= x ? this.laneValue(d.lastY, d.lane) : this.laneValue(y, d.lane);
+    const v1 = d.lastX <= x ? this.laneValue(y, d.lane) : this.laneValue(d.lastY, d.lane);
+    for (let b = Math.ceil(b0 / step) * step; b <= b1 + 1e-9; b += step) {
+      if (b < 0 || b >= r.loopLength) continue;
+      const f = b1 > b0 ? (b - b0) / (b1 - b0) : 1;
+      d.points.set(Math.round(b / step), Math.round(v0 + (v1 - v0) * f));
+    }
+    if (!d.points.size) {
+      const b = Math.round((this.beatOf(x) - r.start) / step);
+      if (b >= 0 && b * step < r.loopLength) d.points.set(b, this.laneValue(y, d.lane));
+    }
+    d.lastX = x;
+    d.lastY = y;
+    const keys = [...d.points.keys()].sort((a, b) => a - b);
+    if (!keys.length) return;
+    // Keep only changes, so a held pedal is two points, not hundreds.
+    const points: { beat: number; value: number }[] = [];
+    let last: number | null = null;
+    for (const k of keys) {
+      const v = d.points.get(k)!;
+      if (v !== last) points.push({ beat: k * step, value: v });
+      last = v;
+    }
+    s.history.preview([{ type: 'setControls', regionId: r.id, kind: d.lane, from: keys[0] * step, to: (keys.at(-1)! + 1) * step, points }]);
+  }
+
+  // ---- commands on the selection ---------------------------------------------
+  private selected(): Note[] {
+    const r = this.region;
+    return r ? r.notes.filter(n => this.state.selectedNotes.has(n.id)) : [];
+  }
+
+  transpose(by: number) {
+    const r = this.region;
+    if (!r) return;
+    const notes = this.selected().length ? this.selected() : r.notes;
+    if (!notes.length) return;
+    this.state.do({ type: 'updateNotes', regionId: r.id, changes: notes.map(n => ({ id: n.id, pitch: Math.max(0, Math.min(127, n.pitch + by)) })) }, 'Transpose');
+  }
+
+  keydown(e: KeyboardEvent): boolean {
+    const r = this.region;
+    if (!r) return false;
+    const s = this.state;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const sel = this.selected();
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (sel.length) s.do({ type: 'removeNotes', regionId: r.id, ids: sel.map(n => n.id) });
+      s.selectedNotes.clear();
+      return true;
+    }
+    if (ctrl && e.code === 'KeyA') { s.selectedNotes = new Set(r.notes.map(n => n.id)); this.draw(); return true; }
+    if (ctrl && (e.code === 'KeyC' || e.code === 'KeyX')) {
+      this.clipboard = sel.map(n => ({ ...n }));
+      if (e.code === 'KeyX' && sel.length) s.do({ type: 'removeNotes', regionId: r.id, ids: sel.map(n => n.id) }, 'Cut notes');
+      return true;
+    }
+    if (ctrl && e.code === 'KeyV' && this.clipboard.length) {
+      const first = Math.min(...this.clipboard.map(n => n.start));
+      const at = Math.max(0, this.snap(s.playhead - r.start, false, true));
+      s.history.begin('Paste notes');
+      const before = new Set(findIn(s.song, r.id).notes.map(n => n.id));
+      s.history.do({ type: 'addNotes', regionId: r.id, notes: this.clipboard.map(n => ({ pitch: n.pitch, start: at + n.start - first, length: n.length, velocity: n.velocity })) });
+      s.history.commit();
+      s.selectedNotes = new Set(findIn(s.song, r.id).notes.filter(n => !before.has(n.id)).map(n => n.id));
+      return true;
+    }
+    if (ctrl && e.code === 'KeyD' && sel.length) {
+      const start = Math.min(...sel.map(n => n.start)), end = Math.max(...sel.map(n => n.start + n.length));
+      const shift = Math.max(this.snapStep(), Math.ceil((end - start) / this.snapStep() - 1e-9) * this.snapStep());
+      const before = new Set(r.notes.map(n => n.id));
+      s.do({ type: 'addNotes', regionId: r.id, notes: sel.map(n => ({ pitch: n.pitch, start: n.start + shift, length: n.length, velocity: n.velocity })) }, 'Duplicate notes');
+      s.selectedNotes = new Set(findIn(s.song, r.id).notes.filter(n => !before.has(n.id)).map(n => n.id));
+      return true;
+    }
+    if (!sel.length) return false;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      this.transpose((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
+      return true;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const by = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? s.barBeats : this.snapStep());
+      s.do({ type: 'updateNotes', regionId: r.id, changes: sel.map(n => ({ id: n.id, start: n.start + by })) }, 'Move notes', `nudge:${r.id}`);
+      return true;
+    }
+    if (e.key === 'Escape') { s.selectedNotes.clear(); this.draw(); return true; }
+    return false;
+  }
+}
+
+function findIn(song: Song, id: number): Region {
+  for (const t of song.tracks) for (const r of t.regions) if (r.id === id) return r;
+  throw new Error('region gone');
+}
+
+function withAlpha(hex: string, a: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}

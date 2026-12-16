@@ -1,0 +1,76 @@
+{
+  "name": "music-maker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A music maker for Cinderlift, built around the FM-1's six-operator FM synth.",
+  "type": "module",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "node scripts/build-engine.mjs && node scripts/build-library.mjs && vite build",
+    "dev": "vite",
+    "check": "tsc -p tsconfig.json",
+    "references": "node scripts/fetch-references.mjs",
+    "test:engine": "node scripts/test-engine.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs",
+    "test:app": "node --test \"app/tests/*.test.ts\"",
+    "test": "npm run check && npm run test:app && npm run test:engine",
+    "shortcut": "npm run build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-shortcut.ps1",
+    "icon": "py -3 -I scripts/make-icon.py electron",
+    "dist": "npm run build && electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3"
+  },
+  "main": "electron/main.cjs",
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kylerharris730-source/music-maker.git"
+  },
+  "author": "Kyler",
+  "build": {
+    "appId": "MusicMaker.App",
+    "productName": "Music Maker",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "electron/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "shortcutName": "Music Maker",
+      "uninstallDisplayName": "Music Maker",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Music-Maker-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Music-Maker-${version}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kylerharris730-source",
+        "repo": "music-maker",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

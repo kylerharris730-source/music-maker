@@ -1,0 +1,89 @@
+// Export: offline renders, seamless loops, and the game's WAV format.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { buildDemo } from '../src/song/demo.ts';
+import { renderSong, songEnd } from '../src/audio/render.ts';
+import { decodeWav, encodeWav, halveRate, halfbandKernel } from '../src/audio/wav.ts';
+import { muxM4a } from '../src/audio/m4a.ts';
+import { pick } from './library.ts';
+
+const wasm = () => WebAssembly.compile(readFileSync(new URL('../public/engine.wasm', import.meta.url)));
+
+// The largest jump between neighbouring samples, against the jump at the seam.
+function seam(x: Float32Array) {
+  let step = 0;
+  for (let i = 1; i < x.length; i++) step = Math.max(step, Math.abs(x[i] - x[i - 1]));
+  return { step, seam: Math.abs(x[0] - x[x.length - 1]) };
+}
+
+test('a seamless loop is exactly the loop long, and its tails wrap onto the start', async () => {
+  const song = buildDemo(pick);
+  const end = songEnd(song);
+  const plain = await renderSong(await wasm(), song, { start: 0, end });
+  const loop = await renderSong(await wasm(), song, { start: 0, end, seamless: true });
+  const seconds = end * 60 / song.tempo;
+  assert.equal(loop.left.length, 2 * Math.round(seconds * 22050));
+  assert.ok(plain.left.length > loop.left.length + 44100, 'the plain render keeps its tail');
+  // The loop's first second holds the end's tail on top of the start.
+  let extra = 0;
+  for (let i = 0; i < 44100; i++) extra += Math.abs(loop.left[i] - plain.left[i] / (10 ** (-loop.gainDb / 20)));
+  assert.ok(extra > 1, 'nothing wrapped onto the start');
+  assert.ok(loop.peakDb <= -1 + 1e-6);
+  const s = seam(loop.left);
+  assert.ok(s.seam <= s.step, `seam jump ${s.seam} beyond the largest step ${s.step}`);
+  console.log(`  loop: ${loop.seconds.toFixed(2)} s, ${loop.integrated.toFixed(1)} LUFS, peak ${loop.peakDb.toFixed(2)} dB, turned down ${(-loop.gainDb).toFixed(2)} dB`);
+});
+
+test('halving the rate keeps the loop seamless and removes what 22,050 Hz cannot hold', () => {
+  const rate = 44100, n = 44100;
+  const x = new Float32Array(n);
+  // 1 kHz (kept) plus 15 kHz (must go); both whole cycles in a second, so they loop.
+  for (let i = 0; i < n; i++) x[i] = 0.4 * Math.sin(2 * Math.PI * 1000 * i / rate) + 0.4 * Math.sin(2 * Math.PI * 15000 * i / rate);
+  const y = halveRate(x, true);
+  assert.equal(y.length, n / 2);
+  // Compare with a pure 1 kHz tone at 22,050 Hz.
+  let err = 0;
+  for (let i = 0; i < y.length; i++) err = Math.max(err, Math.abs(y[i] - 0.4 * Math.sin(2 * Math.PI * 1000 * i / 22050)));
+  assert.ok(err < 0.002, `error ${err}`);
+  const k = halfbandKernel();
+  let sum = 0;
+  for (const v of k) sum += v;
+  assert.ok(Math.abs(sum - 1) < 1e-6);
+});
+
+test('WAV files: the game reads stereo 22,050 Hz 16-bit', () => {
+  const l = Float32Array.from({ length: 1000 }, (_, i) => Math.sin(i / 10) * 0.5);
+  const r = Float32Array.from(l, v => -v);
+  const bytes = encodeWav([l, r], 22050, 16);
+  assert.equal(bytes.length, 44 + 4000);
+  const v = new DataView(bytes.buffer);
+  assert.equal(v.getUint16(22, true), 2);
+  assert.equal(v.getUint32(24, true), 22050);
+  assert.equal(v.getUint16(34, true), 16);
+  const back = decodeWav(bytes);
+  for (let i = 0; i < 1000; i++) assert.ok(Math.abs(back.channels[1][i] - r[i]) < 2 / 32768);
+  assert.deepEqual(encodeWav([l, r], 22050), bytes, 'the same audio writes the same file');
+  const deep = decodeWav(encodeWav([l, r], 44100, 24));
+  assert.equal(deep.bits, 24);
+  assert.ok(Math.abs(deep.channels[0][123] - l[123]) < 1e-6);
+});
+
+test('the m4a container: boxes in order, the edit list skips the lead-in', () => {
+  const frames = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])];
+  const m = muxM4a({ rate: 44100, channels: 2, config: new Uint8Array([0x12, 0x10]), frames, skip: 4096, length: 1500, bitrate: 160000 });
+  const v = new DataView(m.buffer);
+  const type = (at: number) => String.fromCharCode(...m.subarray(at + 4, at + 8));
+  assert.equal(type(0), 'ftyp');
+  const moovAt = v.getUint32(0);
+  assert.equal(type(moovAt), 'moov');
+  const mdatAt = moovAt + v.getUint32(moovAt);
+  assert.equal(type(mdatAt), 'mdat');
+  assert.equal(mdatAt + v.getUint32(mdatAt), m.length);
+  const text = String.fromCharCode(...m);
+  const stco = text.indexOf('stco');
+  assert.equal(v.getUint32(stco + 12), mdatAt + 8, 'chunk offset points at the audio');
+  const elst = text.indexOf('elst');
+  assert.equal(v.getUint32(elst + 12), 1500);
+  assert.equal(v.getUint32(elst + 16), 4096);
+});
