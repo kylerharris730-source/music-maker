@@ -1,5 +1,7 @@
 # Builds the Windows installer and portable .exe and publishes them as a GitHub
 # release when a version tag (v1.2.3) is pushed. Installed copies update from it.
+# Run it by hand (Actions > Release > Run workflow) to rebuild the release of
+# package.json's version, replacing its files.
 name: Release
 
 on:
@@ -14,8 +16,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -30,7 +32,23 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - name: Build and publish
-        run: npx electron-builder --win --publish always
+      # electron-builder only builds: its own publishing raced between the two
+      # targets and lost uploads while still passing. gh fails if one fails.
+      - run: npx electron-builder --win --publish never
+      - name: Publish the release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "The tag $GITHUB_REF_NAME does not match package.json's version $v"; exit 1
+          fi
+          files=("release/Music-Maker-Setup-$v.exe" "release/Music-Maker-Setup-$v.exe.blockmap" "release/Music-Maker-$v-portable.exe" "release/latest.yml")
+          ls -l "${files[@]}"
+          if gh release view "v$v" > /dev/null 2>&1; then
+            gh release upload "v$v" "${files[@]}" --clobber
+          else
+            gh release create "v$v" "${files[@]}" --title "Music Maker $v" --generate-notes
+          fi
+          gh release view "v$v" --json assets -q '.assets[].name'
