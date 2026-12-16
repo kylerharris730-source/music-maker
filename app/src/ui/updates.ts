@@ -3,6 +3,42 @@
 // process (electron/updater.cjs); this only shows its state.
 import { h } from '../dom';
 import { icon } from './icons';
+import changelog from '../../../CHANGELOG.md?raw';
+
+// The notes for one version from CHANGELOG.md: its "- " lines.
+export function changesIn(version: string): string[] {
+  const section = changelog.split(/^## /m).find(s => s.split(/\s/)[0] === version);
+  if (!section) return [];
+  return section.split(/\r?\n(?=- )/).slice(1).map(l => l.replace(/^- /, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+const newer = (a: string, b: string) => {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+const changeList = (items: string[]) => h('ul.changes', {}, ...items.map(t => h('li', {}, t)));
+
+// Once after an update: what changed since the version that ran last.
+export function showWhatsNew() {
+  const version = window.appUpdates?.get().version;
+  if (!version) return;
+  const last = localStorage.getItem('lastVersion');
+  localStorage.setItem('lastVersion', version);
+  if (!last || !newer(version, last)) return;
+  const versions = [...changelog.matchAll(/^## (\S+)/gm)].map(m => m[1]).filter(v => newer(v, last) && !newer(v, version));
+  const items = versions.flatMap(v => changesIn(v));
+  if (!items.length) return;
+  const dialog = h('dialog.updates.whats-new', { 'aria-label': "What's new" },
+    h('div.songs-head', {}, h('h2', {}, `Updated to ${version}`), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
+    h('p.muted-text', {}, `What's new since ${last}:`),
+    changeList(items),
+    h('div.row.end', {}, h('button.primary', { onclick: () => dialog.close() }, 'OK')));
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('keydown', e => e.stopPropagation());
+  dialog.addEventListener('keyup', e => e.stopPropagation());
+  document.body.append(dialog);
+  dialog.showModal();
+}
 
 export interface UpdateState {
   kind: 'installed' | 'portable' | 'source';
@@ -75,16 +111,19 @@ export function updatesDialog() {
   const pageButton = h('button', { onclick: () => void u?.openPage() }, 'Releases page');
   const title = h('h2', {}, 'Music Maker');
   const where = h('p.muted-text', {});
+  const notes = h('div.update-notes', {});
 
   const dialog = h('dialog.updates', { 'aria-label': 'About and updates' },
     h('div.songs-head', {}, title, h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
-    where, status, autoLabel, h('div.row', {}, actButton, checkButton, pageButton));
+    where, status, autoLabel, h('div.row', {}, actButton, checkButton, pageButton), notes);
   dialog.addEventListener('close', () => { listeners.delete(show); dialog.remove(); });
   dialog.addEventListener('keydown', e => e.stopPropagation());
   dialog.addEventListener('keyup', e => e.stopPropagation());
 
   function show(s: UpdateState) {
     title.textContent = `Music Maker ${s.version}`;
+    const items = changesIn(s.version);
+    notes.replaceChildren(...(items.length ? [h('h3', {}, `What's new in ${s.version}`), changeList(items)] : []));
     where.textContent = s.kind === 'installed' ? 'Installed copy: updates itself from GitHub.'
       : s.kind === 'portable' ? 'Portable copy: checks GitHub and tells you when a new version is out.' : '';
     status.textContent = statusText(s) + (s.checked && s.status === 'none' ? ` Checked ${new Date(s.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '');

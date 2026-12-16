@@ -31,7 +31,9 @@ Songs live in `Documents\Music Maker`, whichever copy you run.
 
 ## Make a release
 
-Bump the version and push its tag; GitHub Actions builds both .exe files and
+Add the version's notes to `CHANGELOG.md` (a `## x.y.z` section: they become
+the release notes and the app's *What's new* note after it updates), then bump
+the version and push its tag. GitHub Actions builds both .exe files and
 publishes the release, which installed copies pick up within a few hours (or at
 their next start):
 

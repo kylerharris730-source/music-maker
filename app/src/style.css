@@ -427,3 +427,6 @@ dialog.updates { width: min(520px, 92vw); }
 dialog.updates .update-status { min-height: 2.6em; }
 .update-auto { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 14px; }
 .update-auto[hidden], dialog.updates button[hidden] { display: none; }
+ul.changes { margin: 6px 0 12px; padding-left: 20px; line-height: 1.45; }
+ul.changes li { margin: 3px 0; }
+.update-notes h3 { margin: 16px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }

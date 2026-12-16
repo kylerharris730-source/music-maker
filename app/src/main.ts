@@ -17,7 +17,7 @@ import { EffectsPanel, MixerPanel } from './ui/effects';
 import { KitPanel, StepGrid } from './ui/drums';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
-import { updatesButton } from './ui/updates';
+import { updatesButton, showWhatsNew } from './ui/updates';
 import { Session, songsDialog } from './ui/songs';
 import { icon } from './ui/icons';
 import { exportDialog, importMidiFile } from './ui/export';
@@ -157,6 +157,7 @@ async function boot() {
   });
   session.onStatus = text => topbar.setSaveState(text);
   topbar.element.append(updatesButton());
+  showWhatsNew();
 
   // Bottom panel with tabs. The editor and sound tabs show what suits the track:
   // piano roll or step grid, FM sound or drum kit.
