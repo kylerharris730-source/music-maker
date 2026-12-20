@@ -5,7 +5,7 @@ import { context2d, css, fitCanvas } from './inline';
 import { trackColors, type AppState } from './state';
 import { liveValue } from './effects';
 import { EdgeScroll } from './edgescroll';
-import { automatable, formatParam, fromUnit, toUnit, trackSpec, trackValue } from '../audio/params.ts';
+import { automatableFor, instanceName, formatParam, fromUnit, toUnit, trackSpec, trackValue } from '../audio/params.ts';
 import type { AutomationPoint, Track } from '../song/model.ts';
 
 const pad = 10;     // px above and below the line's range
@@ -73,11 +73,14 @@ export class AutomationPanel {
     const key = this.key(t);
     // Lanes with points first, then everything else that can move.
     const used = new Set(t.automation.map(l => l.param));
-    const order = [...automatable.filter(s => used.has(s.key)), ...automatable.filter(s => !used.has(s.key))];
+    const movable = automatableFor(t);
+    // A lane whose effect left the chain still shows, so it can be removed.
+    const kept = t.automation.filter(l => !movable.some(s => s.key === l.param) && trackSpec(l.param)).map(l => trackSpec(l.param));
+    const all = [...movable, ...kept];
+    const order = [...all.filter(s => used.has(s.key)), ...all.filter(s => !used.has(s.key))];
     const label = (k: string) => {
       const group = k.includes('.') ? k.split('.')[0] : '';
-      const names: Record<string, string> = { eq: 'EQ', filter: 'Filter', drive: 'Drive', comp: 'Compressor', chorus: 'Chorus', phaser: 'Phaser', delay: 'Delay' };
-      return `${group ? names[group] + ' ' : ''}${trackSpec(k).name}${used.has(k) ? ' •' : ''}`;
+      return `${group ? instanceName(group) + ' ' : ''}${trackSpec(k).name}${used.has(k) ? ' •' : ''}`;
     };
     const wanted = order.map(s => s.key).join();
     if (this.paramSelect.dataset.keys !== wanted) {

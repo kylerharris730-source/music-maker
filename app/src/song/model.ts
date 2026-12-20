@@ -202,7 +202,13 @@ export interface TrackSound {
   edited?: boolean;    // changed in the sound editor since it was picked
 }
 
-export type TrackKind = 'instrument' | 'drums' | 'sampler' | 'audio';
+// A bus plays no notes or clips: other tracks play into it (their output) or
+// send to it, and it has its own effects and fader.
+export type TrackKind = 'instrument' | 'drums' | 'sampler' | 'audio' | 'bus';
+
+// A send: a copy of the track's sound into a bus, after its effects, at the
+// level its "send<n>" setting gives; before the fader if pre.
+export interface Send { to: number; pre?: boolean }
 
 export interface AutomationPoint { beat: number; value: number }
 // A control's movement over the song: values in the control's own units,
@@ -227,6 +233,9 @@ export interface Track {
   regions: Region[];
   sampler?: SamplerSettings;   // sampler tracks
   folder?: number;             // the folder it is in; a folder's tracks sit together
+  chain?: string[];            // its effects in order: "eq", "comp", "eq2"…; absent: the classic chain (audio/params.ts)
+  output?: number;             // the bus it plays into; absent: the master
+  sends?: Send[];              // up to four
 }
 
 // A folder groups tracks that sit next to each other, and can fold them away
@@ -427,4 +436,91 @@ export function folderTracks(song: Song, id: number): Track[] {
 
 export function serializeSong(song: Song): string {
   return JSON.stringify(song, null, 1) + '\n';
+}
+
+// ---- routing ---------------------------------------------------------------------
+
+export const isBus = (t: Pick<Track, 'kind'>) => t.kind === 'bus';
+
+// The tracks a track's sound goes to: its output bus and its sends' buses.
+export function feeds(t: Track): number[] {
+  return [...(t.output !== undefined ? [t.output] : []), ...(t.sends ?? []).map(s => s.to)];
+}
+
+// Why a track cannot play into these buses, or null if it can: each must be
+// another track that is a bus, and none may feed back into this one.
+export function routingProblem(song: Song, trackId: number, targets: number[]): string | null {
+  const byId = new Map(song.tracks.map(t => [t.id, t]));
+  for (const to of targets) {
+    const bus = byId.get(to);
+    if (!bus) return `No track ${to}`;
+    if (!isBus(bus)) return `“${bus.name}” is not a bus`;
+    if (to === trackId) return 'A bus cannot play into itself';
+    // Does the bus lead back to this track?
+    const seen = new Set<number>();
+    const walk = (id: number): boolean => {
+      if (id === trackId) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      const t = byId.get(id);
+      return !!t && feeds(t).some(walk);
+    };
+    if (walk(to)) return `“${bus.name}” already plays into this track`;
+  }
+  return null;
+}
+
+// The order the engine renders tracks in: each before the buses it feeds and
+// before any track whose compressor listens to it. Anything left in a loop
+// goes last, in song order.
+export function renderOrder(song: Song): number[] {
+  const after = new Map<number, number[]>();   // track -> tracks that must come after it
+  const need = new Map<number, number>();
+  const ids = new Set(song.tracks.map(t => t.id));
+  for (const t of song.tracks) need.set(t.id, 0);
+  const edge = (from: number, to: number) => {
+    if (from === to || !ids.has(from) || !ids.has(to)) return;
+    after.set(from, [...(after.get(from) ?? []), to]);
+    need.set(to, need.get(to)! + 1);
+  };
+  for (const t of song.tracks) {
+    for (const to of feeds(t)) edge(t.id, to);
+    for (const [key, v] of Object.entries(t.fx)) if (key.endsWith('.sidechain') && v) edge(v, t.id);
+  }
+  const out: number[] = [];
+  const ready = song.tracks.filter(t => need.get(t.id) === 0).map(t => t.id);
+  while (ready.length) {
+    const id = ready.shift()!;
+    out.push(id);
+    for (const to of after.get(id) ?? []) {
+      need.set(to, need.get(to)! - 1);
+      if (need.get(to) === 0) ready.push(to);
+    }
+  }
+  for (const t of song.tracks) if (!out.includes(t.id)) out.push(t.id);
+  return out;
+}
+
+// Which tracks you hear, given mute and solo: soloing a track keeps the buses
+// it plays into, and soloing a bus keeps what plays into it.
+export function audibleTracks(song: Song): Set<number> {
+  const byId = new Map(song.tracks.map(t => [t.id, t]));
+  const soloed = song.tracks.filter(t => t.solo);
+  const heard = new Set<number>();
+  if (!soloed.length) {
+    for (const t of song.tracks) if (!t.mute) heard.add(t.id);
+    return heard;
+  }
+  const down = (id: number) => {           // a soloed track and the buses after it
+    if (heard.has(id)) return;
+    heard.add(id);
+    const t = byId.get(id);
+    if (t) for (const to of feeds(t)) down(to);
+  };
+  const up = (id: number) => {             // a soloed bus and what plays into it
+    for (const t of song.tracks) if (feeds(t).includes(id) && !heard.has(t.id)) { heard.add(t.id); up(t.id); }
+  };
+  for (const t of soloed) { down(t.id); if (isBus(t)) up(t.id); }
+  for (const id of [...heard]) if (byId.get(id)?.mute) heard.delete(id);
+  return heard;
 }

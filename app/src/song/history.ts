@@ -137,6 +137,8 @@ export function describe(cmd: Command): string {
     case 'updateFolder': return 'Rename folder';
     case 'removeFolder': return 'Ungroup folder';
     case 'setTrackSound': return 'Change sound';
+    case 'setChain': return 'Effect order';
+    case 'setRouting': return 'Routing';
     case 'addRegion': return 'New region';
     case 'updateRegion': return 'Edit region';
     case 'removeRegions': return 'Delete region';

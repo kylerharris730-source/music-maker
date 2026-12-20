@@ -7,10 +7,11 @@ import { trackColors, soundOf, type AppState } from './state';
 import type { Recorder } from '../recorder';
 import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
 import type { Command } from '../song/commands.ts';
-import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
+import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, isBus, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
 import { clipPart, heardAudio } from '../audio/warp.ts';
 import { dragType as sampleDragType } from './samplebrowser';
 import { resampleToTrack, sliceDragType, sliceToTimeline } from './padtools';
+import { newBusFor, outputMenu } from './effects';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
@@ -78,6 +79,7 @@ export class Arrange {
         { label: 'Drum track', hint: '808 kit', action: () => this.addDrumTrack() },
         { label: 'Sampler track', hint: 'chop or pitch a sample', action: () => this.addSamplerTrack() },
         { label: 'Audio track', hint: 'recordings, files', action: () => this.addAudioTrack() },
+        { label: 'Bus track', hint: 'tracks play or send into it', action: () => this.addBusTrack() },
       ]);
     });
     const addMarker = h('button.small.quiet', { title: 'Add a marker at the playhead' }, icon('marker'), 'Marker');
@@ -231,6 +233,13 @@ export class Arrange {
     this.state.history.setView({ panel: 'sound' });
   }
 
+  addBusTrack() {
+    const id = this.state.do({ type: 'addTrack', sound: audioSound, kind: 'bus', name: 'Bus', index: this.selectedIndex() + 1 || undefined });
+    if (id === undefined) return;
+    this.state.selectTrack(id);
+    this.state.history.setView({ panel: 'sound' });
+  }
+
   addAudioTrack() {
     const id = this.state.do({ type: 'addTrack', sound: audioSound, kind: 'audio', name: 'Audio', index: this.selectedIndex() + 1 || undefined });
     if (id !== undefined) this.state.selectTrack(id);
@@ -274,6 +283,9 @@ export class Arrange {
         for (const cmd of dup.rest(copy)) s.do(cmd);
         s.history.commit();
       } },
+      { label: `Output: ${t.output !== undefined ? s.song.tracks.find(b => b.id === t.output)?.name ?? '?' : 'Master'}…`, action: () => outputMenu(s, t, row.left + 60, row.top + 30) },
+      { label: 'Send to a new reverb return', disabled: (t.sends?.length ?? 0) >= 4, action: () => newBusFor(s, [t.id], 'send', 'Reverb return') },
+      null,
       { label: 'Resample to an audio track', hint: s.song.loop.on ? 'loop range' : 'whole song', disabled: !t.regions.length, action: () => void resampleToTrack(s, t.id) },
       { label: 'Resample the mix to an audio track', action: () => void resampleToTrack(s, 'master') },
       { label: 'Move up', disabled: !up, action: () => up && s.do(up) },
@@ -323,6 +335,8 @@ export class Arrange {
     contextMenu(r.left + 40, r.top + 30, [
       { label: 'Rename folder', action: () => header.rename() },
       { label: s.song.view.folded.includes(id) ? 'Unfold' : 'Fold', action: () => this.toggleFold(id) },
+      null,
+      { label: 'Play into a new bus', hint: 'one fader and effects for all', disabled: !tracks.length, action: () => newBusFor(s, tracks.filter(t => !isBus(t)).map(t => t.id), 'output', `${f.name} bus`) },
       null,
       { label: 'Ungroup', hint: 'keeps the tracks', action: () => s.do({ type: 'removeFolder', id }) },
       { label: `Delete folder and its ${tracks.length} track${tracks.length === 1 ? '' : 's'}`, danger: true, action: () => {
@@ -1278,11 +1292,13 @@ class TrackHeader {
     const sample = t.sampler && this.state.song.samples.find(x => x.id === t.sampler!.sample);
     const soundText = t.kind === 'sampler' ? `${t.sampler?.mode === 'classic' ? 'Sampler' : 'Chop'} · ${sample?.name ?? 'no sample'}`
       : t.kind === 'audio' ? `Audio · ${t.regions.length} clip${t.regions.length === 1 ? '' : 's'}`
+      : t.kind === 'bus' ? busText(this.state.song, t)
       : t.sound.engine === 'clean' ? `${t.sound.name} · Clean` : t.sound.name;
     if (this.sound.textContent !== soundText) this.sound.textContent = soundText;
     this.mute.setAttribute('aria-pressed', String(t.mute));
     this.solo.setAttribute('aria-pressed', String(t.solo));
-    this.sound.title = t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
+    this.element.classList.toggle('bus', t.kind === 'bus');
+    this.sound.title = t.kind === 'bus' ? 'Show what plays into this bus' : t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
     // Automated: the slider shows the lane's value at the playhead, and the lane is where to change it.
     const volAuto = t.automation.some(l => l.param === 'volume' && l.on && l.points.length);
     const panAuto = t.automation.some(l => l.param === 'pan' && l.on && l.points.length);
@@ -1392,4 +1408,12 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
 function withAlpha(hex: string, a: number) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+// A bus's line in its header: what plays into it.
+function busText(song: Song, bus: Track): string {
+  const into = song.tracks.filter(t => t.output === bus.id).length;
+  const sends = song.tracks.filter(t => t.sends?.some(x => x.to === bus.id)).length;
+  const parts = [into ? `${into} in` : '', sends ? `${sends} send${sends === 1 ? '' : 's'}` : ''].filter(Boolean);
+  return `Bus · ${parts.length ? parts.join(', ') : 'nothing in yet'}`;
 }

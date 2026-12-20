@@ -14,7 +14,7 @@ import { Arrange } from './ui/arrange';
 import { PianoRoll } from './ui/pianoroll';
 import { KeyboardPanel, SoundPanel } from './ui/panels';
 import { buildDemo } from './song/demo.ts';
-import { EffectsPanel, MixerPanel } from './ui/effects';
+import { EffectsPanel, BusPanel, MixerPanel } from './ui/effects';
 import { KitPanel, StepGrid } from './ui/drums';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
@@ -95,6 +95,7 @@ async function boot() {
   const kitPanel = new KitPanel(state);
   const grid = new StepGrid(state);
   const effectsPanel = new EffectsPanel(state);
+  const busPanel = new BusPanel(state);
   const mixer = new MixerPanel(state);
   const automation = new AutomationPanel(state);
   const samplerPanel = new SamplerPanel(state, notes);
@@ -198,6 +199,7 @@ async function boot() {
   };
   const soundPanelFor = () => {
     const kind = state.selectedTrack?.kind;
+    if (kind === 'bus') { busPanel.update(); return busPanel.element; }
     return kind === 'drums' ? kitPanel.element : kind === 'sampler' ? samplerPanel.element : kind === 'audio' ? audioPanel.element : soundPanel.element;
   };
   const panelFor = (key: Panel): HTMLElement => {
@@ -216,7 +218,7 @@ async function boot() {
   const tabNames: Record<Panel, () => string> = {
     editor: () => drumsShown() && state.editingRegion ? 'Step grid' : state.editingRegion?.track.kind === 'audio' ? 'Clip' : 'Piano roll',
     keyboard: () => 'Keyboard',
-    sound: () => ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound' })[state.selectedTrack?.kind ?? 'instrument'],
+    sound: () => ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound', bus: 'Bus' })[state.selectedTrack?.kind ?? 'instrument'],
     effects: () => 'Effects', mixer: () => 'Mixer', automation: () => 'Automation',
   };
   const tabs = (['editor', 'keyboard', 'sound', 'effects', 'mixer', 'automation'] as Panel[]).map(key => {
@@ -311,7 +313,8 @@ async function boot() {
     const dropouts = engine.dropouts?.events ?? null;
     topbar.meter(m, dropouts);
     arrange.meter(m.tracks);
-    mixer.meter(m.tracks, m.master, dropouts);
+    mixer.meter(m.tracks, m.master, dropouts, m.reductions);
+    effectsPanel.meter(m);
   };
   engine.onDelay = () => {
     const ms = engine.delay;

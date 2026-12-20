@@ -1,6 +1,6 @@
 // Turns a song into the flat, sorted event lists the audio thread plays.
 import { beatsPerBar, quantized, type ControlKind, type Song } from '../song/model.ts';
-import { trackParamIndex } from './params.ts';
+import { engineParamId } from './params.ts';
 import { warpName, warpOffset, warpPlan } from './warpmap.ts';
 
 export const controlCode: Record<ControlKind, number> = { sustain: 0, bend: 1, mod: 2 };
@@ -58,7 +58,7 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
     if (slot < 0) continue;
     slots.push(slot);
     for (const lane of track.automation) {
-      const id = trackParamIndex.get(lane.param);
+      const id = engineParamId(track, lane.param);
       if (!lane.on || !lane.points.length || id === undefined) continue;
       automation.push({ slot, id, points: Float64Array.from(lane.points.flatMap(p => [p.beat, p.value])) });
     }

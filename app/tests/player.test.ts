@@ -188,7 +188,7 @@ test('automation draws straight lines, and follows the playhead while stopped', 
   p.block();                       // unchanged: nothing sent again
   p.play(3);
   p.block();                       // playing from 3: the last point's value
-  const id = 16;                   // filter.cutoff
+  const id = 9 + 1 * 32 + 2;       // after the 9 mixer controls, slot 1 (the filter), its third setting (cutoff)
   assert.deepEqual(sp.calls.filter(c => c.includes('param')), [`0 param 0 ${id} 200`, `0 param 0 ${id} 1200`, `0 param 0 ${id} 2200`]);
 });
 
@@ -207,17 +207,28 @@ test('swing delays every second sixteenth and keeps the beat', () => {
   assert.deepEqual(starts.map(x => +x.toFixed(4)), [0, 0.375, 0.5, 0.875, 1]);
 });
 test('the app and the engine agree on every control and every drum note', async () => {
-  const { trackParams, masterParams } = await import('../src/audio/params.ts');
+  const { mixParams, fxTypes, masterParams, maxChain, slotParams } = await import('../src/audio/params.ts');
   const { drumForNote } = await import('../src/audio/drums.ts');
   const module = await WebAssembly.compile(readFileSync(new URL('../public/engine.wasm', import.meta.url)));
   const { exports: e } = await WebAssembly.instantiate(module, engineImports) as unknown as { exports: Record<string, any> };
   e._initialize?.();
   const text = (ptr: number) => { const b = new Uint8Array(e.memory.buffer, ptr); let s = ''; for (let i = 0; b[i]; i++) s += String.fromCharCode(b[i]); return s; };
-  assert.equal(e.mm_param_count(), trackParams.length);
-  trackParams.forEach((p, i) => {
+  assert.equal(e.mm_mix_count(), mixParams.length);
+  mixParams.forEach((p, i) => {
     assert.equal(text(e.mm_param_key(i)), p.key);
     assert.ok(Math.abs(e.mm_param_default(i) - p.def) < 1e-6, p.key);
   });
+  assert.equal(e.mm_fx_slots(), maxChain);
+  assert.equal(e.mm_fx_slot_params(), slotParams);
+  assert.equal(e.mm_fx_type_count(), fxTypes.length + 1);
+  for (const type of fxTypes) {
+    assert.equal(text(e.mm_fx_name(type.code)), type.id);
+    assert.equal(e.mm_fx_param_count(type.code), type.params.length, type.id);
+    type.params.forEach((p, i) => {
+      assert.equal(`${type.id}.${text(e.mm_fx_param_key(type.code, i))}`, p.key);
+      assert.ok(Math.abs(e.mm_fx_param_default(type.code, i) - p.def) < 1e-6, p.key);
+    });
+  }
   assert.equal(e.mm_master_count(), masterParams.length);
   masterParams.forEach((p, i) => {
     assert.equal(text(e.mm_master_key(i)), p.key);

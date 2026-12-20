@@ -5,6 +5,7 @@ import type { PlayerSong } from './compile.ts';
 import { halfbandKernel } from './wav.ts';
 import { loadSamplerSetup, loadSampleInto } from './samples-engine.ts';
 import { engineImports } from './samples-engine.ts';
+import { loadOrder, type MixCalls } from './mixsetup.ts';
 
 // "Hear it as the game": Cinderlift plays music at 22,050 Hz, which holds
 // nothing above 11 kHz, at its 18% music level, with the 1.8× boost the game
@@ -17,7 +18,9 @@ declare const currentFrame: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort; constructor(options?: unknown) }
 declare function registerProcessor(name: string, ctor: unknown): void;
 
-type Exports = EngineCalls & {
+type Exports = EngineCalls & MixCalls & {
+  mm_scope(slot: number): void; mm_scope_buffer(): number; mm_scope_at(): number; mm_scope_size(): number;
+  mm_track_reductions(): number;
   memory: WebAssembly.Memory;
   _initialize?: () => void;
   mm_left(): number; mm_right(): number; mm_patch_buffer(): number; mm_track_peaks(): number; mm_meters(): number;
@@ -53,6 +56,10 @@ class FmProcessor extends AudioWorkletProcessor {
   private trackPeaks: Float32Array;
   private buffer: ArrayBuffer | null = null;
   private held = new Float32Array(3);   // peak L, peak R, limiter reduction since the last report
+  private reductions: Float32Array;     // each track's compression, as the engine leaves it
+  private trackReductions: Float32Array;   // most since the last report
+  private scopeView: Float32Array;
+  private scoping = false;
   private clicks = [makeClick(1000), makeClick(1600)];
   private click: Float32Array | null = null;
   private clickPos = 0;
@@ -69,10 +76,11 @@ class FmProcessor extends AudioWorkletProcessor {
     const instance = new WebAssembly.Instance(options.processorOptions.module, engineImports);
     this.api = instance.exports as unknown as Exports;
     this.api._initialize?.();
-    this.left = this.right = this.peaks = this.meters = new Float32Array(0);
+    this.left = this.right = this.peaks = this.meters = this.reductions = this.scopeView = new Float32Array(0);
     this.patch = new Uint8Array(0);
     this.views();
     this.trackPeaks = new Float32Array(this.api.mm_max_tracks());
+    this.trackReductions = new Float32Array(this.api.mm_max_tracks());
     this.latency = this.api.mm_latency();
     this.player = new Player(this.api, sampleRate);
     this.port.onmessage = e => this.handle(e.data);
@@ -88,6 +96,8 @@ class FmProcessor extends AudioWorkletProcessor {
     this.patch = new Uint8Array(buffer, this.api.mm_patch_buffer(), 128);
     this.peaks = new Float32Array(buffer, this.api.mm_track_peaks(), this.api.mm_max_tracks());
     this.meters = new Float32Array(buffer, this.api.mm_meters(), 8);
+    this.reductions = new Float32Array(buffer, this.api.mm_track_reductions(), this.api.mm_max_tracks());
+    this.scopeView = new Float32Array(buffer, this.api.mm_scope_buffer(), this.api.mm_scope_size());
   }
 
   private handle(m: any) {
@@ -106,6 +116,11 @@ class FmProcessor extends AudioWorkletProcessor {
       case 'model': a.mm_set_model(m.slot, m.value); break;
       case 'ops': a.mm_op_mask(m.slot, m.value); break;
       case 'param': a.mm_param(m.slot, m.id, m.value); break;
+      case 'params': for (let i = 0; i < m.ids.length; i++) a.mm_param(m.slot, m.ids[i], m.values[i]); this.views(); break;
+      case 'fxType': a.mm_fx_type(m.slot, m.index, m.value); break;
+      case 'routing': a.mm_output(m.slot, m.output); (m.sends as [number, boolean][]).forEach(([bus, pre], k) => a.mm_send(m.slot, k, bus, pre ? 1 : 0)); break;
+      case 'order': loadOrder(a, m.slots, m.all); break;
+      case 'scope': a.mm_scope(m.slot); this.scoping = m.slot !== -1; break;
       case 'master': a.mm_master(m.id, m.value); break;
       case 'kind': a.mm_track_kind(m.slot, m.value); break;
       case 'drum': a.mm_drum_set(m.slot, m.part, m.param, m.value); break;
@@ -173,7 +188,10 @@ class FmProcessor extends AudioWorkletProcessor {
       // The click starts as late as the music, which waits on the look-ahead.
       if (this.player.click) { this.click = this.clicks[this.player.click - 1]; this.clickPos = -this.latency; }
       peak = Math.max(peak, this.api.mm_render(n));
-      for (let t = 0; t < this.trackPeaks.length; t++) this.trackPeaks[t] = Math.max(this.trackPeaks[t], this.peaks[t]);
+      for (let t = 0; t < this.trackPeaks.length; t++) {
+        this.trackPeaks[t] = Math.max(this.trackPeaks[t], this.peaks[t]);
+        this.trackReductions[t] = Math.max(this.trackReductions[t], this.reductions[t]);
+      }
       for (let k = 0; k < 3; k++) this.held[k] = Math.max(this.held[k], this.meters[k]);
       out[0].set(this.left.subarray(0, n), at);
       if (out[1]) out[1].set(this.right.subarray(0, n), at);
@@ -196,12 +214,22 @@ class FmProcessor extends AudioWorkletProcessor {
     if (++this.blocks >= 8) {
       this.api.mm_meters();      // brings the integrated loudness up to date
       const m = this.meters;
+      // The analyser's last 4096 samples, oldest first.
+      let scope: Float32Array | undefined;
+      if (this.scoping) {
+        const v = this.scopeView, at = this.api.mm_scope_at();
+        scope = new Float32Array(v.length);
+        scope.set(v.subarray(at), 0);
+        scope.set(v.subarray(0, at), v.length - at);
+      }
       this.port.postMessage({
         type: 'meter', peak: this.peak, voices: this.api.mm_active_voices(), tracks: this.trackPeaks.slice(),
+        reductions: this.trackReductions.slice(), scope,
         master: [this.held[0], this.held[1], this.held[2], m[3], m[4], m[5], m[6], m[7]],
-      });
+      }, scope ? [scope.buffer] : []);
       this.peak = 0;
       this.trackPeaks.fill(0);
+      this.trackReductions.fill(0);
       this.held.fill(0);
       this.blocks = 0;
     }

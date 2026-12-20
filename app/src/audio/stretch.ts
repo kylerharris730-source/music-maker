@@ -92,7 +92,7 @@ function pieces(channels: Float32Array[], zFrames: number, toZ: (input: number) 
 const N = 4096, H = 1024, D = 512, half = N / 2;
 const window = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N));
 
-class FFT {
+export class FFT {
   private rev: Uint32Array;
   private cos: Float64Array;
   private sin: Float64Array;

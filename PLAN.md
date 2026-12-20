@@ -418,6 +418,39 @@ searchable command palette.
   - Save a sampler and its samples as a kit and load it into any song. Kits
     live in Documents\Music Maker\Sampler kits.
 
+### 0.4 progress
+
+- Done: effects in any order. A track's effects are a chain of up to 12, in
+  the order you drag them, and a chain can hold the same effect twice (a
+  second EQ or compressor). "+ Effect" adds one; each card's ⋯ menu moves,
+  duplicates or removes it. Songs from before keep the old fixed order and
+  sound exactly as they did (the smoke test's loudness is unchanged).
+- Done: buses. A bus track plays what other tracks play into it (their
+  output) or send to it, through its own effects and fader, and can play
+  into another bus. Make one from + Track, a track's Output menu, or a
+  folder's menu ("Play into a new bus"). Solo follows the routing: soloing a
+  track keeps the buses after it, soloing a bus keeps what plays into it.
+  Loops are refused.
+- Done: sends. Up to four per track, each before or after the fader, with
+  its level automatable. "A new return with a reverb" makes a bus with a
+  fully wet reverb and sends to it. The old shared reverb send still works.
+- Done: sidechain. A compressor can listen to another track (after its
+  effects, before its fader, so a muted ghost kick still works). Tracks
+  render in an order that puts the key first. The compressor card and every
+  mixer strip show how much it is turning the track down.
+- Done: parametric EQ. Six bands (low and high cuts at 12 or 24 dB an
+  octave, shelves, bells, a notch), drawn as a curve: drag a dot, use the
+  wheel for its width, double-click to switch it on or off, right-click for
+  its shape. The track's sound after its effects is drawn behind the curve.
+- Also new: a Reverb effect for any chain, and a Utility (gain, stereo
+  width, phase invert, mono bass).
+- Stems keep the buses their tracks play or send into, so each stem has its
+  bus effects. A bus is not a stem of its own.
+- Still to do from the mixing list: pre- and post-fader meters and a
+  correlation meter, a master effects chain, delay compensation (no effect
+  adds delay yet), the other new effects (multiband, de-esser, gate…) and
+  reference-track comparison.
+
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
 fades, crossfades and automation that follows regions.

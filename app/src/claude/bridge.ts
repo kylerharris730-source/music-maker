@@ -16,7 +16,7 @@ import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, 
 import { measureSong } from '../audio/measure.ts';
 import { listen } from './listen.ts';
 import { songEnd } from '../audio/render.ts';
-import { effectPresets, effects, masterParams, trackParams } from '../audio/params.ts';
+import { classicChain, effectPresets, fxTypes, masterParams, maxChain, maxSends, mixParams, trackParams } from '../audio/params.ts';
 import { drumParts, kickPresets, kitPart } from '../audio/drums.ts';
 import { exportToGame } from '../ui/export';
 import type { Session } from '../ui/songs';
@@ -155,7 +155,8 @@ export class ClaudeBridge {
       master: song.master,
       tracks: song.tracks.map(t => ({
         id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}),
-        sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
+        sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
+        ...(t.chain ? { chain: t.chain } : {}), ...(t.output !== undefined ? { output: t.output } : {}), ...(t.sends ? { sends: t.sends } : {}),
         ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
         volumeDb: t.volumeDb, pan: t.pan, ...(t.mute ? { mute: true } : {}), ...(t.solo ? { solo: true } : {}),
         ...(Object.keys(t.fx).length ? { fx: t.fx } : {}), ...(t.kind === 'drums' && Object.keys(t.kit).length ? { kit: t.kit } : {}),
@@ -255,7 +256,7 @@ export class ClaudeBridge {
           }
           if (cmd.type === 'addTrack' && cmd.kind === 'drums' && !cmd.sound) cmd.sound = drumSound;
           if (cmd.type === 'addTrack' && cmd.kind === 'sampler' && !cmd.sound) cmd.sound = samplerSound;
-          if (cmd.type === 'addTrack' && cmd.kind === 'audio' && !cmd.sound) cmd.sound = audioSound;
+          if (cmd.type === 'addTrack' && (cmd.kind === 'audio' || cmd.kind === 'bus') && !cmd.sound) cmd.sound = audioSound;
           // Sampler positions may be given in seconds: values.seconds = true.
           if (cmd.type === 'setSampler' && cmd.values?.seconds) {
             const v = cmd.values;
@@ -294,8 +295,15 @@ export class ClaudeBridge {
       const info = this.state.engine.info;
       const spec = (p: typeof trackParams[number]) => ({ key: p.key, name: p.name, min: p.min, max: p.max, default: p.def, ...(p.unit ? { unit: p.unit } : {}), ...(p.options ? { options: p.options } : {}), ...(p.choices ? { choices: p.choices } : {}) });
       return {
-        track: trackParams.filter(p => p.key !== 'trim' && p.key !== 'mute').map(spec),
-        effects: effects.map(e => ({ id: e.id, name: e.name, keys: e.keys })),
+        track: mixParams.filter(p => p.key !== 'trim' && p.key !== 'mute').map(spec),
+        effectTypes: fxTypes.map(e => ({ id: e.id, name: e.name, settings: e.params.map(spec) })),
+        chains: `A track's effects run in its chain, in order: by default ${classicChain.join(', ')} (each off until its .on is 1). `
+          + `setChain{id,chain:[...]} sets the order and which effects it has, up to ${maxChain}; a second of a type is "eq2", "comp2"…, whose settings are "eq2.low" and so on. `
+          + 'Settings of an effect left out of the chain are dropped. comp.sidechain is a track id: that track (after its effects, before its fader) drives the compressor, to duck under a kick or a voice; 0 = itself. '
+          + 'peq is a six-band parametric EQ: b<n>On, b<n>Type (0 low cut 12 dB/oct, 1 low cut 24, 2 low shelf, 3 bell, 4 notch, 5 high shelf, 6 high cut 12, 7 high cut 24), b<n>Freq, b<n>Gain (dB), b<n>Q.',
+        routing: `addTrack{kind:"bus",name} makes a bus: it has no regions, and plays what other tracks route or send to it through its own chain and fader. `
+          + `setRouting{id,output?:busId|null,sends?:[{to:busId,pre?:true}]} sets where a track plays (null: the master) and up to ${maxSends} sends; a send's level is the setting send<n> (0..1, n from 1). `
+          + 'Buses can play into other buses, never in a loop. Solo a track and you hear the buses after it; solo a bus and you hear what plays into it. The old reverb send (setting "reverb") still feeds the shared plate on the master.',
         effectPresets: effectPresets.map(p => ({ name: p.name, values: p.values })),
         master: masterParams.map(spec),
         drums: {
