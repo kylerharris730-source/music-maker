@@ -305,11 +305,11 @@ at 1280 × 720:
 
 | Seen | Change |
 | --- | --- |
-| Five mixer channels fit in the demo | Collapsible master section, compact channel strips |
-| Less than an octave shows in the piano roll at its default size | Maximize button and vertical zoom |
-| The song title was cut to a few characters | Reorganize the top bar so it fits narrow windows |
-| Effects need a lot of scrolling | Collapsible, draggable effect modules |
-| The export dialog is mostly about Cinderlift | General audio export first; game export on its own tab |
+| Five mixer channels fit in the demo | Collapsible master section, compact channel strips. Done |
+| Less than an octave shows in the piano roll at its default size | Maximize button and vertical zoom. Done |
+| The song title was cut to a few characters | Reorganize the top bar so it fits narrow windows. Done |
+| Effects need a lot of scrolling | Collapsible, draggable effect modules. Collapsible done; dragging comes with reorderable effects |
+| The export dialog is mostly about Cinderlift | General audio export first; game export on its own tab. Done |
 | Audio and MIDI recording work differently | One Record button that records every armed track |
 
 Also: panels that detach, custom keyboard shortcuts, saved layouts and a
@@ -361,6 +361,25 @@ searchable command palette.
 - Done: 64 tracks instead of 32. The engine starts with 64 MB of memory, since
   each track's effects hold about 0.75 MB, mostly the two-second delay line.
   Rendering speed is unchanged.
+- Done: interface space, checked at 1280 × 720.
+  - Mixer: narrow channel strips, and the reverb, limiter and loudness fold
+    down to the master fader. About three times as many channels fit. Strip
+    colours now match the timeline.
+  - Any panel can be maximized from its tab bar. The piano roll has a row
+    height control (Alt+wheel, or Ctrl+wheel over the keys); maximized with
+    short rows it shows about five octaves.
+  - Top bar: it no longer overflows and scrolls the window sideways. As the
+    window narrows, the status lines (now in the meter's tooltip), the output
+    meter, the Sounds label, and the undo, voices and reduction readouts drop
+    out in turn. The song title keeps 166 px or more down to the 980 px
+    minimum window.
+  - Effects fold to their title row, switching one on opens it, and "Fold the
+    off ones" tidies the panel. Dragging effects into a new order waits for
+    reorderable effects in 0.4.
+  - Export opens on a Files tab (WAV, loop, MIDI, stems); Cinderlift has its
+    own tab, and the last tab used comes back.
+  - Not done: one Record button for every armed track. That is part of the
+    recording work in 0.6.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;

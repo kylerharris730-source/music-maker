@@ -91,7 +91,7 @@ export class TopBar {
       state.do({ type: 'setSong', timeSignature: [a, b] }, 'Time signature');
     });
 
-    this.library = h('button.library-button', { title: 'Show or hide the sound library (Ctrl+F searches it)' }, icon('library'), 'Sounds') as HTMLButtonElement;
+    this.library = h('button.library-button', { title: 'Show or hide the sound library (Ctrl+F searches it)' }, icon('library'), h('span.label', {}, 'Sounds')) as HTMLButtonElement;
     this.library.addEventListener('click', () => actions.toggleLibrary());
     const volume = h('input.master-volume', { type: 'range', min: '0', max: '1.5', step: '0.01', 'aria-label': 'Master volume',
       title: 'Master volume (this computer only; not saved in the song)' }) as HTMLInputElement;
@@ -115,18 +115,23 @@ export class TopBar {
     this.delayText = h('span.delay', { title: 'Time from a key press to its sound leaving the speakers, as the browser estimates it. Median of recent notes.' }, 'Key to sound: play a note');
     this.midiText = h('span.midi', {}, 'MIDI: checking…');
 
+    const meterBox = h('div.meter-box', {}, volume, h('div.meter', { 'aria-hidden': 'true', title: 'Output level' }, this.meterFill),
+      h('span.voices-box', { title: 'Notes sounding' }, this.voices), this.loudness, gameEar);
+    const status = h('div.status', {}, this.delayText, this.midiText);
     this.element = h('header.topbar', {},
       h('div.song-box', {}, songs, exportButton, h('div.song-name', {}, this.title, this.saveText)),
       this.library,
-      h('div.group', {}, this.undo, this.redo),
+      h('div.group.undo-group', {}, this.undo, this.redo),
       h('div.group.transport', {}, toStart, this.play, this.rec, this.loop, this.metronome, this.countIn),
       h('div.lcd', {}, h('div.lcd-pos', {}, this.bars, this.time),
         h('label.lcd-tempo', {}, this.tempo, h('span', {}, 'BPM')), this.signature),
       h('div.grow'),
-      h('div.meter-box', {}, volume, h('div.meter', { 'aria-hidden': 'true', title: 'Output level' }, this.meterFill),
-        h('span', { title: 'Notes sounding' }, this.voices), this.loudness, gameEar),
-      h('div.status', {}, this.delayText, this.midiText),
+      meterBox,
+      status,
     );
+    // In a narrow window the status lines are hidden; the meter's tooltip carries them.
+    new MutationObserver(() => { meterBox.title = `${this.delayText.textContent}\n${this.midiText.textContent}`; })
+      .observe(status, { subtree: true, childList: true, characterData: true });
     state.on(() => this.update());
     this.update();
   }

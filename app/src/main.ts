@@ -203,7 +203,17 @@ async function boot() {
   });
   const panelBody = h('div.panel-body');
   const splitter = h('div.splitter', { role: 'separator', 'aria-orientation': 'horizontal', title: 'Drag to resize' });
-  const bottom = h('section.bottom', {}, splitter, h('div.tabs', { role: 'tablist' }, ...tabs.map(t => t.b)), panelBody);
+  // The panel can take the whole window below the top bar, and give it back.
+  const maximize = h('button.tab-max', { 'aria-pressed': 'false' }) as HTMLButtonElement;
+  const setMax = (on: boolean) => {
+    root.classList.toggle('panel-max', on);
+    maximize.setAttribute('aria-pressed', String(on));
+    maximize.textContent = on ? '⤡' : '⤢';
+    maximize.title = on ? 'Restore the panel (shows the timeline again)' : 'Maximize the panel: room for more piano roll, mixer or effects';
+  };
+  maximize.addEventListener('click', () => setMax(!root.classList.contains('panel-max')));
+  setMax(false);
+  const bottom = h('section.bottom', {}, splitter, h('div.tabs', { role: 'tablist' }, ...tabs.map(t => t.b), maximize), panelBody);
   let bottomHeight = Number(localStorage.getItem('bottomHeight') ?? 330);
   const setBottom = (px: number) => {
     bottomHeight = Math.max(180, Math.min(innerHeight - 260, px));

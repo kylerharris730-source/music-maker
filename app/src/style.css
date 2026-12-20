@@ -34,10 +34,10 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); lette
 /* Top bar */
 .topbar {
   display: flex; align-items: center; gap: 14px; padding: 8px 14px;
-  background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0;
+  background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden;
 }
 .group { display: flex; align-items: center; gap: 4px; }
-.grow { flex: 1; }
+.grow { flex: 1 1 0; }
 .icon-button {
   display: inline-grid; place-items: center; width: 32px; height: 30px; padding: 0;
   background: transparent; border: 1px solid transparent; color: var(--muted);
@@ -51,7 +51,7 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); lette
 .transport .rec.on { background: rgba(255, 95, 86, 0.2); color: #ff6b5e; animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.6; } }
 .count-in { padding: 3px 9px; font-size: 12px; margin-left: 4px; color: var(--muted); }
-.song-box { display: flex; align-items: center; gap: 4px; width: 240px; flex: 0 1 240px; min-width: 120px; }
+.song-box { display: flex; align-items: center; gap: 4px; flex: 1 1 220px; max-width: 380px; min-width: 120px; }
 .song-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 .song-title-button { background: none; border: 0; padding: 0 2px; font-weight: 650; font-size: 14px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save-state { font-size: 11px; color: var(--faint); padding-left: 2px; min-height: 1.15em; white-space: nowrap; }
@@ -150,6 +150,11 @@ input[type="range"] { accent-color: var(--ember); }
 .bottom { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--line); background: var(--panel); }
 .splitter { position: absolute; top: -4px; left: 0; right: 0; height: 8px; cursor: ns-resize; z-index: 3; }
 .tabs { display: flex; gap: 2px; padding: 6px 12px 0; border-bottom: 1px solid var(--line); }
+.tab-max { margin-left: auto; align-self: center; width: 26px; height: 22px; padding: 0; font-size: 14px; line-height: 1; background: transparent; border-color: transparent; color: var(--muted); }
+.tab-max:hover, .tab-max[aria-pressed="true"] { color: var(--text); }
+#app.panel-max { grid-template-rows: auto 0 minmax(0, 1fr); }
+#app.panel-max > .workspace { visibility: hidden; overflow: hidden; }
+#app.panel-max .splitter { display: none; }
 .tab { border: 0; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); padding: 5px 14px; }
 .tab[aria-selected="true"] { background: var(--bg); color: var(--text); box-shadow: inset 0 2px 0 var(--ember); }
 .panel-body { min-height: 0; display: grid; background: var(--bg); }
@@ -273,6 +278,12 @@ dialog .row.end button, dialog .row button { display: inline-flex; align-items: 
 .fx-card.off .fx-knobs { opacity: 0.45; }
 .fx-card.mix { border-color: #3a3d46; }
 .fx-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.fx-title { cursor: pointer; flex: 1; }
+.fx-fold { width: 20px; height: 20px; padding: 0; margin-left: auto; background: transparent; border-color: transparent; color: var(--muted); font-size: 11px; line-height: 1; }
+.fx-fold:hover { color: var(--text); }
+.fx-card.folded { padding-bottom: 8px; }
+.fx-card.folded .fx-card-head { margin-bottom: 0; }
+.fx-card.folded .fx-knobs { display: none; }
 .fx-knobs { display: flex; flex-wrap: wrap; gap: 4px 2px; }
 .hint { color: var(--faint); font-size: 12px; margin: 10px 0 0; }
 
@@ -298,7 +309,20 @@ dialog .row.end button, dialog .row button { display: inline-flex; align-items: 
 .strip-meter-fill { position: absolute; bottom: 0; left: 0; right: 0; background: var(--carrier); height: 0; }
 .strip-meter-fill.hot { background: #ff6b5e; }
 .strip-db { font: 11px ui-monospace, Consolas, monospace; color: var(--muted); }
-.master { display: flex; gap: 10px; padding: 10px; border-left: 1px solid var(--line); background: #15161a; overflow: auto; }
+.mixer-side { display: flex; min-height: 0; border-left: 1px solid var(--line); background: #15161a; }
+.mixer-tools { display: flex; flex-direction: column; gap: 4px; padding: 10px 0 10px 6px; }
+.mixer-tool { width: 24px; height: 24px; padding: 0; font-size: 13px; line-height: 1; color: var(--muted); background: var(--panel); }
+.mixer-tool[aria-pressed="true"] { color: var(--text); border-color: #4a4e59; }
+.master { display: flex; gap: 10px; padding: 10px; overflow: auto; }
+.mixer.master-folded .master-section { display: none; }
+.mixer.compact .strip { width: 58px; padding: 0 3px 6px; grid-template-rows: 4px auto auto minmax(80px, 1fr) auto auto; gap: 4px; }
+.mixer.compact .strip-fx { display: none; }
+.mixer.compact .strip-name { font-size: 11px; }
+.mixer.compact .strip-knobs .knob:nth-child(2) { display: none; }
+.mixer.compact .strip-knobs .knob-label { display: none; }
+.mixer.compact .strip .row { gap: 2px; }
+.mixer.compact .strip .row .small { padding: 0 5px; min-width: 0; }
+.mixer.compact .strip-db { font-size: 10px; }
 .master-section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; width: 210px; align-self: start; }
 .master-section .muted-text { font-size: 11px; font-weight: normal; }
 .master-strip { width: 80px; }
@@ -452,3 +476,21 @@ dialog.confirm input[type="text"] { width: 100%; box-sizing: border-box; margin:
 
 .export-options { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .export-options label { display: flex; align-items: center; gap: 5px; }
+
+/* Narrow windows: the least-needed parts of the top bar go first, so the
+   song title keeps its room and nothing pushes the bar off the edge. */
+@media (max-width: 1480px) { .topbar .status { display: none; } }
+@media (max-width: 1400px) { .topbar .meter { display: none; } }
+@media (max-width: 1180px) {
+  .topbar { gap: 10px; }
+  .library-button .label { display: none; }
+}
+@media (max-width: 1100px) {
+  .topbar .undo-group, .topbar .voices-box, .loudness .reduction { display: none; }
+}
+@media (max-width: 1000px) {
+  .master-volume { width: 60px; }
+  .lcd { gap: 8px; padding: 3px 8px; }
+}
+.export-tabs { padding: 0; margin: 4px 0 10px; }
+.export-tabs .tab[aria-selected="true"] { color: var(--text); background: var(--panel-2); }

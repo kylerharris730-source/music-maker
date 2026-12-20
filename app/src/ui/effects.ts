@@ -94,6 +94,9 @@ export class EffectsPanel {
   private shownFor = '';
   private controls: Control[] = [];
   private cards = new Map<string, HTMLElement>();
+  // Effects shown folded to their title row, the same for every track (this computer only).
+  private folded = new Set<string>(JSON.parse(localStorage.getItem('fx.folded') ?? '[]') as string[]);
+  private wasOn = new Map<string, boolean>();
 
   constructor(state: AppState) {
     this.state = state;
@@ -125,9 +128,14 @@ export class EffectsPanel {
     for (const fx of effects) {
       const power = onOff(s, t.id, fx.id, fx.name);
       this.controls.push(power);
+      const fold = h('button.fx-fold', { 'aria-label': `Fold ${fx.name}` }) as HTMLButtonElement;
+      const title = h('strong.fx-title', { title: 'Click to fold or unfold' }, fx.name);
       const card = h('div.fx-card', {},
-        h('div.fx-card-head', {}, power.element, h('strong', {}, fx.name)),
+        h('div.fx-card-head', {}, power.element, title, fold),
         h('div.fx-knobs', {}, ...fx.keys.map(k => keep(trackControl(s, t.id, k)))));
+      const toggle = () => this.setFolded(fx.id, !this.folded.has(fx.id));
+      fold.addEventListener('click', toggle);
+      title.addEventListener('click', toggle);
       this.cards.set(fx.id, card);
       chain.append(card);
     }
@@ -135,6 +143,7 @@ export class EffectsPanel {
       h('div.fx-head', {},
         h('div', {}, h('div.kicker', {}, 'Effects, in signal order'), h('h1', {}, t.name)),
         h('div.row', {}, presets,
+          h('button.quiet', { title: 'Fold the effects that are off and open the ones that are on', onclick: () => this.foldOff() }, 'Fold the off ones'),
           h('button.quiet', { onclick: () => { const now = s.selectedTrack; if (now) s.do({ type: 'setTrackParams', id: now.id, values: {}, reset: true }, 'Effects off'); } }, 'All off'))),
       chain,
       h('p.hint', {}, 'Right-click a knob to automate it. Double-click a knob to reset it.'));
@@ -145,12 +154,43 @@ export class EffectsPanel {
     const key = t ? `${t.id}:${t.name}` : '';
     if (key !== this.shownFor) {
       this.shownFor = key;
+      this.wasOn.clear();
       if (!t) { this.element.replaceChildren(h('p.muted-text', {}, 'Add a track to give it effects.')); this.controls = []; return; }
       this.build(t);
     }
     if (!t) return;
     for (const c of this.controls) c.update();
-    for (const [id, card] of this.cards) card.classList.toggle('off', trackValue(t, `${id}.on`) < 0.5);
+    for (const [id, card] of this.cards) {
+      const on = trackValue(t, `${id}.on`) > 0.5;
+      // Switching an effect on opens it, to get at its knobs.
+      if (on && this.wasOn.get(id) === false && this.folded.has(id)) this.setFolded(id, false);
+      this.wasOn.set(id, on);
+      card.classList.toggle('off', !on);
+      this.showFold(id);
+    }
+  }
+
+  private showFold(id: string) {
+    const card = this.cards.get(id);
+    if (!card) return;
+    const folded = this.folded.has(id);
+    card.classList.toggle('folded', folded);
+    const b = card.querySelector('.fx-fold') as HTMLButtonElement;
+    b.textContent = folded ? '▸' : '▾';
+    b.title = folded ? 'Show the knobs' : 'Fold to the title';
+    b.setAttribute('aria-expanded', String(!folded));
+  }
+
+  private setFolded(id: string, on: boolean) {
+    if (on) this.folded.add(id); else this.folded.delete(id);
+    localStorage.setItem('fx.folded', JSON.stringify([...this.folded]));
+    this.showFold(id);
+  }
+
+  private foldOff() {
+    const t = this.state.selectedTrack;
+    if (!t) return;
+    for (const id of this.cards.keys()) this.setFolded(id, trackValue(t, `${id}.on`) < 0.5);
   }
 
   // Automated knobs move while playing.
@@ -215,9 +255,10 @@ class Strip {
       h('div.row', {}, this.mute, this.solo));
   }
 
-  update(t: Track, index: number, selected: boolean) {
+  update(t: Track, _index: number, selected: boolean) {
     this.element.classList.toggle('selected', selected);
-    this.colorBar.style.background = trackColors[index % trackColors.length];
+    // The same colour as the track's row in the timeline.
+    this.colorBar.style.background = trackColors[t.id % trackColors.length];
     this.name.textContent = t.name;
     const on = effects.filter(fx => trackValue(t, `${fx.id}.on`) > 0.5).map(fx => fx.name);
     this.chips.textContent = on.length ? on.join(' · ') : 'No effects';
@@ -291,7 +332,24 @@ export class MixerPanel {
         h('div.strip-name', {}, 'Master'),
         h('div.strip-fader', {}, this.masterFader, h('div.strip-meter.stereo', { 'aria-hidden': 'true' }, this.peakL, this.peakR)),
         (this.meters.gain = h('span.strip-db'))));
-    this.element = h('div.mixer', {}, this.stripBox, master);
+    // Space: narrow strips, and the master sections folded down to the master fader.
+    const compact = h('button.mixer-tool', { 'aria-pressed': 'false' }, '⇔') as HTMLButtonElement;
+    const fold = h('button.mixer-tool', { 'aria-pressed': 'false' }) as HTMLButtonElement;
+    const tools = h('div.mixer-tools', {}, compact, fold);
+    this.element = h('div.mixer', {}, this.stripBox, h('div.mixer-side', {}, tools, master));
+    const apply = () => {
+      const c = localStorage.getItem('mixer.compact') === '1', f = localStorage.getItem('mixer.masterFolded') === '1';
+      this.element.classList.toggle('compact', c);
+      this.element.classList.toggle('master-folded', f);
+      compact.setAttribute('aria-pressed', String(c));
+      compact.title = c ? 'Wide channel strips' : 'Narrow channel strips: more tracks fit';
+      fold.setAttribute('aria-pressed', String(f));
+      fold.textContent = f ? '◂' : '▸';
+      fold.title = f ? 'Show the reverb, limiter and loudness' : 'Fold the reverb, limiter and loudness away';
+    };
+    compact.addEventListener('click', () => { localStorage.setItem('mixer.compact', localStorage.getItem('mixer.compact') === '1' ? '0' : '1'); apply(); });
+    fold.addEventListener('click', () => { localStorage.setItem('mixer.masterFolded', localStorage.getItem('mixer.masterFolded') === '1' ? '0' : '1'); apply(); });
+    apply();
     state.on(() => this.update());
     this.update();
   }

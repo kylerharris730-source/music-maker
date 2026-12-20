@@ -10,7 +10,7 @@ import { quantized, type ControlKind, type Note, type Region, type Song } from '
 const keysWidth = 54;
 const rulerHeight = 22;
 const laneHeight = 78;
-const rowHeight = 13;
+const rowHeights = [7, 9, 11, 13, 16, 20, 25];   // vertical zoom steps, px per semitone
 const noteNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 const isBlack = (p: number) => [1, 3, 6, 8, 10].includes(p % 12);
 
@@ -55,6 +55,7 @@ export class PianoRoll {
   private regionShown: number | null = null;
   private lane: Lane = prefs.get('lane', 'velocity');
   private snapSetting: number = prefs.get('snap', 0.25);
+  private rowHeight: number = rowHeights.includes(prefs.get('rowHeight', 13)) ? prefs.get('rowHeight', 13) : 13;
   private scaleRoot: number = prefs.get('scaleRoot', 0);
   private scaleName: string = prefs.get('scale', 'Off');
   private scaleLock: boolean = prefs.get('scaleLock', false);
@@ -84,11 +85,11 @@ export class PianoRoll {
   // ---- data ------------------------------------------------------------------
   private get region(): Region | null { return this.state.editingRegion?.region ?? null; }
   private get zoom() { return this.state.song.view.rollZoom; }
-  private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - laneHeight) / rowHeight); }
+  private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - laneHeight) / this.rowHeight); }
   private xOf(beat: number) { return keysWidth + (beat - this.scrollBeat) * this.zoom; }
   private beatOf(x: number) { return (x - keysWidth) / this.zoom + this.scrollBeat; }
-  private yOf(pitch: number) { return rulerHeight + (this.topPitch - pitch) * rowHeight; }
-  private pitchAt(y: number) { return Math.round(this.topPitch - (y - rulerHeight) / rowHeight + 0.5); }
+  private yOf(pitch: number) { return rulerHeight + (this.topPitch - pitch) * this.rowHeight; }
+  private pitchAt(y: number) { return Math.round(this.topPitch - (y - rulerHeight) / this.rowHeight + 0.5); }
   private get gridTop() { return rulerHeight; }
   private get gridBottom() { return this.canvas.clientHeight - laneHeight; }
 
@@ -201,6 +202,9 @@ export class PianoRoll {
       h('div.tool', {}, h('span.caption', {}, 'Transpose'), transpose(-12), transpose(-1), transpose(1), transpose(12)),
       h('div.tool', {}, h('span.caption', {}, 'Scale'), root, scale, lock),
       h('div.tool', {}, h('span.caption', {}, 'Lane'), h('div.segmented.small-seg', {}, ...laneButtons)),
+      h('div.tool', { title: 'Row height. Also Alt+wheel, or Ctrl+wheel over the keys' }, h('span.caption', {}, 'Height'),
+        h('button.small', { onclick: () => this.zoomRows(-1), 'aria-label': 'Shorter rows' }, '−'),
+        h('button.small', { onclick: () => this.zoomRows(1), 'aria-label': 'Taller rows' }, '+')),
     );
   }
 
@@ -238,8 +242,8 @@ export class PianoRoll {
       const y = this.yOf(p);
       ctx.fillStyle = isBlack(p) ? '#15161a' : '#1a1b20';
       if (!this.inScale(p)) ctx.fillStyle = '#111215';
-      ctx.fillRect(keysWidth, y, w - keysWidth, rowHeight);
-      if (p % 12 === 0) { ctx.fillStyle = '#2a2c33'; ctx.fillRect(keysWidth, y + rowHeight - 1, w - keysWidth, 1); }
+      ctx.fillRect(keysWidth, y, w - keysWidth, this.rowHeight);
+      if (p % 12 === 0) { ctx.fillStyle = '#2a2c33'; ctx.fillRect(keysWidth, y + this.rowHeight - 1, w - keysWidth, 1); }
     }
     // Vertical grid.
     const bar = s.barBeats, step = this.snapStep();
@@ -272,7 +276,7 @@ export class PianoRoll {
         const len = Math.min(n.length, r.loopLength - n.start, r.length - at - n.start);
         if (len <= 0) continue;
         ctx.fillStyle = withAlpha(color, 0.22);
-        ctx.fillRect(x, this.yOf(n.pitch) + 1, Math.max(2, len * this.zoom - 1), rowHeight - 2);
+        ctx.fillRect(x, this.yOf(n.pitch) + 1, Math.max(2, len * this.zoom - 1), this.rowHeight - 2);
       }
     }
     // Notes.
@@ -281,21 +285,21 @@ export class PianoRoll {
       const nw = Math.max(3, n.length * this.zoom - 1);
       if (x > w || x + nw < keysWidth) continue;
       const y = this.yOf(n.pitch);
-      if (y > bottom || y + rowHeight < top) continue;
+      if (y > bottom || y + this.rowHeight < top) continue;
       const selected = s.selectedNotes.has(n.id);
       const hidden = n.start < 0 || n.start >= r.loopLength;
       ctx.fillStyle = withAlpha(selected ? '#ffd9bf' : color, hidden ? 0.2 : 0.45 + 0.55 * n.velocity / 127);
       ctx.beginPath();
-      ctx.roundRect(x, y + 1, nw, rowHeight - 2, 3);
+      ctx.roundRect(x, y + 1, nw, this.rowHeight - 2, 3);
       ctx.fill();
       ctx.strokeStyle = selected ? '#ffffff' : 'rgba(0,0,0,0.45)';
       ctx.lineWidth = selected ? 1.5 : 1;
       ctx.stroke();
-      if (nw > 26 && rowHeight >= 12) {
+      if (nw > 26 && this.rowHeight >= 12) {
         ctx.fillStyle = 'rgba(0,0,0,0.65)';
         ctx.font = '600 9px "Segoe UI", sans-serif';
         ctx.textBaseline = 'middle';
-        ctx.fillText(noteNames[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), x + 3, y + rowHeight / 2);
+        ctx.fillText(noteNames[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), x + 3, y + this.rowHeight / 2);
       }
     }
     // Marquee.
@@ -330,10 +334,10 @@ export class PianoRoll {
       const black = isBlack(p);
       const down = this.drag?.kind === 'key' && this.drag.pitch === p;
       ctx.fillStyle = down ? '#ff9a52' : black ? '#24262b' : '#dcdad3';
-      ctx.fillRect(black ? 0 : 0, y + 0.5, black ? keysWidth * 0.62 : keysWidth - 1, rowHeight - 1);
+      ctx.fillRect(black ? 0 : 0, y + 0.5, black ? keysWidth * 0.62 : keysWidth - 1, this.rowHeight - 1);
       if (p % 12 === 0) {
         ctx.fillStyle = '#56544e';
-        ctx.fillText(`C${p / 12 - 1}`, keysWidth - 22, y + rowHeight / 2);
+        ctx.fillText(`C${p / 12 - 1}`, keysWidth - 22, y + this.rowHeight / 2);
       }
     }
     ctx.fillStyle = '#121317';
@@ -422,7 +426,7 @@ export class PianoRoll {
     for (const n of [...r.notes].reverse()) {
       const nx = this.xOf(this.noteStart(r, n)), nw = Math.max(3, n.length * this.zoom);
       const ny = this.yOf(n.pitch);
-      if (x >= nx && x <= nx + nw && y >= ny && y < ny + rowHeight)
+      if (x >= nx && x <= nx + nw && y >= ny && y < ny + this.rowHeight)
         return { note: n, part: x > nx + nw - Math.min(8, nw / 3) ? 'end' : 'body' };
     }
     return null;
@@ -553,6 +557,10 @@ export class PianoRoll {
     });
     c.addEventListener('wheel', e => {
       e.preventDefault();
+      if (e.altKey || (e.ctrlKey && pos(e).x < keysWidth)) {
+        this.zoomRows(e.deltaY < 0 ? 1 : -1);
+        return;
+      }
       if (e.ctrlKey) {
         const at = this.beatOf(pos(e).x);
         const zoom = Math.min(600, Math.max(10, this.zoom * Math.exp(-e.deltaY * 0.0025)));
@@ -567,6 +575,18 @@ export class PianoRoll {
     }, { passive: false });
   }
 
+  // Taller or shorter rows, keeping the pitch in the middle where it is.
+  private zoomRows(dir: 1 | -1) {
+    const i = rowHeights.indexOf(this.rowHeight);
+    const next = rowHeights[Math.max(0, Math.min(rowHeights.length - 1, i + dir))];
+    if (next === this.rowHeight) return;
+    const centre = this.topPitch - this.rows / 2;
+    this.rowHeight = next;
+    prefs.set('rowHeight', next);
+    this.topPitch = Math.max(Math.ceil(this.rows), Math.min(127, Math.round(centre + this.rows / 2)));
+    this.draw();
+  }
+
   // Scrolls about (dx, dy) px, up and down by whole rows, and says how far it went, for edge scrolling.
   private pitchCarry = 0;
   private scrollPx(dx: number, dy: number) {
@@ -574,11 +594,11 @@ export class PianoRoll {
     const gotX = (beat - this.scrollBeat) * this.zoom;
     this.scrollBeat = beat;
     let gotY = 0;
-    this.pitchCarry += dy / rowHeight;
+    this.pitchCarry += dy / this.rowHeight;
     const rows = Math.trunc(this.pitchCarry);
     if (rows) {
       const top = Math.max(Math.ceil(this.rows), Math.min(127, this.topPitch - rows));
-      gotY = (this.topPitch - top) * rowHeight;
+      gotY = (this.topPitch - top) * this.rowHeight;
       this.pitchCarry = top === this.topPitch - rows ? this.pitchCarry - rows : 0;
       this.topPitch = top;
     }
@@ -613,7 +633,7 @@ export class PianoRoll {
     const picked = new Set(d.base);
     for (const n of r.notes) {
       const nx = this.xOf(this.noteStart(r, n)), nw = n.length * this.zoom, ny = this.yOf(n.pitch);
-      if (nx < x1 && nx + nw > x0 && ny < y1 && ny + rowHeight > y0) picked.add(n.id);
+      if (nx < x1 && nx + nw > x0 && ny < y1 && ny + this.rowHeight > y0) picked.add(n.id);
     }
     this.state.selectedNotes = picked;
     this.draw();
@@ -628,7 +648,7 @@ export class PianoRoll {
     const anchor = r.notes.find(n => n.id === d.anchor)!;
     const raw = anchor.start + (x - d.x0) / this.zoom;
     const dBeat = this.snap(raw, free) - anchor.start;
-    const dPitch = Math.round(-(y - d.y0) / rowHeight);
+    const dPitch = Math.round(-(y - d.y0) / this.rowHeight);
     const notes = r.notes.filter(n => d.ids.includes(n.id));
     const lo = Math.min(...notes.map(n => n.pitch)), hi = Math.max(...notes.map(n => n.pitch));
     const dp = Math.max(-lo, Math.min(127 - hi, dPitch));

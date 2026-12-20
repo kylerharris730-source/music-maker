@@ -256,23 +256,37 @@ export async function exportDialog(state: AppState) {
     h('input', { type: 'checkbox', checked: state.engine.gameEar, onchange: (e: Event) => state.engine.setGameEar((e.target as HTMLInputElement).checked) }),
     h('span', {}, 'Hear it as the game: 22,050 Hz (nothing above 11 kHz), with the game files\' 1.8× boost, at the game\'s 18% music level'));
 
+  // General export first; the game has its own tab. The last tab used comes back.
+  const filesPage = h('section.export-section', {},
+    h('h3', {}, 'Audio and MIDI'),
+    h('div.row', {}, wavButton, loopButton, midiButton),
+    h('h3', {}, 'Stems'),
+    h('p', {}, 'Each track you hear as its own WAV, all the same length and starting together, to mix or master elsewhere. Muted tracks, tracks left out by a solo, and empty tracks are skipped.'),
+    h('div.row', {}, stemsButton, stemOptions));
+  const gamePage = h('section.export-section', {},
+    h('p', {}, 'A seamless loop: the reverb and notes ringing at the end carry on over the start, so it repeats with no click. Written as the game reads it, a stereo 22,050 Hz 16-bit WAV and an .m4a for the browser build.'),
+    h('div.row', {}, choice, newName, trackInfo),
+    h('div.row', {}, where, findButton),
+    h('div.row', {}, toGame),
+    ear);
+  const pages = { files: filesPage, game: gamePage };
+  const tabButtons = (['files', 'game'] as const).map(key => {
+    const b = h('button.tab', { role: 'tab' }, key === 'files' ? 'Files' : 'Cinderlift') as HTMLButtonElement;
+    b.addEventListener('click', () => showPage(key));
+    return { key, b };
+  });
+  const showPage = (key: 'files' | 'game') => {
+    localStorage.setItem('export.tab', key);
+    for (const t of tabButtons) t.b.setAttribute('aria-selected', String(t.key === key));
+    for (const [k, page] of Object.entries(pages)) page.hidden = k !== key;
+  };
   const dialog = h('dialog.export', { 'aria-label': 'Export' },
     h('div.songs-head', {}, h('h2', {}, 'Export'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
     h('p.muted-text', {}, `Exports ${range.what}. ${song.loop.on ? 'Switch the loop off to export the whole song.' : 'Switch the loop on to export just its range.'}`),
-    h('section.export-section', {},
-      h('h3', {}, 'Cinderlift'),
-      h('p', {}, 'A seamless loop: the reverb and notes ringing at the end carry on over the start, so it repeats with no click. Written as the game reads it, a stereo 22,050 Hz 16-bit WAV and an .m4a for the browser build.'),
-      h('div.row', {}, choice, newName, trackInfo),
-      h('div.row', {}, where, findButton),
-      h('div.row', {}, toGame),
-      ear),
-    h('section.export-section', {},
-      h('h3', {}, 'Files'),
-      h('div.row', {}, wavButton, loopButton, midiButton),
-      h('h3', {}, 'Stems'),
-      h('p', {}, 'Each track you hear as its own WAV, all the same length and starting together, to mix or master elsewhere. Muted tracks, tracks left out by a solo, and empty tracks are skipped.'),
-      h('div.row', {}, stemsButton, stemOptions)),
+    h('div.tabs.export-tabs', { role: 'tablist' }, ...tabButtons.map(t => t.b)),
+    filesPage, gamePage,
     progress, status);
+  showPage(localStorage.getItem('export.tab') === 'game' ? 'game' : 'files');
   dialog.addEventListener('close', () => dialog.remove());
   dialog.addEventListener('keydown', e => e.stopPropagation());
   dialog.addEventListener('keyup', e => e.stopPropagation());
