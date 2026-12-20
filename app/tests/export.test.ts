@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildDemo } from '../src/song/demo.ts';
-import { renderSong, songEnd } from '../src/audio/render.ts';
+import { boostedForGame, gameBoostDb, renderSong, songEnd } from '../src/audio/render.ts';
 import { decodeWav, encodeWav, halveRate, halfbandKernel } from '../src/audio/wav.ts';
 import { muxM4a } from '../src/audio/m4a.ts';
 import { pick } from './library.ts';
@@ -33,6 +33,19 @@ test('a seamless loop is exactly the loop long, and its tails wrap onto the star
   const s = seam(loop.left);
   assert.ok(s.seam <= s.step, `seam jump ${s.seam} beyond the largest step ${s.step}`);
   console.log(`  loop: ${loop.seconds.toFixed(2)} s, ${loop.integrated.toFixed(1)} LUFS, peak ${loop.peakDb.toFixed(2)} dB, turned down ${(-loop.gainDb).toFixed(2)} dB`);
+});
+
+test('game files carry the 1.8x boost, held under the ceiling by the limiter', async () => {
+  const song = buildDemo(pick);
+  const end = songEnd(song);
+  const plain = await renderSong(await wasm(), song, { start: 0, end, seamless: true });
+  const loud = await renderSong(await wasm(), boostedForGame(song), { start: 0, end, seamless: true });
+  assert.equal(song.master['master.gain'], buildDemo(pick).master['master.gain'], 'the song itself is untouched');
+  const gained = loud.integrated - plain.integrated;
+  // The limiter takes a little of it back on the loudest peaks.
+  assert.ok(gained > gameBoostDb - 1.5 && gained < gameBoostDb + 0.3, `louder by ${gained.toFixed(2)} dB, not about ${gameBoostDb.toFixed(2)}`);
+  assert.ok(loud.peakDb <= -1 + 1e-6, `peak ${loud.peakDb.toFixed(2)} dB over the ceiling`);
+  console.log(`  boost: ${plain.integrated.toFixed(1)} -> ${loud.integrated.toFixed(1)} LUFS, peak ${loud.peakDb.toFixed(2)} dB`);
 });
 
 test('halving the rate keeps the loop seamless and removes what 22,050 Hz cannot hold', () => {

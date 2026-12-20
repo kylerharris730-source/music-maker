@@ -282,7 +282,7 @@ export class Engine {
   pitchBend(trackId: number, value: number) { this.send({ type: 'bend', slot: this.slotOf(trackId), value }); }
   modWheel(trackId: number, value: number) { this.send({ type: 'mod', slot: this.slotOf(trackId), value }); }
   setVolume(gain: number) { this.send({ type: 'volume', value: gain }); }
-  // Plays everything as Cinderlift would: 22,050 Hz and the game's 18% music level.
+  // Plays everything as Cinderlift would: 22,050 Hz, with the game files' 1.8× boost, at the game's 18% music level.
   gameEar = false;
   onGameEar: (on: boolean) => void = () => {};
   setGameEar(on: boolean) { this.gameEar = on; this.send({ type: 'gameEar', on }); this.onGameEar(on); }

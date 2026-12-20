@@ -125,7 +125,7 @@ export const tools = [
   },
   {
     name: 'export_game',
-    description: 'Render the song (the loop range if on, the whole song, or start_bar..end_bar) as a seamless loop and write it into Cinderlift: res/music/<track>.wav (stereo 22,050 Hz 16-bit) and web/music/<track>.m4a. track is the game\'s title, game or boss music, or a new name (lower-case letters, digits, underscores: an area theme, say), which the game does not play until its code is wired to it. The app asks the person before replacing a track and keeps the old files.',
+    description: 'Render the song (the loop range if on, the whole song, or start_bar..end_bar) as a seamless loop and write it into Cinderlift: res/music/<track>.wav (stereo 22,050 Hz 16-bit) and web/music/<track>.m4a. track is the game\'s title, game or boss music, or a new name (lower-case letters, digits, underscores: an area theme, say), which the game does not play until its code is wired to it. The files carry the game\'s 1.8x (+5.1 dB) boost, added ahead of the master limiter, so the game plays them at its own music level with no extra gain; mix the song itself as usual (about -17 LUFS). The app asks the person before replacing a track and keeps the old files.',
     inputSchema: { type: 'object', properties: { track: { type: 'string', description: 'title, game, boss, or a new lower-case name like underground' }, start_bar: { type: 'number' }, end_bar: { type: 'number', description: 'Last bar, inclusive' } }, required: ['track'] },
   },
 ];

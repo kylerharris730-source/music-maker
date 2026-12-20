@@ -7,8 +7,9 @@ import { loadSamplerSetup, loadSampleInto } from './samples-engine.ts';
 import { engineImports } from './samples-engine.ts';
 
 // "Hear it as the game": Cinderlift plays music at 22,050 Hz, which holds
-// nothing above 11 kHz, and at 18% gain.
-const gameGain = 0.18;
+// nothing above 11 kHz, at its 18% music level, with the 1.8× boost the game
+// files carry (gameBoost in ui/export.ts).
+const gameGain = 0.18 * 1.8;
 interface Ear { k: Float32Array; hl: Float32Array; hr: Float32Array; pos: number }
 
 declare const sampleRate: number;

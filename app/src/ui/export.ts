@@ -4,7 +4,7 @@ import { icon } from './icons';
 import { confirmDialog } from './inline';
 import { download } from './voice';
 import type { AppState } from './state';
-import { renderSong, songEnd, type Rendered } from '../audio/render.ts';
+import { boostedForGame, gameBoost, gameBoostDb, renderSong, songEnd, type Rendered } from '../audio/render.ts';
 import { encodeWav, halveRate } from '../audio/wav.ts';
 import { encodeM4a } from '../audio/m4a.ts';
 import { addMidi, exportMidi, importMidi } from '../song/midi.ts';
@@ -67,10 +67,10 @@ export async function exportToGame(state: AppState, name: string, range: { start
   if (!validTrackName(name)) throw new Error(`A track name is lower-case letters, digits and underscores, starting with a letter (the game's are ${gameTracks.map(t => t[0]).join(', ')}): not “${name}”`);
   const game = window.gameMusic;
   progressText('Rendering the loop…');
-  const r = await renderSong(state.engine.module, state.song, { start: range.start, end: range.end, seamless: true, yieldEvery: 400, onProgress: progress });
+  const r = await renderSong(state.engine.module, boostedForGame(state.song), { start: range.start, end: range.end, seamless: true, yieldEvery: 400, onProgress: progress });
   progressText('Encoding…');
   const f = await gameFiles(r);
-  const facts = measuredText(r);
+  const facts = `${measuredText(r)} · with the game's ${gameBoost}× (+${gameBoostDb.toFixed(1)} dB) boost`;
   const base = { seconds: r.seconds, lufs: r.integrated, peakDb: r.peakDb };
   const folder = game ? await game.find() : null;
   if (game && folder) {
@@ -183,7 +183,7 @@ export async function exportDialog(state: AppState) {
     },
   }, 'WAV…');
   const loopButton = h('button.export-action', {
-    title: 'The same seamless loop the game gets, at full quality',
+    title: 'The same seamless loop the game gets, at full quality and without the game\'s 1.8× boost',
     onclick: async () => {
       setBusy(true);
       try {
@@ -204,7 +204,7 @@ export async function exportDialog(state: AppState) {
 
   const ear = h('label.export-ear', {},
     h('input', { type: 'checkbox', checked: state.engine.gameEar, onchange: (e: Event) => state.engine.setGameEar((e.target as HTMLInputElement).checked) }),
-    h('span', {}, 'Hear it as the game: 22,050 Hz (nothing above 11 kHz) at the game\'s 18% music level'));
+    h('span', {}, 'Hear it as the game: 22,050 Hz (nothing above 11 kHz), with the game files\' 1.8× boost, at the game\'s 18% music level'));
 
   const dialog = h('dialog.export', { 'aria-label': 'Export' },
     h('div.songs-head', {}, h('h2', {}, 'Export'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),

@@ -135,6 +135,14 @@ export interface Rendered {
 
 export const ceilingDb = -1;
 
+// Cinderlift used to play every track from here 1.8× louder; the game files now
+// carry that boost themselves. It goes in as master gain, ahead of the master
+// limiter, so peaks it pushes up are held at the ceiling rather than clipped.
+export const gameBoost = 1.8;
+export const gameBoostDb = 20 * Math.log10(gameBoost);
+export const boostedForGame = (song: Song): Song =>
+  ({ ...song, master: { ...song.master, 'master.gain': masterValue(song, 'master.gain') + gameBoostDb } });
+
 // A pause that lets the page handle input and paint. A message to itself
 // rather than setTimeout: Chromium throttles timers in a background window (to
 // once a second, then once a minute), which stretched a quarter-second render
