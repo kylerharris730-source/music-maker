@@ -381,6 +381,43 @@ searchable command palette.
   - Not done: one Record button for every armed track. That is part of the
     recording work in 0.6.
 
+### 0.3 progress
+
+- Done: time-stretching. An audio clip can follow the song tempo from its own
+  BPM. Beats mode cuts the audio at its hits and moves each piece to its new
+  place, for drums and loops. Tones mode is a phase vocoder that keeps the
+  pitch, for held notes and vocals. The stretched audio is made on a worker
+  thread and kept with the song's samples, so playback costs nothing extra;
+  the clip shows its old waveform, dimmed, until it is ready.
+- Done: pitch shifting on its own, in semitones and cents, with the length
+  kept.
+- Done: warp markers. Double-click the strip under the clip's waveform to pin
+  a moment of the recording to a beat, and drag it; it snaps to 16ths (Shift
+  moves it freely). "Line up hits" pins every clear hit to its nearest 16th.
+  The panel says the tempo and key it hears.
+- Done: the sample browser, a Samples tab beside Sounds. Add folders, search,
+  filter by BPM and key (worked out in the background and remembered), star
+  favourites, hear a sample with a click or the arrow keys, and drag or
+  double-click it onto the timeline or into a sampler.
+- Done: the sampler work.
+  - Each pad has its own envelope, a low-pass or high-pass filter with cutoff
+    and resonance, and a choke group (1 to 8: closed hat cuts open hat).
+  - A pad can play its own file instead of a slice of the main sample, so
+    one sampler holds a whole kit.
+  - Classic mode takes more samples, each on its own keys and velocities, for
+    multisampling and velocity layers. A root comes from the file name or is
+    heard; "Spread keys" shares the keyboard between them.
+  - Drag a pad's slice onto the timeline as an audio clip.
+  - "Notes from the chop" writes the notes that play the chopped sample back
+    as it was.
+  - "To its own track" moves a pad and its notes to a sampler track of its
+    own, which gives it its own effects and mixer channel. Effects on a
+    single pad wait for the effect routing in 0.4.
+  - Resample any track, or the mix, over the loop range or the whole song,
+    onto a new audio track (track menu) or into a sampler (More ▾).
+  - Save a sampler and its samples as a kit and load it into any song. Kits
+    live in Documents\Music Maker\Sampler kits.
+
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
 fades, crossfades and automation that follows regions.

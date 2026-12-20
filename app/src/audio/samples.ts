@@ -2,7 +2,7 @@
 // file, keyed by file name (file names carry a random tag, so two songs never
 // share one by accident). Also what a sampler track asks of the engine.
 import { decodeWav, encodeWav } from './wav.ts';
-import { padCount, padNote, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
+import { padCount, padNote, samplerSamples, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
 
 export const sampleRate = 44100;
 
@@ -67,7 +67,7 @@ export const samples = new SampleStore();
 export function usedSamples(song: Song): SampleInfo[] {
   const ids = new Set<number>();
   for (const t of song.tracks) {
-    if (t.kind === 'sampler' && t.sampler?.sample != null) ids.add(t.sampler.sample);
+    if (t.kind === 'sampler' && t.sampler) for (const id of samplerSamples(t.sampler)) ids.add(id);
     if (t.kind === 'audio') for (const r of t.regions) if (r.audio) ids.add(r.audio.sample);
   }
   return song.samples.filter(s => ids.has(s.id));
@@ -127,28 +127,47 @@ export const flags = { oneShot: 1, loop: 2, reverse: 4 };
 // [sample slot, start, end, keyLo, keyHi, root, tune, gainDb, flags, loopStart, loopEnd] per zone.
 export type ZoneArgs = [number, number, number, number, number, number, number, number, number, number, number];
 
+// [velLo, velHi, choke group, attack, decay, sustain, release (negative: the sampler's), filter (0 none, 1 low, 2 high), cutoff, resonance].
+export type ZoneExtra = [number, number, number, number, number, number, number, number, number, number];
+const plainExtra: ZoneExtra = [0, 127, 0, -1, -1, -1, -1, 0, 20000, 0];
+
 export interface SamplerSetup {
   zones: ZoneArgs[];
+  extras: ZoneExtra[];
   envelope: [number, number, number, number];
   choke: boolean;
 }
 
-export function samplerSetup(s: SamplerSettings, slot: number): SamplerSetup {
-  const zones: ZoneArgs[] = [];
-  if (slot >= 0) {
-    if (s.mode === 'chop') {
-      s.slices.slice(0, padCount).forEach((x, i) => {
-        if (x.end - x.start < 2) return;
-        const note = padNote + i;
-        zones.push([slot, x.start, x.end, note, note, note, x.pitch ?? 0, s.gainDb + (x.gainDb ?? 0),
-          (s.oneShot ? flags.oneShot : 0) | (x.reverse ? flags.reverse : 0), x.start, x.end]);
-      });
-    } else if (s.end - s.start >= 2) {
-      zones.push([slot, s.start, s.end, 0, 127, s.root, s.tune, s.gainDb,
+// slotOf: where each of the sampler's samples is in the engine (-1: not there).
+export function samplerSetup(s: SamplerSettings, slotOf: (sample: number) => number): SamplerSetup {
+  const zones: ZoneArgs[] = [], extras: ZoneExtra[] = [];
+  const main = s.sample === null ? -1 : slotOf(s.sample);
+  if (s.mode === 'chop') {
+    s.slices.slice(0, padCount).forEach((x, i) => {
+      const slot = x.sample !== undefined ? slotOf(x.sample) : main;
+      if (slot < 0 || x.end - x.start < 2) return;
+      const note = padNote + i;
+      zones.push([slot, x.start, x.end, note, note, note, x.pitch ?? 0, s.gainDb + (x.gainDb ?? 0),
+        (s.oneShot ? flags.oneShot : 0) | (x.reverse ? flags.reverse : 0), x.start, x.end]);
+      extras.push([0, 127, x.choke ?? 0, x.attack ?? -1, x.decay ?? -1, x.sustain ?? -1, x.release ?? -1,
+        x.filter === 'lowpass' ? 1 : x.filter === 'highpass' ? 2 : 0, x.cutoff ?? 20000, x.resonance ?? 0]);
+    });
+  } else {
+    // Extra zones first: the engine plays the first zone that takes the note.
+    for (const z of s.zones ?? []) {
+      const slot = slotOf(z.sample);
+      if (slot < 0 || z.end - z.start < 2) continue;
+      zones.push([slot, z.start, z.end, z.keyLo, z.keyHi, z.root, s.tune + (z.tune ?? 0), s.gainDb + (z.gainDb ?? 0),
+        s.reverse ? flags.reverse : 0, z.start, z.end]);
+      extras.push([z.velLo, z.velHi, 0, -1, -1, -1, -1, 0, 20000, 0]);
+    }
+    if (main >= 0 && s.end - s.start >= 2) {
+      zones.push([main, s.start, s.end, 0, 127, s.root, s.tune, s.gainDb,
         (s.loop ? flags.loop : 0) | (s.reverse ? flags.reverse : 0), s.loopStart, s.loopEnd]);
+      extras.push([...plainExtra]);
     }
   }
-  return { zones, envelope: [s.attack, s.decay, s.sustain, s.release], choke: s.choke };
+  return { zones, extras, envelope: [s.attack, s.decay, s.sustain, s.release], choke: s.choke };
 }
 
 // 16 equal slices of [start, end).

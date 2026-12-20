@@ -4,14 +4,16 @@
 // mode with start, end and loop, pitched across the keyboard, as Simpler.
 import { h } from '../dom';
 import { control, type Control } from './knob';
-import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
+import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog } from './inline';
 import { noteName } from '../piano';
 import { Mic } from '../audio/mic.ts';
 import { clipPart } from '../audio/warp.ts';
 import { WarpStrip, followTempo, recordingOf, setClipBpm } from './warp';
+import { chopToMidi, loadKit, padToOwnTrack, resampleIntoSampler, saveKit, sliceDragType } from './padtools';
+import { files } from '../storage';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
-import { guessTempo, keyOf, mainPitch, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
-import { findRegion, isStretched, newSampler, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
+import { guessTempo, keyOf, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
+import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
@@ -36,6 +38,11 @@ const specs = {
   tune: spec('tune', 'Tune', -24, 24, 0, '', { format: v => `${v > 0 ? '+' : ''}${v.toFixed(Math.abs(v) < 1 && v !== 0 ? 2 : 1)} st` }),
   padPitch: spec('pitch', 'Pitch', -24, 24, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} st` }),
   padGain: spec('gainDb', 'Pad gain', -30, 12, 0, 'dB'),
+  padAttack: spec('attack', 'Attack', 0.5, 2000, 1, 'ms', { curve: 'log' }),
+  padDecay: spec('decay', 'Decay', 10, 10000, 300, 'ms', { curve: 'log' }),
+  padRelease: spec('release', 'Release', 3, 10000, 80, 'ms', { curve: 'log' }),
+  cutoff: spec('cutoff', 'Cutoff', 20, 20000, 2000, 'Hz', { curve: 'log' }),
+  resonance: spec('resonance', 'Resonance', 0, 1, 0, '%'),
   clipPitch: spec('pitch', 'Pitch', -24, 24, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} st` }),
   clipFine: spec('fine', 'Fine', -50, 50, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} ct` }),
 };
@@ -166,7 +173,9 @@ export class SamplerPanel {
     const t = this.track;
     if (!t) return;
     const s = this.settings;
-    const key = `${t.id}:${s.mode}:${s.sample}:${this.selectedPad}:${this.view}:${this.state.song.samples.length}:${s.slices.length}:${s.oneShot}:${s.choke}:${s.loop}:${s.reverse}:${!!this.audio}`;
+    const pad = s.slices[this.selectedPad];
+    const padKey = pad ? `${pad.filter}:${pad.choke}:${pad.sample}:${pad.attack !== undefined || pad.decay !== undefined || pad.release !== undefined}:${pad.end - pad.start < 2}` : '';
+    const key = `${t.id}:${s.mode}:${s.sample}:${this.selectedPad}:${this.view}:${this.state.song.samples.length}:${s.slices.length}:${s.oneShot}:${s.choke}:${s.loop}:${s.reverse}:${!!this.audio}:${padKey}:${JSON.stringify(s.zones ?? [])}`;
     if (key !== this.built) { this.built = key; this.build(); }
     else for (const c of this.controls) c.update();
     this.updatePads();
@@ -222,9 +231,21 @@ export class SamplerPanel {
     name.addEventListener('click', () => info && editInPlace(name, info.name, text => {
       if (text?.trim()) st.do({ type: 'updateSample', id: info.id, name: text.trim() });
     }));
+    const more = h('button.small', { title: 'Resample a track or the mix into this sampler; save or load a kit' }, 'More ▾');
+    more.addEventListener('click', () => {
+      const r = more.getBoundingClientRect();
+      const others = st.song.tracks.filter(x => x.id !== t.id && x.regions.length);
+      contextMenu(r.left, r.bottom + 2, [
+        { label: 'Resample the mix into this sampler', hint: exportHint(st), action: () => void resampleIntoSampler(st, 'master', t.id, this.settings.mode) },
+        ...others.slice(0, 12).map(x => ({ label: `Resample “${x.name}” into this sampler`, action: () => void resampleIntoSampler(st, x.id, t.id, this.settings.mode) })),
+        null,
+        { label: 'Save as a kit…', disabled: this.settings.sample === null && !this.settings.zones?.length && !this.settings.slices.some(x => x.sample !== undefined), action: () => void this.saveKit() },
+        { label: 'Load a kit…', action: () => void this.loadKit(more) },
+      ]);
+    });
     this.head.replaceChildren(
       h('div.row', {}, h('div.segmented', { role: 'group', 'aria-label': 'Sampler mode' }, ...modes),
-        sampleSelect, open, this.mic.element),
+        sampleSelect, open, this.mic.element, more),
       h('div.row', {},
         info ? h('span.muted-text', {}, `${(info.frames / sampleRate).toFixed(2)} s · ${info.channels === 2 ? 'stereo' : 'mono'}${info.source ? ` · ${info.source}` : ''}`) : null,
         h('div.segmented', { role: 'group', 'aria-label': 'View' }, ...views),
@@ -271,14 +292,42 @@ export class SamplerPanel {
           h('button.small', { title: '8 equal slices of what is shown', onclick: () => this.chop(8) }, '8 even'),
           h('button.small.quiet', { title: 'Remove every slice', onclick: () => this.set({ slices: [] }, 'Clear slices') }, 'Clear')),
         h('div.row', {},
+          h('button.small', { title: 'A new region of notes, at the playhead, that plays the sample back as it was: each pad where its slice sat', onclick: () => chopToMidi(st, t.id) }, 'Notes from the chop')),
+        h('div.row', {},
           toggle('One-shot', s.oneShot, 'A pad plays its whole slice however briefly you press it', { oneShot: !s.oneShot }),
           toggle('Choke', s.choke, 'A new pad cuts the one playing', { choke: !s.choke }))));
+      const sl = slice();
+      const empty = !sl || sl.end - sl.start < 2;
+      const own = sl?.sample !== undefined ? st.song.samples.find(x => x.id === sl.sample) : undefined;
+      const ownEnv = !!sl && (sl.attack !== undefined || sl.decay !== undefined || sl.release !== undefined);
+      const filter = h('select.small', { 'aria-label': 'Pad filter' },
+        h('option', { value: '' }, 'No filter'), h('option', { value: 'lowpass' }, 'Low-pass'), h('option', { value: 'highpass' }, 'High-pass')) as HTMLSelectElement;
+      filter.value = sl?.filter ?? '';
+      filter.addEventListener('change', () => this.set(putSlice({ filter: (filter.value || undefined) as Slice['filter'] }), 'Pad filter'));
+      const choke = h('select.small', { 'aria-label': 'Choke group', title: 'A pad cuts the others in its choke group: closed hat cuts open hat' },
+        h('option', { value: '' }, 'No choke group'), ...Array.from({ length: 8 }, (_, i) => h('option', { value: String(i + 1) }, `Choke group ${i + 1}`))) as HTMLSelectElement;
+      choke.value = sl?.choke ? String(sl.choke) : '';
+      choke.addEventListener('change', () => this.set(putSlice({ choke: choke.value ? Number(choke.value) : undefined }), 'Choke group'));
+      const drag = h('span.drag-chip', { draggable: 'true', title: 'Drag this pad’s slice onto the timeline as an audio clip' }, '⠿ Drag to the timeline');
+      drag.addEventListener('dragstart', e => { e.dataTransfer?.setData(sliceDragType, JSON.stringify({ track: t.id, pad })); e.dataTransfer!.effectAllowed = 'copy'; });
+      const padEnv = (k: 'attack' | 'decay' | 'release', sp: ParamSpec) => knob(sp, () => (slice()?.[k] ?? this.settings[k]) * 1000, v => putSlice({ [k]: v / 1000 }));
       groups.push(h('div.sampler-group', {},
-        h('div.caption', {}, `Pad ${pad + 1}${slice() ? '' : ' (empty)'}`),
+        h('div.caption', {}, `Pad ${pad + 1}${empty ? ' (empty)' : ''}`),
         h('div.knobs', {},
           knob(specs.padPitch, () => slice()?.pitch ?? 0, v => putSlice({ pitch: Math.round(v) })),
-          knob(specs.padGain, () => slice()?.gainDb ?? 0, v => putSlice({ gainDb: v }))),
-        h('div.row', {}, toggle('Reverse', !!slice()?.reverse, 'Play this slice backwards', putSlice({ reverse: !slice()?.reverse })))));
+          knob(specs.padGain, () => slice()?.gainDb ?? 0, v => putSlice({ gainDb: v })),
+          padEnv('attack', specs.padAttack), padEnv('decay', specs.padDecay), padEnv('release', specs.padRelease),
+          knob(specs.cutoff, () => slice()?.cutoff ?? 2000, v => putSlice({ cutoff: v, filter: slice()?.filter ?? 'lowpass' })),
+          knob(specs.resonance, () => slice()?.resonance ?? 0, v => putSlice({ resonance: v, filter: slice()?.filter ?? 'lowpass' }))),
+        h('div.row', {}, filter, choke,
+          toggle('Reverse', !!sl?.reverse, 'Play this slice backwards', putSlice({ reverse: !sl?.reverse })),
+          ownEnv ? h('button.small.quiet', { title: 'Back to the envelope below, for every pad', onclick: () => this.set(putSlice({ attack: undefined, decay: undefined, release: undefined }), 'Pad envelope') }, 'Sampler’s envelope') : null),
+        h('div.row', {},
+          h('span.muted-text', {}, own ? `Plays “${own.name}”` : 'Plays the main sample'),
+          h('button.small', { title: 'Load an audio file into this pad alone', onclick: () => void this.loadIntoPad(pad) }, 'Own file…'),
+          own ? h('button.small.quiet', { title: 'Play a slice of the main sample instead', onclick: () => this.set(putSlice({ sample: undefined, start: 0, end: 0 }), 'Pad sample') }, 'Main sample') : null),
+        h('div.row', {}, empty ? null : drag,
+          empty ? null : h('button.small.quiet', { title: 'Move this pad and its notes to a sampler track of its own, for its own effects and mixer channel', onclick: () => padToOwnTrack(st, t.id, pad) }, 'To its own track'))));
     } else {
       groups.push(h('div.sampler-group', {},
         h('div.caption', {}, 'Pitch'),
@@ -290,6 +339,7 @@ export class SamplerPanel {
           toggle('Loop', s.loop, 'Hold the note by looping the marked stretch', { loop: !s.loop }),
           toggle('Reverse', s.reverse, 'Play backwards', { reverse: !s.reverse }),
           toggle('Choke', s.choke, 'One note at a time', { choke: !s.choke }))));
+      groups.push(this.zonesGroup());
     }
     groups.push(h('div.sampler-group', {},
       h('div.caption', {}, 'Envelope'),
@@ -315,6 +365,8 @@ export class SamplerPanel {
       b.addEventListener('contextmenu', e => {
         e.preventDefault();
         contextMenu(e.clientX, e.clientY, [
+          { label: 'Load a file into this pad…', action: () => void this.loadIntoPad(i) },
+          { label: 'Move to its own track', disabled: !this.settings.slices[i], action: () => padToOwnTrack(st, t.id, i) },
           { label: 'Clear this pad', disabled: !this.settings.slices[i], action: () => {
             const slices = [...this.settings.slices];
             slices.splice(i, 1);
@@ -326,10 +378,126 @@ export class SamplerPanel {
     }));
   }
 
+  // ---- several samples ------------------------------------------------------------
+
+  // A file into one pad: the pad plays all of it.
+  private async loadIntoPad(pad: number, given?: File) {
+    const st = this.state;
+    const t = this.track;
+    if (!t) return;
+    const f = given ?? (await st.sampling.pick(false))[0];
+    if (!f) return;
+    try {
+      const file = await st.sampling.readFile(f);
+      const audio = await st.sampling.decode(file.bytes);
+      const add = await st.sampling.store(audio, f.name.replace(/\.[a-z0-9]+$/i, ''), f.name);
+      const h = st.history;
+      h.begin(`Load ${f.name} into pad ${pad + 1}`);
+      const id = h.do(add)!;
+      const slices = [...(findTrack(st.song, t.id)?.sampler?.slices ?? [])];
+      while (slices.length < pad) slices.push({ start: 0, end: 0 });
+      slices[pad] = { ...(slices[pad] ?? {}), start: 0, end: audio.frames, sample: id };
+      h.do({ type: 'setSampler', id: t.id, values: { mode: 'chop', slices } });
+      h.commit();
+      this.selectPad(pad);
+    } catch (err) {
+      st.toast(`Could not load ${f.name}: ${(err as Error).message}`);
+    }
+  }
+
+  // Classic mode's extra samples: each on its own keys and velocities.
+  private zonesGroup(): HTMLElement {
+    const st = this.state;
+    const s = this.settings;
+    const zones = s.zones ?? [];
+    const putZones = (list: KeyZone[], label: string) => this.set({ zones: list }, label);
+    const noteField = (value: number, label: string, put: (n: number) => void) => {
+      const input = h('input.note-field', { value: noteName(value), 'aria-label': label, title: `${label}: a note name such as C3 or F#4` }) as HTMLInputElement;
+      input.addEventListener('change', () => {
+        const n = noteInName(input.value) ?? (Number.isFinite(Number(input.value)) ? Number(input.value) : null);
+        if (n === null || n < 0 || n > 127) { input.value = noteName(value); return; }
+        put(n);
+      });
+      return input;
+    };
+    const numField = (value: number, label: string, put: (n: number) => void) => {
+      const input = h('input.vel-field', { type: 'number', min: '1', max: '127', value: String(value), 'aria-label': label, title: label }) as HTMLInputElement;
+      input.addEventListener('change', () => { const n = Math.round(Number(input.value)); if (n >= 1 && n <= 127) put(n); else input.value = String(value); });
+      return input;
+    };
+    const rows = zones.map((z, i) => {
+      const change = (c: Partial<KeyZone>) => putZones(zones.map((x, j) => j === i ? { ...x, ...c } : x), 'Edit zone');
+      const name = st.song.samples.find(x => x.id === z.sample)?.name ?? 'missing';
+      return h('div.zone-row', {},
+        h('span.zone-name', { title: name }, name),
+        h('span.muted-text', {}, 'keys'), noteField(z.keyLo, 'Lowest key', n => change({ keyLo: n })), h('span', {}, '–'), noteField(z.keyHi, 'Highest key', n => change({ keyHi: n })),
+        h('span.muted-text', {}, 'root'), noteField(z.root, 'Root note', n => change({ root: n })),
+        h('span.muted-text', {}, 'vel'), numField(z.velLo, 'Lowest velocity', n => change({ velLo: n })), h('span', {}, '–'), numField(z.velHi, 'Highest velocity', n => change({ velHi: n })),
+        h('button.icon-button.small', { 'aria-label': `Remove ${name}`, title: 'Remove this zone', onclick: () => putZones(zones.filter((_, j) => j !== i), 'Remove zone') }, '×'));
+    });
+    const add = h('button.small', { title: 'Add audio files, each on the keys around its own pitch (from its name, or heard)' }, 'Add samples…');
+    add.addEventListener('click', () => void this.addZones());
+    const spread = h('button.small.quiet', { title: 'Give each sample the keys from halfway to the next lower root to halfway to the next higher one' }, 'Spread keys');
+    spread.addEventListener('click', () => putZones(spreadKeys(zones, s.sample !== null ? s.root : null), 'Spread keys'));
+    return h('div.sampler-group.zones-group', {},
+      h('div.caption', {}, 'More samples (multisampling)'),
+      ...(rows.length ? rows : [h('p.muted-text', {}, 'The main sample plays every key. Add more samples on keys and velocities of their own: a note plays the first that takes it, else the main sample.')]),
+      h('div.row', {}, add, rows.length > 1 ? spread : null));
+  }
+
+  private async addZones() {
+    const st = this.state;
+    const t = this.track;
+    if (!t) return;
+    const list = await st.sampling.pick(true);
+    if (!list.length) return;
+    try {
+      const made: { add: import('../song/commands').Command; frames: number; root: number }[] = [];
+      for (const f of list) {
+        const audio = await st.sampling.decode((await st.sampling.readFile(f)).bytes);
+        const heard = mainPitch(audio);
+        const root = noteInName(f.name) ?? (heard ? noteOf(heard.hz).note : 60);
+        made.push({ add: await st.sampling.store(audio, f.name.replace(/\.[a-z0-9]+$/i, ''), f.name), frames: audio.frames, root });
+      }
+      const h = st.history;
+      h.begin(list.length === 1 ? `Add zone ${list[0].name}` : `Add ${list.length} zones`);
+      const zones = [...(this.settings.zones ?? [])];
+      for (const m of made) {
+        const id = h.do(m.add)!;
+        zones.push({ sample: id, start: 0, end: m.frames, root: m.root, keyLo: m.root, keyHi: m.root, velLo: 1, velHi: 127 });
+      }
+      h.do({ type: 'setSampler', id: t.id, values: { mode: 'classic', zones: spreadKeys(zones, this.settings.sample !== null ? this.settings.root : null) } });
+      h.commit();
+    } catch (err) {
+      st.toast(`Could not add: ${(err as Error).message}`);
+    }
+  }
+
+  private async saveKit() {
+    const t = this.track;
+    if (!t) return;
+    const name = await promptDialog('Save this sampler and its samples as a kit, to load into a sampler in any song.', t.name, 'Save kit');
+    if (!name?.trim()) return;
+    try { await saveKit(this.state, t.id, name.trim()); this.state.toast(`Saved the kit “${name.trim()}”`); }
+    catch (err) { this.state.toast(`Could not save the kit: ${(err as Error).message}`); }
+  }
+
+  private async loadKit(anchor: HTMLElement) {
+    const t = this.track;
+    if (!t) return;
+    const kits = await files.listKits();
+    const r = anchor.getBoundingClientRect();
+    if (!kits.length) { this.state.toast('No kits saved yet: More ▸ Save as a kit… makes one'); return; }
+    contextMenu(r.left, r.bottom + 2, [
+      ...kits.slice(0, 30).map(k => ({ label: k.name, action: () => void loadKit(this.state, t.id, k.name).catch(err => this.state.toast(`Could not load the kit: ${(err as Error).message}`)) })),
+      ...(files.where !== 'this browser' ? [null, { label: 'Show the kits folder', action: () => void files.revealKits() }] : []),
+    ]);
+  }
+
   private updatePads() {
     const s = this.settings;
     this.pads.querySelectorAll<HTMLElement>('.pad').forEach((b, i) => {
-      b.classList.toggle('empty', !s.slices[i]);
+      b.classList.toggle('empty', !s.slices[i] || s.slices[i].end - s.slices[i].start < 2);
       b.classList.toggle('selected', i === this.selectedPad);
       b.classList.toggle('down', this.lit.has(padNote + i));
     });
@@ -467,6 +635,7 @@ export class SamplerPanel {
     ctx.textBaseline = 'top';
     if (s.mode === 'chop') {
       s.slices.forEach((x, i) => {
+        if (x.sample !== undefined || x.end - x.start < 2) return;   // not a slice of this sample
         const x0 = this.xOf(x.start, w, a, b), x1 = this.xOf(x.end, w, a, b);
         if (x1 < 0 || x0 > w) return;
         const sel = i === this.selectedPad;
@@ -515,11 +684,13 @@ export class SamplerPanel {
     const s = this.settings;
     const near = (f: number) => Math.abs(this.xOf(f, w, a, b) - x) < 6;
     if (s.mode === 'chop') {
-      const sel = s.slices[this.selectedPad];
+      const onMain = (i: number) => s.slices[i] && s.slices[i].sample === undefined && s.slices[i].end - s.slices[i].start >= 2;
+      const sel = onMain(this.selectedPad) ? s.slices[this.selectedPad] : undefined;
       if (sel && near(sel.end)) return { kind: 'end', pad: this.selectedPad };
       if (sel && near(sel.start)) return { kind: 'start', pad: this.selectedPad };
-      for (let i = s.slices.length - 1; i >= 0; i--) if (near(s.slices[i].start)) return { kind: 'start', pad: i };
+      for (let i = s.slices.length - 1; i >= 0; i--) if (onMain(i) && near(s.slices[i].start)) return { kind: 'start', pad: i };
       for (let i = s.slices.length - 1; i >= 0; i--) {
+        if (!onMain(i)) continue;
         const f = this.frameOf(x, w, a, b);
         if (f >= s.slices[i].start && f < s.slices[i].end) return { kind: 'slice', pad: i };
       }
@@ -794,7 +965,8 @@ export class AudioPanel {
     const r = this.clip;
     const info = r?.audio && st.song.samples.find(s => s.id === r.audio!.sample);
     const part = r?.audio && clipPart(st.song, r.audio, r.length);
-    if (!r || !info || !part) return;
+    if (!r) return;
+    if (!info || !part) { st.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     const id = await st.sampling.useInSampler(part, r.name || info.name, info.source, null, mode);
     st.selectTrack(id);
     st.history.setView({ panel: 'sound' });
@@ -864,3 +1036,17 @@ function withAlpha(hex: string, a: number) {
 }
 
 void gestureSeen;
+
+// Keys for each zone: from halfway to the next lower root to halfway to the
+// next higher one (the main sample's root counts as one), the ends to the edges.
+function spreadKeys(zones: KeyZone[], mainRoot: number | null): KeyZone[] {
+  const roots = [...new Set([...zones.map(z => z.root), ...(mainRoot === null ? [] : [mainRoot])])].sort((a, b) => a - b);
+  return zones.map(z => {
+    const i = roots.indexOf(z.root);
+    const lo = i === 0 ? 0 : Math.floor((roots[i - 1] + z.root) / 2) + 1;
+    const hi = i === roots.length - 1 ? 127 : Math.floor((z.root + roots[i + 1]) / 2);
+    return { ...z, keyLo: lo, keyHi: hi };
+  });
+}
+
+function exportHint(st: AppState) { return st.song.loop.on ? 'the loop range' : 'the whole song'; }

@@ -24,7 +24,16 @@ export interface SongFiles {
   copy(id: string, title: string, text: string): Promise<string>; // Save As: a new song with this text and the samples
   chooseAudio(title?: string): Promise<{ name: string; bytes: Uint8Array } | null>;
   chooseFolder(title?: string): Promise<string | null>;           // null where folders cannot be browsed
+  // Sampler kits: kit.json and its WAVs, for use in any song.
+  saveKit(name: string, json: string, files: KitFile[]): Promise<void>;
+  listKits(): Promise<{ name: string; modified: number }[]>;
+  readKit(name: string): Promise<{ json: string; files: KitFile[] }>;
+  revealKits(): Promise<unknown>;
 }
+export interface KitFile { name: string; bytes: Uint8Array }
+
+const toBase64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+const fromBase64 = (t: string) => Uint8Array.from(atob(t), c => c.charCodeAt(0));
 
 export interface SongVersion { file: string; kind: 'version' | 'backup'; name: string; time: number }
 
@@ -32,6 +41,26 @@ declare global { interface Window { songFiles?: SongFiles } }
 
 class BrowserFiles implements SongFiles {
   where = 'this browser';
+  // Kits in a browser: in local storage, which holds a few megabytes.
+  async saveKit(name: string, json: string, files: KitFile[]) {
+    try { localStorage.setItem(`kit:${name}`, JSON.stringify({ json, files: files.map(f => ({ name: f.name, b64: toBase64(f.bytes) })), modified: Date.now() })); }
+    catch { throw new Error('This browser has no room for that kit; the desktop app keeps kits as files'); }
+  }
+  async listKits() {
+    const out: { name: string; modified: number }[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      if (k.startsWith('kit:')) out.push({ name: k.slice(4), modified: JSON.parse(localStorage.getItem(k)!).modified ?? 0 });
+    }
+    return out.sort((a, b) => b.modified - a.modified);
+  }
+  async readKit(name: string) {
+    const t = localStorage.getItem(`kit:${name}`);
+    if (!t) throw new Error('No such kit');
+    const k = JSON.parse(t) as { json: string; files: { name: string; b64: string }[] };
+    return { json: k.json, files: k.files.map(f => ({ name: f.name, bytes: fromBase64(f.b64) })) };
+  }
+  async revealKits() { return null; }
   private key = (id: string) => `song:${id}`;
   async list() {
     const out: SongEntry[] = [];

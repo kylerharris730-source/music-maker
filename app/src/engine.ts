@@ -212,8 +212,8 @@ export class Engine {
       had.bendRange = -1;
     }
     if (sampled) {
-      const setup = t.sampler ? samplerSetup(t.sampler, this.sampleSlotOf(song, t.sampler.sample ?? -1))
-        : { zones: [], envelope: [0.001, 0.3, 1, 0.08] as [number, number, number, number], choke: false };
+      const setup = t.sampler ? samplerSetup(t.sampler, id => this.sampleSlotOf(song, id))
+        : { zones: [], extras: [], envelope: [0.001, 0.3, 1, 0.08] as [number, number, number, number], choke: false };
       const key = JSON.stringify(setup);
       if (had.sampler !== key) { this.send({ type: 'sampler', slot, setup }); had.sampler = key; }
       if (had.bendRange !== t.bendRange) this.send({ type: 'bendRange', slot, value: t.bendRange });

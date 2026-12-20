@@ -2,7 +2,7 @@
 // logged, undone and, in milestone 5, sent by Claude. apply() never modifies
 // the song it is given; it returns a new one that shares unchanged parts.
 import {
-  maxTempo, maxTracks, minTempo, newSampler, padCount, quantized, regionEnd, tidyFolders,
+  maxTempo, maxTracks, minTempo, newSampler, padCount, samplerSamples, quantized, regionEnd, tidyFolders,
   type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
 } from './model.ts';
@@ -402,7 +402,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return { song: { ...song, samples: song.samples.map(s => s.id === cmd.id ? { ...s, name: cmd.name.trim() || s.name } : s) } };
     }
     case 'removeSample': {
-      const used = song.tracks.some(t => t.sampler?.sample === cmd.id || t.regions.some(r => r.audio?.sample === cmd.id));
+      const used = song.tracks.some(t => (t.sampler && samplerSamples(t.sampler).includes(cmd.id)) || t.regions.some(r => r.audio?.sample === cmd.id));
       if (used) throw new CommandError('That sample is still used by a track');
       return { song: { ...song, samples: song.samples.filter(s => s.id !== cmd.id) } };
     }
@@ -456,19 +456,41 @@ function cleanWarp(list: WarpMarker[], seconds: number): WarpMarker[] {
 // Keeps every frame position inside the sample, and the pads at 16.
 function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
   const frames = v.sample === null ? 0 : sampleOf(song, v.sample).frames;
-  const pos = (x: number, what: string) => clamp(Math.round(finite(x, what)), 0, frames);
+  const pos = (x: number, what: string, max = frames) => clamp(Math.round(finite(x, what)), 0, max);
+  const opt = (x: number | undefined, what: string, lo: number, hi: number) => x === undefined || x === null ? undefined : clamp(finite(x, what), lo, hi);
+  const zones = (v.zones ?? []).slice(0, 64).map(z => {
+    const n = sampleOf(song, z.sample).frames;
+    const start = pos(z.start, 'zone start', n), end = pos(z.end, 'zone end', n) || n;
+    const keyLo = clamp(Math.round(finite(z.keyLo, 'lowest key')), 0, 127), keyHi = clamp(Math.round(finite(z.keyHi, 'highest key')), 0, 127);
+    const velLo = clamp(Math.round(finite(z.velLo, 'lowest velocity')), 1, 127), velHi = clamp(Math.round(finite(z.velHi, 'highest velocity')), 1, 127);
+    return {
+      sample: z.sample, start: Math.min(start, end), end: Math.max(start, end),
+      root: clamp(Math.round(finite(z.root, 'root')), 0, 127),
+      keyLo: Math.min(keyLo, keyHi), keyHi: Math.max(keyLo, keyHi), velLo: Math.min(velLo, velHi), velHi: Math.max(velLo, velHi),
+      ...(z.tune ? { tune: clamp(finite(z.tune, 'tune'), -48, 48) } : {}),
+      ...(z.gainDb ? { gainDb: clamp(finite(z.gainDb, 'gain'), -60, 24) } : {}),
+    };
+  });
   const out: SamplerSettings = {
     ...v,
     mode: v.mode === 'classic' ? 'classic' : 'chop',
     slices: v.slices.slice(0, padCount).map(s => {
-      const start = pos(s.start, 'slice start'), end = pos(s.end, 'slice end');
+      const own = s.sample === undefined || s.sample === null ? undefined : sampleOf(song, s.sample).id;
+      const max = own === undefined ? frames : sampleOf(song, own).frames;
+      const start = pos(s.start, 'slice start', max), end = pos(s.end, 'slice end', max);
+      const env = { attack: opt(s.attack, 'attack', 0, 10), decay: opt(s.decay, 'decay', 0.001, 20), sustain: opt(s.sustain, 'sustain', 0, 1), release: opt(s.release, 'release', 0.003, 20) };
       return {
         start: Math.min(start, end), end: Math.max(start, end),
         ...(s.pitch ? { pitch: clamp(finite(s.pitch, 'pitch'), -48, 48) } : {}),
         ...(s.gainDb ? { gainDb: clamp(finite(s.gainDb, 'gain'), -60, 24) } : {}),
         ...(s.reverse ? { reverse: true } : {}),
+        ...(own !== undefined ? { sample: own } : {}),
+        ...Object.fromEntries(Object.entries(env).filter(([, x]) => x !== undefined)),
+        ...(s.filter === 'lowpass' || s.filter === 'highpass' ? { filter: s.filter, cutoff: opt(s.cutoff ?? 2000, 'cutoff', 20, 20000), resonance: opt(s.resonance ?? 0, 'resonance', 0, 1) } : {}),
+        ...(s.choke ? { choke: clamp(Math.round(finite(s.choke, 'choke group')), 1, 8) } : {}),
       };
     }),
+    ...(zones.length ? { zones } : { zones: undefined }),
     start: pos(v.start, 'start'),
     end: pos(v.end, 'end'),
     root: clamp(Math.round(finite(v.root, 'root')), 0, 127),

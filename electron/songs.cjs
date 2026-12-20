@@ -219,6 +219,44 @@ const handlers = {
   },
 };
 
+// Sampler kits, kept apart from songs for use in any of them: a folder each
+// in Documents\Music Maker\Sampler kits, holding kit.json and its WAVs.
+const kitsDir = () => path.join(base(), 'Sampler kits');
+const kitName = (name) => {
+  const n = String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 60);
+  if (!n || n === '.' || n === '..') throw new Error('Give the kit a name');
+  return n;
+};
+Object.assign(handlers, {
+  saveKit(name, json, files) {
+    const dir = path.join(kitsDir(), kitName(name));
+    if (typeof json !== 'string' || !Array.isArray(files)) throw new Error('Bad kit');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of files) {
+      if (!/^[^\\/:*?"<>|]+\.wav$/i.test(String(f.name)) || !(f.bytes instanceof Uint8Array)) throw new Error('Bad kit sample');
+      writeAtomic(path.join(dir, f.name), f.bytes);
+    }
+    writeAtomic(path.join(dir, 'kit.json'), json);
+  },
+  listKits() {
+    const out = [];
+    try {
+      for (const d of fs.readdirSync(kitsDir(), { withFileTypes: true })) {
+        const file = path.join(kitsDir(), d.name, 'kit.json');
+        if (d.isDirectory() && fs.existsSync(file)) out.push({ name: d.name, modified: fs.statSync(file).mtimeMs });
+      }
+    } catch { /* no kits yet */ }
+    return out.sort((a, b) => b.modified - a.modified);
+  },
+  readKit(name) {
+    const dir = path.join(kitsDir(), kitName(name));
+    const json = fs.readFileSync(path.join(dir, 'kit.json'), 'utf8');
+    const files = fs.readdirSync(dir).filter(f => /\.wav$/i.test(f)).map(f => ({ name: f, bytes: new Uint8Array(fs.readFileSync(path.join(dir, f))) }));
+    return { json, files };
+  },
+  revealKits() { fs.mkdirSync(kitsDir(), { recursive: true }); return shell.openPath(kitsDir()); },
+});
+
 function registerSongFiles() {
   ipcMain.on('songs:where', e => { e.returnValue = base(); });
   for (const [name, fn] of Object.entries(handlers))

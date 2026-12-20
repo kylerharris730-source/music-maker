@@ -263,6 +263,11 @@ export class ClaudeBridge {
             const f = (x: unknown) => Math.round(Number(x) * sampleRate);
             for (const k of ['start', 'end', 'loopStart', 'loopEnd']) if (v[k] !== undefined) v[k] = f(v[k]);
             if (Array.isArray(v.slices)) v.slices = v.slices.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end) }));
+            if (Array.isArray(v.zones)) v.zones = v.zones.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end) }));
+          }
+          // Zone keys and roots may be note names.
+          if (cmd.type === 'setSampler' && Array.isArray(cmd.values?.zones)) {
+            cmd.values.zones = cmd.values.zones.map((z: Args) => ({ ...z, root: parsePitch(z.root), keyLo: parsePitch(z.keyLo), keyHi: parsePitch(z.keyHi) }));
           }
           if (cmd.type === 'setSampler' && cmd.values?.root !== undefined) cmd.values.root = parsePitch(cmd.values.root);
           if (cmd.type === 'addNotes' || (cmd.type === 'addRegion' && cmd.region?.notes)) {
@@ -310,7 +315,7 @@ export class ClaudeBridge {
           + 'setControls{regionId,kind:sustain|bend|mod,from,to,points:[{beat,value}]}, setTrackParams{id,values:{key:value|null},reset?}, '
           + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation{id,param,points:[{beat,value}],on?}, removeAutomation{id,param}. '
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
-          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release, seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). `
+          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
           + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. The samples tool reports a recording\'s tempo and key. '
           + '"$n" in a later command stands for the id command n created.',

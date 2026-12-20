@@ -189,6 +189,12 @@ API void mm_zone(int t, int index, int sample, int startFrame, int endFrame, int
         tr->sampler.setZone(index, z);
     });
 }
+// After mm_zone: velocity range, choke group, own envelope (negative values:
+// the sampler's), and filter (0 none, 1 low-pass, 2 high-pass; Hz; 0..1).
+API void mm_zone_extra(int t, int index, int velLo, int velHi, int choke, float attack, float decay, float sustain,
+                       float release, int filter, float cutoff, float resonance) {
+    WITH_TRACK(t, tr->sampler.setZoneExtra(index, velLo, velHi, choke, attack, decay, sustain, release, filter, cutoff, resonance));
+}
 API void mm_sampler_envelope(int t, float attack, float decay, float sustain, float release) {
     WITH_TRACK(t, tr->sampler.setEnvelope(attack, decay, sustain, release));
 }

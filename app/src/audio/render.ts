@@ -54,7 +54,7 @@ export function loadSong(e: EngineExports, song: Song): Map<number, number> {
     const drums = t.kind === 'drums';
     e.mm_track_kind(slot, kindOf(t));
     if (kindOf(t) === 2) {
-      if (t.sampler) loadSamplerSetup(e as never, slot, samplerSetup(t.sampler, sampleSlots.get(t.sampler.sample ?? -1) ?? -1));
+      if (t.sampler) loadSamplerSetup(e as never, slot, samplerSetup(t.sampler, id => sampleSlots.get(id) ?? -1));
       e.mm_bend_range(slot, t.bendRange);
     } else if (drums) {
       e.mm_drum_reset(slot);

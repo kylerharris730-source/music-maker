@@ -10,6 +10,7 @@ import type { Command } from '../song/commands.ts';
 import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
 import { clipPart, heardAudio } from '../audio/warp.ts';
 import { dragType as sampleDragType } from './samplebrowser';
+import { resampleToTrack, sliceDragType, sliceToTimeline } from './padtools';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
@@ -273,6 +274,8 @@ export class Arrange {
         for (const cmd of dup.rest(copy)) s.do(cmd);
         s.history.commit();
       } },
+      { label: 'Resample to an audio track', hint: s.song.loop.on ? 'loop range' : 'whole song', disabled: !t.regions.length, action: () => void resampleToTrack(s, t.id) },
+      { label: 'Resample the mix to an audio track', action: () => void resampleToTrack(s, 'master') },
       { label: 'Move up', disabled: !up, action: () => up && s.do(up) },
       { label: 'Move down', disabled: !down, action: () => down && s.do(down) },
       null,
@@ -912,11 +915,22 @@ export class Arrange {
     });
     // Audio files dragged in from Explorer.
     c.parentElement!.addEventListener('dragover', e => {
-      if (!e.dataTransfer?.types.includes('Files') && !e.dataTransfer?.types.includes(sampleDragType)) return;
+      const types = e.dataTransfer?.types ?? [];
+      if (!types.includes('Files') && !types.includes(sampleDragType) && !types.includes(sliceDragType)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = 'copy';
+      e.dataTransfer!.dropEffect = 'copy';
     });
     c.parentElement!.addEventListener('drop', e => {
+      // A sampler pad's slice.
+      const slice = e.dataTransfer?.getData(sliceDragType);
+      if (slice) {
+        e.preventDefault();
+        const { x, y } = pos(e);
+        const { track, pad } = JSON.parse(slice) as { track: number; pad: number };
+        const target = this.state.song.tracks[this.trackAt(y)];
+        sliceToTimeline(this.state, track, pad, this.snap(this.beatOf(x)), target?.kind === 'audio' ? target.id : undefined);
+        return;
+      }
       // A sample dragged from the sample browser.
       const path = e.dataTransfer?.getData(sampleDragType);
       if (path) {
@@ -963,7 +977,7 @@ export class Arrange {
     const s = this.state;
     const info = s.song.samples.find(x => x.id === r.audio?.sample);
     const part = r.audio && clipPart(s.song, r.audio, r.length);
-    if (!info || !part) return;
+    if (!info || !part) { s.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     try {
       const id = await s.sampling.useInSampler(part, r.name || info.name, info.source, null, 'chop');
       s.selectTrack(id);

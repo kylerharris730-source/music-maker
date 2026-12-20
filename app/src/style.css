@@ -524,3 +524,11 @@ dialog.confirm input[type="text"] { width: 100%; box-sizing: border-box; margin:
 .star[aria-pressed="true"] { color: var(--ember); }
 .sample-status { padding: 5px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
 .sample-empty { padding: 12px; }
+.drag-chip { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px dashed var(--line); border-radius: var(--radius); font-size: 12px; color: var(--muted); cursor: grab; user-select: none; }
+.drag-chip:hover { color: var(--text); border-color: var(--muted); }
+.zones-group { min-width: 360px; }
+.zone-row { display: flex; align-items: center; gap: 4px; font-size: 12px; flex-wrap: wrap; }
+.zone-name { flex: 1 1 80px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-field { width: 42px; }
+.vel-field { width: 48px; }
+select.small { padding: 2px 4px; font-size: 12px; }

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('songFiles', {
   writeSample: call('writeSample'), readSample: call('readSample'), readAudio: call('readAudio'), listAudio: call('listAudio'),
   saveVersion: call('saveVersion'), versions: call('versions'), readVersion: call('readVersion'), copy: call('copy'),
   chooseAudio: call('chooseAudio'), chooseFolder: call('chooseFolder'),
+  saveKit: call('saveKit'), listKits: call('listKits'), readKit: call('readKit'), revealKits: call('revealKits'),
 });
 
 // Cinderlift's music folder, and save/open dialogs for exports (game.cjs).

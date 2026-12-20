@@ -8,6 +8,7 @@ interface SampleCalls {
   mm_sample_alloc(id: number, frames: number, channels: number): number;
   mm_zone_count(slot: number, n: number): void;
   mm_zone(slot: number, index: number, ...args: number[]): void;
+  mm_zone_extra(slot: number, index: number, ...args: number[]): void;
   mm_sampler_envelope(slot: number, a: number, d: number, s: number, r: number): void;
   mm_sampler_choke(slot: number, on: number): void;
 }
@@ -25,7 +26,7 @@ export function loadSampleInto(e: SampleCalls, slot: number, channels: Float32Ar
 }
 
 export function loadSamplerSetup(e: SampleCalls, slot: number, s: SamplerSetup) {
-  s.zones.forEach((z, i) => e.mm_zone(slot, i, ...z));
+  s.zones.forEach((z, i) => { e.mm_zone(slot, i, ...z); e.mm_zone_extra(slot, i, ...s.extras[i]); });
   e.mm_zone_count(slot, s.zones.length);
   e.mm_sampler_envelope(slot, ...s.envelope);
   e.mm_sampler_choke(slot, s.choke ? 1 : 0);

@@ -126,6 +126,34 @@ export interface Slice {
   pitch?: number;      // semitones
   gainDb?: number;
   reverse?: boolean;
+  sample?: number;     // a sample of its own (frames are in it); absent: the sampler's
+  // Its own envelope (seconds, 0..1); any left out are the sampler's.
+  attack?: number; decay?: number; sustain?: number; release?: number;
+  filter?: 'lowpass' | 'highpass';
+  cutoff?: number;     // Hz
+  resonance?: number;  // 0..1
+  choke?: number;      // 1..8: a pad in a choke group cuts the others in it (open and closed hats)
+}
+
+// Classic mode: more samples across the keys and velocities (multisampling).
+// Each plays its keys and velocities; the main sample plays whatever none of them does.
+export interface KeyZone {
+  sample: number;
+  start: number; end: number;  // frames
+  root: number;                // the note that plays it at its own pitch
+  keyLo: number; keyHi: number;
+  velLo: number; velHi: number;
+  tune?: number;
+  gainDb?: number;
+}
+
+// Every sample a sampler plays.
+export function samplerSamples(s: SamplerSettings): number[] {
+  const ids = new Set<number>();
+  if (s.sample !== null) ids.add(s.sample);
+  for (const x of s.slices) if (x.sample !== undefined) ids.add(x.sample);
+  for (const z of s.zones ?? []) ids.add(z.sample);
+  return [...ids];
 }
 
 // A sampler track. Chop mode cuts one sample across 16 pads, played by notes
@@ -150,6 +178,7 @@ export interface SamplerSettings {
   decay: number;       // seconds
   sustain: number;     // 0..1
   release: number;     // seconds
+  zones?: KeyZone[];   // classic: more samples across keys and velocities
 }
 
 export const padNote = 60;

@@ -47,6 +47,19 @@ void Sampler::setZone(int index, const Zone& z) {
     zones_[index] = z;
 }
 
+void Sampler::setZoneExtra(int index, int velLo, int velHi, int choke, float attack, float decay, float sustain, float release,
+                           int filter, float cutoff, float resonance) {
+    if (index < 0 || index >= kZones) return;
+    Zone& z = zones_[index];
+    z.velLo = velLo < 0 ? 0 : velLo > 127 ? 127 : velLo;
+    z.velHi = velHi < z.velLo ? z.velLo : velHi > 127 ? 127 : velHi;
+    z.choke = choke < 0 ? 0 : choke;
+    z.attack = attack; z.decay = decay; z.sustain = sustain; z.release = release;
+    z.filter = filter == 1 || filter == 2 ? filter : 0;
+    z.cutoff = cutoff < 20 ? 20 : cutoff > 20000 ? 20000 : cutoff;
+    z.resonance = resonance < 0 ? 0 : resonance > 1 ? 1 : resonance;
+}
+
 void Sampler::setZoneCount(int n) { zoneCount_ = n < 0 ? 0 : n > kZones ? kZones : n; }
 
 void Sampler::setEnvelope(float attack, float decay, float sustain, float release) {
@@ -78,8 +91,11 @@ void Sampler::letGo(Voice& v) {
 
 void Sampler::noteOn(int note, int velocity) {
     const Zone* z = 0;
-    for (int i = 0; i < zoneCount_; i++)
-        if (note >= zones_[i].keyLo && note <= zones_[i].keyHi && get(zones_[i].sample)) { z = &zones_[i]; break; }
+    const int vel0 = velocity < 1 ? 1 : velocity > 127 ? 127 : velocity;
+    for (int i = 0; i < zoneCount_; i++) {
+        const Zone& c = zones_[i];
+        if (note >= c.keyLo && note <= c.keyHi && vel0 >= c.velLo && vel0 <= c.velHi && get(c.sample)) { z = &c; break; }
+    }
     if (!z) return;
     const Sample* s = get(z->sample);
     int start = z->start < 0 ? 0 : z->start, end = z->end > s->frames ? s->frames : z->end;
@@ -87,7 +103,7 @@ void Sampler::noteOn(int note, int velocity) {
     for (int i = 0; i < kVoices; i++) {
         Voice& v = voices_[i];
         if (v.stage == OFF || v.clip) continue;
-        if (choke_ || v.note == note) kill(v);
+        if (choke_ || v.note == note || (z->choke > 0 && v.choke == z->choke)) kill(v);
     }
     Voice* v = allocate();
     if (v->stage != OFF && v->stage != KILL) kill(*v);
@@ -108,6 +124,27 @@ void Sampler::noteOn(int note, int velocity) {
     v->gain = z->gain * vel / 127.0f;
     v->env = 0;
     v->age = ++clock_;
+    v->choke = z->choke;
+    v->ownEnv = z->attack >= 0 || z->decay >= 0 || z->sustain >= 0 || z->release >= 0;
+    if (v->ownEnv) {
+        const float a = z->attack >= 0 ? (z->attack < 0.0005f ? 0.0005f : z->attack) : attack_;
+        const float d = z->decay >= 0 ? (z->decay < 0.001f ? 0.001f : z->decay) : decay_;
+        const float r = z->release >= 0 ? (z->release < 0.003f ? 0.003f : z->release) : release_;
+        v->attackStep = 1.0f / (a * kRate);
+        v->decayCoef = expf(-6.9f / (d * kRate));
+        v->sustainLevel = z->sustain >= 0 ? (z->sustain > 1 ? 1 : z->sustain) : sustain_;
+        v->releaseCoef = expf(-6.9f / (r * kRate));
+    }
+    v->filter = z->filter;
+    if (z->filter) {
+        // Cytomic's state-variable filter; resonance 0..1 takes the damping from 2 (none) to 0.1.
+        const float fc = z->cutoff > kRate * 0.45f ? kRate * 0.45f : z->cutoff;
+        const float g = tanf(3.14159265f * fc / kRate);
+        v->fk = 2.0f - 1.9f * z->resonance;
+        v->fa1 = 1.0f / (1.0f + g * (g + v->fk));
+        v->fa2 = g * v->fa1;
+        v->fa3 = g * v->fa2;
+    }
 }
 
 void Sampler::noteOff(int note) {
@@ -223,15 +260,17 @@ void Sampler::render(float* left, float* right, int n) {
         const float* R = s->channels > 1 ? s->data + s->frames : s->data;
         const bool reverse = (v.flags & REVERSE) != 0, loop = (v.flags & LOOP) != 0 && !reverse;
         const double step = v.clip ? 1.0 : v.ratio * bendFactor * (reverse ? -1 : 1);
-        const float aStep = v.clip ? 1.0f / kClipFadeIn : attackStep;
+        const float aStep = v.clip ? 1.0f / kClipFadeIn : v.ownEnv ? v.attackStep : attackStep;
+        const float dCoef = v.ownEnv ? v.decayCoef : decayCoef, rCoef = v.ownEnv ? v.releaseCoef : releaseCoef;
+        const float sus = v.ownEnv ? v.sustainLevel : sustain_;
         for (int i = 0; i < n; i++) {
             // Envelope.
             float& e = v.env;
             switch (v.stage) {
                 case ATTACK: e += aStep; if (e >= 1) { e = 1; v.stage = v.clip ? SUSTAIN : DECAY; } break;
-                case DECAY: e = sustain_ + (e - sustain_) * decayCoef; if (fabsf(e - sustain_) < 1e-4f) { e = sustain_; v.stage = SUSTAIN; } break;
+                case DECAY: e = sus + (e - sus) * dCoef; if (fabsf(e - sus) < 1e-4f) { e = sus; v.stage = SUSTAIN; } break;
                 case SUSTAIN: break;
-                case RELEASE: e *= releaseCoef; if (e < 1e-4f) v.stage = OFF; break;
+                case RELEASE: e *= rCoef; if (e < 1e-4f) v.stage = OFF; break;
                 case KILL: e -= 1.0f / kKillFrames; if (e <= 0) { e = 0; v.stage = OFF; } break;
                 case OFF: break;
             }
@@ -248,6 +287,15 @@ void Sampler::render(float* left, float* right, int n) {
             else {
                 a = hermite(tap(L, s->frames, k - 1), tap(L, s->frames, k), tap(L, s->frames, k + 1), tap(L, s->frames, k + 2), t);
                 b = hermite(tap(R, s->frames, k - 1), tap(R, s->frames, k), tap(R, s->frames, k + 1), tap(R, s->frames, k + 2), t);
+            }
+            if (v.filter) {
+                // One step of the filter per channel: low-pass takes v2, high-pass what is left.
+                float v3 = a - v.s2L, v1 = v.fa1 * v.s1L + v.fa2 * v3, v2 = v.s2L + v.fa2 * v.s1L + v.fa3 * v3;
+                v.s1L = 2 * v1 - v.s1L; v.s2L = 2 * v2 - v.s2L;
+                a = v.filter == 1 ? v2 : a - v.fk * v1 - v2;
+                v3 = b - v.s2R; v1 = v.fa1 * v.s1R + v.fa2 * v3; v2 = v.s2R + v.fa2 * v.s1R + v.fa3 * v3;
+                v.s1R = 2 * v1 - v.s1R; v.s2R = 2 * v2 - v.s2R;
+                b = v.filter == 1 ? v2 : b - v.fk * v1 - v2;
             }
             float g = v.gain * e * edge;
             if (v.clip) {
