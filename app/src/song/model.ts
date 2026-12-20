@@ -137,7 +137,12 @@ export interface Track {
   automation: AutomationLane[];
   regions: Region[];
   sampler?: SamplerSettings;   // sampler tracks
+  folder?: number;             // the folder it is in; a folder's tracks sit together
 }
+
+// A folder groups tracks that sit next to each other, and can fold them away
+// (view.folded, which is not part of undo).
+export interface Folder { id: number; name: string }
 
 export interface Marker { id: number; beat: number; name: string }
 
@@ -149,6 +154,7 @@ export interface SongView {
   editingRegion: number | null;
   panel: 'editor' | 'keyboard' | 'sound' | 'effects' | 'mixer' | 'automation';
   lanes: Record<number, string>;   // track id -> the automation lane shown under it
+  folded: number[];          // folders shown closed
   rollZoom: number;          // pixels per beat in the piano roll
   rollPitch: number;         // the pitch at the piano roll's vertical centre
 }
@@ -163,6 +169,7 @@ export interface Song {
   metronome: boolean;
   countIn: boolean;
   markers: Marker[];
+  folders: Folder[];
   tracks: Track[];
   samples: SampleInfo[];
   master: Record<string, number>;   // reverb, limiter and master gain that differ from the defaults
@@ -194,13 +201,14 @@ export function newSong(title = 'Untitled'): Song {
     metronome: true,
     countIn: true,
     markers: [],
+    folders: [],
     tracks: [],
     samples: [],
     master: {},
     nextId: 1,
     view: {
       playhead: 0, zoom: 28, scrollBeat: 0, selectedTrack: null, editingRegion: null,
-      panel: 'keyboard', rollZoom: 80, rollPitch: 60, lanes: {},
+      panel: 'keyboard', rollZoom: 80, rollPitch: 60, lanes: {}, folded: [],
     },
   };
 }
@@ -272,6 +280,7 @@ export function parseSong(json: string): Song {
   song.master ??= {};
   song.samples ??= [];
   song.view.lanes ??= {};
+  song.view.folded ??= [];
   for (const s of song.samples) seen(s.id);
   for (const t of song.tracks) {
     seen(t.id);
@@ -289,8 +298,42 @@ export function parseSong(json: string): Song {
     }
   }
   for (const m of song.markers) seen(m.id);
+  song.folders ??= [];
+  for (const f of song.folders) seen(f.id);
   song.nextId = Math.max(song.nextId ?? 1, maxId + 1);
-  return song;
+  return tidyFolders(song);
+}
+
+// Keeps folders consistent: each folder's tracks sit together where its first
+// track is, tracks forget folders that are gone, and empty folders go.
+// Returns the same song when nothing needed changing.
+export function tidyFolders(song: Song): Song {
+  const ids = new Set(song.folders.map(f => f.id));
+  let tracks = song.tracks;
+  if (tracks.some(t => t.folder !== undefined && !ids.has(t.folder))) {
+    tracks = tracks.map(t => {
+      if (t.folder === undefined || ids.has(t.folder)) return t;
+      const { folder: _, ...rest } = t;
+      return rest;
+    });
+  }
+  const order: Track[] = [];
+  const placed = new Set<number>();
+  for (const t of tracks) {
+    if (t.folder === undefined) { order.push(t); continue; }
+    if (placed.has(t.folder)) continue;
+    placed.add(t.folder);
+    for (const m of tracks) if (m.folder === t.folder) order.push(m);
+  }
+  if (order.some((t, i) => t !== tracks[i])) tracks = order;
+  const folders = song.folders.filter(f => placed.has(f.id));
+  if (tracks === song.tracks && folders.length === song.folders.length) return song;
+  return { ...song, tracks, folders };
+}
+
+// The tracks of one folder, in order.
+export function folderTracks(song: Song, id: number): Track[] {
+  return song.tracks.filter(t => t.folder === id);
 }
 
 export function serializeSong(song: Song): string {

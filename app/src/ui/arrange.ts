@@ -7,7 +7,7 @@ import { trackColors, soundOf, type AppState } from './state';
 import type { Recorder } from '../recorder';
 import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
 import type { Command } from '../song/commands.ts';
-import { audioSound, drumSound, findRegion, findTrack, samplerSound, secondsToBeats, type Region, type Track } from '../song/model.ts';
+import { audioSound, drumSound, findRegion, findTrack, folderTracks, samplerSound, secondsToBeats, type Folder, type Region, type Song, type Track } from '../song/model.ts';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
@@ -20,13 +20,27 @@ const loopStrip = 13;
 const edge = 7;            // px of a region's edge that resizes
 
 type Drag =
-  | { kind: 'move'; ids: number[]; anchor: number; x0: number; y0: number; copy: boolean; moved: boolean }
+  | { kind: 'move'; ids: number[]; anchor: number; x0: number; y0: number; copy: boolean; moved: boolean; dt?: number }
   | { kind: 'resize'; id: number; side: 'right' | 'loop' | 'left'; x0: number }
   | { kind: 'fade'; id: number; side: 'fadeIn' | 'fadeOut' }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: Set<number> }
   | { kind: 'playhead' }
   | { kind: 'loop'; mode: 'new' | 'start' | 'end' | 'move'; x0: number; start: number; end: number; moved: boolean }
   | { kind: 'marker'; id: number; x0: number; beat: number };
+
+// The timeline's rows, top to bottom: a folder's header row, then its tracks unless it is folded.
+type Row = { kind: 'track'; track: Track; index: number; folder?: Folder } | { kind: 'folder'; folder: Folder; tracks: Track[]; folded: boolean };
+
+function rowsOf(song: Song): Row[] {
+  const rows: Row[] = [];
+  const folded = new Set(song.view.folded);
+  song.tracks.forEach((t, index) => {
+    const folder = t.folder !== undefined ? song.folders.find(f => f.id === t.folder) : undefined;
+    if (folder && song.tracks[index - 1]?.folder !== folder.id) rows.push({ kind: 'folder', folder, tracks: folderTracks(song, folder.id), folded: folded.has(folder.id) });
+    if (!folder || !folded.has(folder.id)) rows.push({ kind: 'track', track: t, index, folder });
+  });
+  return rows;
+}
 
 export class Arrange {
   readonly element: HTMLElement;
@@ -36,6 +50,10 @@ export class Arrange {
   private lanes: HTMLCanvasElement;
   private headers: HTMLElement;
   private headerRows = new Map<number, TrackHeader>();
+  private folderRows = new Map<number, FolderHeader>();
+  private rowCache: { song: Song; rows: Row[] } | null = null;
+  private headerDrop: HTMLElement;
+  private headerDrag: { id: number; y0: number; moving: boolean; target: { index: number; folder: number | null } | { into: number } | null } | null = null;
   private scrollY = 0;
   private drag: Drag | null = null;
   private clipboard: { trackOffset: number; region: Region }[] = [];
@@ -48,6 +66,7 @@ export class Arrange {
     this.ruler = h('canvas.ruler', { 'aria-label': 'Ruler: click to move the playhead, drag the top strip to set the loop' }) as HTMLCanvasElement;
     this.lanes = h('canvas.lanes', { tabindex: '0', 'aria-label': 'Timeline' }) as HTMLCanvasElement;
     this.headers = h('div.track-headers');
+    this.headerDrop = h('div.header-drop', { hidden: true });
     const addTrack = h('button.small', { title: 'New instrument, drum, sampler or audio track' }, icon('plus'), 'Track');
     addTrack.addEventListener('click', () => {
       const r = addTrack.getBoundingClientRect();
@@ -67,13 +86,14 @@ export class Arrange {
     this.element = h('section.arrange', {},
       h('div.arrange-corner', {}, addTrack, addMarker),
       this.ruler,
-      h('div.track-headers-clip', {}, this.headers),
+      h('div.track-headers-clip', {}, this.headers, this.headerDrop),
       h('div.lanes-wrap', {}, this.lanes, empty));
 
     this.redrawRuler = fitCanvas(this.ruler, () => this.drawRuler());
     this.redrawLanes = fitCanvas(this.lanes, () => this.drawLanes());
     this.bindRuler();
     this.bindLanes();
+    this.bindHeaderDrag();
     this.element.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.lanes.addEventListener('focus', () => { state.focus = 'arrange'; });
     state.on(why => {
@@ -96,13 +116,23 @@ export class Arrange {
     const g = fine ? Math.min(0.25, this.grid()) : this.grid();
     return Math.max(0, Math.round(beat / g) * g);
   }
-  private trackAt(y: number): number { return Math.floor((y + this.scrollY) / trackHeight); }
+  private get rows(): Row[] {
+    const song = this.state.song;
+    if (this.rowCache?.song !== song) this.rowCache = { song, rows: rowsOf(song) };
+    return this.rowCache.rows;
+  }
+  private rowAt(y: number): number { return Math.floor((y + this.scrollY) / trackHeight); }
+  // The track at height y, as its index in the song, or -1 on a folder row or below the last row.
+  private trackAt(y: number): number { const row = this.rows[this.rowAt(y)]; return row?.kind === 'track' ? row.index : -1; }
+  // The row a track is shown on, or -1 while its folder is folded.
+  private rowOfTrack(id: number): number { return this.rows.findIndex(r => r.kind === 'track' && r.track.id === id); }
+  private get contentHeight() { return this.rows.length * trackHeight; }
 
   // Scrolls the timeline about (dx, dy) px and says how far it went, for edge scrolling.
   private scrollPx(dx: number, dy: number) {
     const beat = Math.max(0, this.scrollBeat + dx / this.zoom);
     const gotX = (beat - this.scrollBeat) * this.zoom;
-    const max = Math.max(0, this.state.song.tracks.length * trackHeight - this.lanes.clientHeight + 20);
+    const max = Math.max(0, this.contentHeight - this.lanes.clientHeight + 20);
     const y = Math.max(0, Math.min(max, this.scrollY + dy));
     const gotY = y - this.scrollY;
     if (gotY) { this.scrollY = y; this.headers.style.transform = `translateY(${-y}px)`; }
@@ -134,18 +164,35 @@ export class Arrange {
   // ---- track headers -----------------------------------------------------------
   private syncHeaders() {
     const song = this.state.song;
-    const seen = new Set<number>();
-    song.tracks.forEach((t, i) => {
-      seen.add(t.id);
-      let row = this.headerRows.get(t.id);
-      if (!row) {
-        row = new TrackHeader(this.state, t.id, () => this.trackMenu(t.id));
-        this.headerRows.set(t.id, row);
+    const rows = this.rows;
+    const want: HTMLElement[] = [];
+    for (const row of rows) {
+      if (row.kind === 'track') {
+        const t = row.track;
+        let header = this.headerRows.get(t.id);
+        if (!header) {
+          header = new TrackHeader(this.state, t.id, () => this.trackMenu(t.id));
+          this.headerRows.set(t.id, header);
+        }
+        header.update(t, row.index, t.id === this.state.selectedTrack?.id, row.folder !== undefined);
+        want.push(header.element);
+      } else {
+        const id = row.folder.id;
+        let header = this.folderRows.get(id);
+        if (!header) {
+          header = new FolderHeader(this.state, id, () => this.folderMenu(id));
+          this.folderRows.set(id, header);
+        }
+        header.update(row.folder, row.tracks, row.folded);
+        want.push(header.element);
       }
-      row.update(t, i, t.id === this.state.selectedTrack?.id);
-      if (this.headers.children[i] !== row.element) this.headers.insertBefore(row.element, this.headers.children[i] ?? null);
-    });
-    for (const [id, row] of this.headerRows) if (!seen.has(id)) { row.element.remove(); this.headerRows.delete(id); }
+    }
+    want.forEach((el, i) => { if (this.headers.children[i] !== el) this.headers.insertBefore(el, this.headers.children[i] ?? null); });
+    while (this.headers.children.length > want.length) this.headers.lastElementChild!.remove();
+    for (const id of this.headerRows.keys()) if (!song.tracks.some(t => t.id === id)) this.headerRows.delete(id);
+    for (const id of this.folderRows.keys()) if (!song.folders.some(f => f.id === id)) this.folderRows.delete(id);
+    // Folding can leave the view scrolled past the end.
+    this.scrollY = Math.max(0, Math.min(this.scrollY, Math.max(0, this.contentHeight - this.lanes.clientHeight + 20)));
     this.headers.style.transform = `translateY(${-this.scrollY}px)`;
     this.element.classList.toggle('no-tracks', song.tracks.length === 0);
   }
@@ -212,6 +259,8 @@ export class Arrange {
     if (!t) return;
     const row = this.headerRows.get(id)!.element.getBoundingClientRect();
     const i = s.song.tracks.indexOf(t);
+    const up = this.stepTrack(t, -1), down = this.stepTrack(t, 1);
+    const others = s.song.folders.filter(f => f.id !== t.folder);
     contextMenu(row.left + 40, row.top + 30, [
       { label: 'Rename', action: () => this.headerRows.get(id)!.rename() },
       { label: 'Duplicate track', action: () => {
@@ -222,11 +271,139 @@ export class Arrange {
         for (const cmd of dup.rest(copy)) s.do(cmd);
         s.history.commit();
       } },
-      { label: 'Move up', disabled: i === 0, action: () => s.do({ type: 'moveTrack', id, index: i - 1 }) },
-      { label: 'Move down', disabled: i === s.song.tracks.length - 1, action: () => s.do({ type: 'moveTrack', id, index: i + 1 }) },
+      { label: 'Move up', disabled: !up, action: () => up && s.do(up) },
+      { label: 'Move down', disabled: !down, action: () => down && s.do(down) },
+      null,
+      t.folder === undefined
+        ? { label: 'Put in a new folder', action: () => this.newFolder([id]) }
+        : { label: 'Take out of folder', action: () => s.do({ type: 'updateTrack', id, props: { folder: null } }) },
+      ...others.slice(0, 8).map(f => ({ label: `Move to folder “${f.name}”`, action: () => { s.do({ type: 'updateTrack', id, props: { folder: f.id } }); } })),
       null,
       { label: 'Delete track', danger: true, action: () => s.do({ type: 'removeTrack', id }) },
     ]);
+  }
+
+  // Moving a track one step: inside its folder it moves among the folder's
+  // tracks and steps out at either end; outside folders it jumps a whole folder.
+  private stepTrack(t: Track, dir: -1 | 1): Command | null {
+    const tracks = this.state.song.tracks;
+    const i = tracks.indexOf(t);
+    const next = tracks[i + dir];
+    if (t.folder !== undefined) {
+      if (next?.folder === t.folder) return { type: 'moveTrack', id: t.id, index: i + dir };
+      // At the folder's edge: out of it, just above or below.
+      return { type: 'moveTrack', id: t.id, index: i, folder: null };
+    }
+    if (!next) return null;
+    if (next.folder !== undefined) {
+      const block = tracks.flatMap((x, k) => x.folder === next.folder ? [k] : []);
+      return { type: 'moveTrack', id: t.id, index: dir < 0 ? block[0] : block[block.length - 1] };
+    }
+    return { type: 'moveTrack', id: t.id, index: i + dir };
+  }
+
+  private newFolder(trackIds: number[]) {
+    const s = this.state;
+    const id = s.do({ type: 'addFolder', name: 'Folder', trackIds });
+    if (id !== undefined) requestAnimationFrame(() => this.folderRows.get(id)?.rename());
+  }
+
+  private folderMenu(id: number) {
+    const s = this.state;
+    const f = s.song.folders.find(x => x.id === id);
+    const header = this.folderRows.get(id);
+    if (!f || !header) return;
+    const r = header.element.getBoundingClientRect();
+    const tracks = folderTracks(s.song, id);
+    contextMenu(r.left + 40, r.top + 30, [
+      { label: 'Rename folder', action: () => header.rename() },
+      { label: s.song.view.folded.includes(id) ? 'Unfold' : 'Fold', action: () => this.toggleFold(id) },
+      null,
+      { label: 'Ungroup', hint: 'keeps the tracks', action: () => s.do({ type: 'removeFolder', id }) },
+      { label: `Delete folder and its ${tracks.length} track${tracks.length === 1 ? '' : 's'}`, danger: true, action: () => {
+        s.history.begin('Delete folder');
+        for (const t of tracks) s.do({ type: 'removeTrack', id: t.id });
+        s.history.commit();
+      } },
+    ]);
+  }
+
+  toggleFold(id: number) {
+    const folded = this.state.song.view.folded;
+    this.state.history.setView({ folded: folded.includes(id) ? folded.filter(x => x !== id) : [...folded, id] });
+  }
+
+  // Dragging a track header: drop between rows to move it there (into a
+  // folder when dropped among its tracks), or onto a folder's header to put it
+  // at the end of that folder.
+  private bindHeaderDrag() {
+    const box = () => this.headers.parentElement!.getBoundingClientRect();
+    this.headers.addEventListener('pointerdown', e => {
+      // Anywhere but the controls; the sound line is a button, but a drag from it is a drag.
+      const control = (e.target as HTMLElement).closest('button, input');
+      if (e.button !== 0 || (control && !control.matches('.track-sound'))) return;
+      const el = (e.target as HTMLElement).closest('.track-header:not(.folder-header)');
+      const id = el && [...this.headerRows].find(([, hd]) => hd.element === el)?.[0];
+      if (id === undefined || id === null) return;
+      this.headerDrag = { id, y0: e.clientY, moving: false, target: null };
+      this.headers.setPointerCapture(e.pointerId);
+    });
+    this.headers.addEventListener('pointermove', e => {
+      const d = this.headerDrag;
+      if (!d) return;
+      if (!d.moving && Math.abs(e.clientY - d.y0) < 5) return;
+      d.moving = true;
+      const y = e.clientY - box().top;
+      d.target = this.dropTarget(d.id, y);
+      const drop = this.headerDrop;
+      drop.hidden = !d.target;
+      if (!d.target) return;
+      if ('into' in d.target) {
+        const row = this.rows.findIndex(r => r.kind === 'folder' && r.folder.id === (d.target as { into: number }).into);
+        drop.className = 'header-drop into';
+        drop.style.top = `${row * trackHeight - this.scrollY}px`;
+      } else {
+        drop.className = 'header-drop';
+        drop.style.top = `${Math.round((y + this.scrollY) / trackHeight) * trackHeight - this.scrollY - 1}px`;
+      }
+    });
+    const end = () => {
+      const d = this.headerDrag;
+      this.headerDrag = null;
+      this.headerDrop.hidden = true;
+      if (!d?.moving) return;
+      // The click that ends a drag is not a click on what it started on.
+      const swallow = (e: Event) => { e.stopPropagation(); e.preventDefault(); };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      if (!d.target) return;
+      const s = this.state;
+      if ('into' in d.target) s.do({ type: 'updateTrack', id: d.id, props: { folder: d.target.into } });
+      else s.do({ type: 'moveTrack', id: d.id, index: d.target.index, folder: d.target.folder });
+    };
+    this.headers.addEventListener('pointerup', end);
+    this.headers.addEventListener('pointercancel', end);
+  }
+
+  private dropTarget(id: number, y: number): { index: number; folder: number | null } | { into: number } | null {
+    const song = this.state.song;
+    const rows = this.rows;
+    const p = Math.max(0, (y + this.scrollY) / trackHeight);
+    const at = Math.floor(p), frac = p - at;
+    const hover = rows[at];
+    if (hover?.kind === 'folder' && frac > 0.25 && frac < 0.75) return { into: hover.folder.id };
+    const gap = Math.min(rows.length, Math.round(p));
+    const above = rows[gap - 1], below = rows[gap];
+    const folder = above?.kind === 'folder' && !above.folded ? above.folder.id
+      : above?.kind === 'track' && above.folder && below?.kind === 'track' && below.folder?.id === above.folder.id ? above.folder.id : null;
+    let index = !below ? song.tracks.length
+      : below.kind === 'track' ? below.index
+      : song.tracks.findIndex(t => t.folder === below.folder.id);
+    const from = song.tracks.findIndex(t => t.id === id);
+    if (from < index) index--;
+    const t = song.tracks[from];
+    if (index === from && (t.folder ?? null) === folder) return null;
+    return { index, folder };
   }
 
   // ---- ruler -----------------------------------------------------------------
@@ -381,9 +558,10 @@ export class Arrange {
   }
 
   // ---- lanes -----------------------------------------------------------------
-  private regionRect(trackIndex: number, r: Region) {
+  // A region's box, on the given row of the timeline.
+  private regionRect(row: number, r: Region) {
     const x0 = this.xOf(r.start), x1 = this.xOf(r.start + r.length);
-    const y = trackIndex * trackHeight - this.scrollY;
+    const y = row * trackHeight - this.scrollY;
     return { x: x0, y: y + 3, w: Math.max(2, x1 - x0), h: trackHeight - 6 };
   }
 
@@ -395,10 +573,11 @@ export class Arrange {
     ctx.fillStyle = '#131418';
     ctx.fillRect(0, 0, w, height);
     // Lanes.
-    song.tracks.forEach((t, i) => {
+    const rows = this.rows;
+    rows.forEach((row, i) => {
       const y = i * trackHeight - this.scrollY;
       if (y > height || y + trackHeight < 0) return;
-      ctx.fillStyle = t.id === s.selectedTrack?.id ? '#1b1d23' : i % 2 ? '#15161a' : '#141519';
+      ctx.fillStyle = row.kind === 'folder' ? '#18191f' : row.track.id === s.selectedTrack?.id ? '#1b1d23' : i % 2 ? '#15161a' : '#141519';
       ctx.fillRect(0, y, w, trackHeight);
       ctx.fillStyle = '#202228';
       ctx.fillRect(0, y + trackHeight - 1, w, 1);
@@ -418,13 +597,31 @@ export class Arrange {
         ctx.fillRect(Math.round(this.xOf(b + k)), 0, 1, height);
       }
     }
-    // Regions.
-    song.tracks.forEach((t, i) => {
-      const color = trackColors[t.id % trackColors.length];
-      for (const r of t.regions) this.drawRegion(ctx, i, t, r, color, w);
+    // Regions; a folder's row shows its tracks' regions as thin bars, one line per track.
+    rows.forEach((row, i) => {
+      if (row.kind === 'track') {
+        const color = trackColors[row.track.id % trackColors.length];
+        for (const r of row.track.regions) this.drawRegion(ctx, i, row.track, r, color, w);
+        return;
+      }
+      const y = i * trackHeight - this.scrollY;
+      if (y > height || y + trackHeight < 0) return;
+      const n = row.tracks.length, span = trackHeight - 12;
+      const lane = Math.min(6, span / n);
+      row.tracks.forEach((t, k) => {
+        ctx.fillStyle = withAlpha(trackColors[t.id % trackColors.length], 0.75);
+        const ly = y + 6 + (span - lane * n) / 2 + k * lane;
+        for (const r of t.regions) {
+          const x0 = this.xOf(r.start), x1 = this.xOf(r.start + r.length);
+          if (x1 < 0 || x0 > w) continue;
+          ctx.fillRect(x0, ly, Math.max(1, x1 - x0 - 1), Math.max(1, lane - 1));
+        }
+      });
     });
     // Each track's shown automation, as a thin line over its row.
-    song.tracks.forEach((t, i) => {
+    rows.forEach((row, i) => {
+      if (row.kind !== 'track') return;
+      const t = row.track;
       const key = song.view.lanes[t.id] ?? t.automation.find(l => l.points.length)?.param;
       const lane = t.automation.find(l => l.param === key);
       if (!lane || !lane.points.length) return;
@@ -442,8 +639,8 @@ export class Arrange {
     });
     // Notes being recorded.
     const rec = this.recorder;
-    if (s.recording && rec.trackId !== null) {
-      const i = song.tracks.findIndex(t => t.id === rec.trackId);
+    if (s.recording && rec.trackId !== null && this.rowOfTrack(rec.trackId) >= 0) {
+      const i = this.rowOfTrack(rec.trackId);
       const y = i * trackHeight - this.scrollY;
       ctx.fillStyle = '#ff6b5e';
       for (const [pitch, p] of rec.pending) {
@@ -604,10 +801,10 @@ export class Arrange {
   }
 
   private hit(x: number, y: number): { track: Track; region: Region; part: 'body' | 'right' | 'loop' | 'left' | 'fadeIn' | 'fadeOut' } | null {
-    const song = this.state.song;
-    const i = this.trackAt(y);
-    const track = song.tracks[i];
-    if (!track) return null;
+    const i = this.rowAt(y);
+    const row = this.rows[i];
+    if (row?.kind !== 'track') return null;
+    const track = row.track;
     for (const r of [...track.regions].reverse()) {
       const rect = this.regionRect(i, r);
       if (x < rect.x - 2 || x > rect.x + rect.w + 2 || y < rect.y || y > rect.y + rect.h) continue;
@@ -772,8 +969,9 @@ export class Arrange {
     const s = this.state;
     const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1), y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1);
     const picked = new Set(d.base);
-    s.song.tracks.forEach((t, i) => {
-      for (const r of t.regions) {
+    this.rows.forEach((row, i) => {
+      if (row.kind !== 'track') return;
+      for (const r of row.track.regions) {
         const rect = this.regionRect(i, r);
         if (rect.x < x1 && rect.x + rect.w > x0 && rect.y < y1 && rect.y + rect.h > y0) picked.add(r.id);
       }
@@ -790,17 +988,23 @@ export class Arrange {
     const anchor = findRegion(base, d.anchor)!.region;
     const raw = anchor.start + (x - d.x0) / this.zoom;
     const delta = (free ? Math.max(0, raw) : this.snap(raw)) - anchor.start;
-    const rows = base.tracks.length;
-    let dt = Math.round((y - d.y0) / trackHeight);
+    // Up and down in steps of shown tracks, so folder rows and folded tracks are skipped.
+    const shown = rowsOf(base).flatMap(row => row.kind === 'track' ? [row.track.id] : []);
     const indexes = d.ids.map((id: number) => base.tracks.findIndex((t: Track) => t.regions.some(r => r.id === id)));
-    dt = Math.max(-Math.min(...indexes), Math.min(rows - 1 - Math.max(...indexes), dt));
+    const places = indexes.map(k => shown.indexOf(base.tracks[k].id));
+    const anchorPlace = shown.indexOf(findRegion(base, d.anchor)!.track.id);
+    const pointerRow = this.rows[this.rowAt(y)];
+    if (pointerRow?.kind === 'track' && anchorPlace >= 0) d.dt = shown.indexOf(pointerRow.track.id) - anchorPlace;
+    else if (this.rowAt(y) >= this.rows.length && anchorPlace >= 0) d.dt = shown.length - 1 - anchorPlace;
+    const visible = places.filter(p => p >= 0);
+    const dt = visible.length ? Math.max(-Math.min(...visible), Math.min(shown.length - 1 - Math.max(...visible), d.dt ?? 0)) : 0;
     const minStart = Math.min(...d.ids.map((id: number) => findRegion(base, id)!.region.start));
     const shift = Math.max(delta, -minStart);
     const cmds: Command[] = [];
     d.ids.forEach((id: number, k: number) => {
       const r = findRegion(base, id)!.region;
       // Recordings stay on audio tracks, and notes off them.
-      const target = base.tracks[indexes[k] + dt];
+      const target = places[k] >= 0 ? findTrack(base, shown[places[k] + dt])! : base.tracks[indexes[k]];
       const trackId = !!r.audio === (target.kind === 'audio') ? target.id : base.tracks[indexes[k]].id;
       if (d.copy) cmds.push({ type: 'addRegion', trackId, region: { ...r, start: r.start + shift } });
       else cmds.push({ type: 'updateRegion', id, props: { start: r.start + shift, trackId } });
@@ -874,7 +1078,7 @@ export class Arrange {
       s.history.setView({ scrollBeat: Math.max(0, this.scrollBeat + dx / this.zoom) });
     }
     if (dy) {
-      const max = Math.max(0, s.song.tracks.length * trackHeight - this.lanes.clientHeight + 20);
+      const max = Math.max(0, this.contentHeight - this.lanes.clientHeight + 20);
       const next = Math.max(0, Math.min(max, this.scrollY + dy));
       if (next !== this.scrollY) {
         e.preventDefault();
@@ -961,7 +1165,8 @@ export class Arrange {
     const s = this.state;
     const found = findRegion(s.song, id);
     if (!found) return;
-    const i = s.song.tracks.indexOf(found.track);
+    const i = this.rowOfTrack(found.track.id);
+    if (i < 0) return;
     const rect = this.regionRect(i, found.region);
     const box = this.lanes.getBoundingClientRect();
     editInPlace(new DOMRect(box.left + Math.max(0, rect.x), box.top + rect.y, Math.max(140, Math.min(rect.w, 260)), 20),
@@ -1042,8 +1247,9 @@ class TrackHeader {
 
   private track() { return this.state.song.tracks.find(t => t.id === this.id); }
 
-  update(t: Track, _index: number, selected: boolean) {
+  update(t: Track, _index: number, selected: boolean, inFolder = false) {
     this.element.classList.toggle('selected', selected);
+    this.element.classList.toggle('in-folder', inFolder);
     this.element.classList.toggle('muted', t.mute);
     this.stripe.style.background = trackColors[t.id % trackColors.length];
     if (this.name.textContent !== t.name) this.name.textContent = t.name;
@@ -1080,6 +1286,78 @@ class TrackHeader {
     if (!t) return;
     editInPlace(this.name, t.name, text => {
       if (text !== null && text.trim()) this.state.do({ type: 'updateTrack', id: this.id, props: { name: text.trim() } }, 'Rename track');
+    });
+  }
+}
+
+// A folder's header row: fold it, rename it, and mute or solo all its tracks at once.
+class FolderHeader {
+  readonly element: HTMLElement;
+  private state: AppState;
+  private id: number;
+  private name: HTMLElement;
+  private info: HTMLElement;
+  private fold: HTMLButtonElement;
+  private mute: HTMLButtonElement;
+  private solo: HTMLButtonElement;
+
+  constructor(state: AppState, id: number, menu: () => void) {
+    this.state = state;
+    this.id = id;
+    this.fold = h('button.folder-fold', { 'aria-label': 'Fold' }) as HTMLButtonElement;
+    this.name = h('div.track-name', { title: 'Double-click to rename' });
+    this.info = h('div.folder-info');
+    this.mute = h('button.ms', { title: 'Mute', 'aria-label': 'Mute every track in the folder' }, 'M') as HTMLButtonElement;
+    this.solo = h('button.ms', { title: 'Solo', 'aria-label': 'Solo every track in the folder' }, 'S') as HTMLButtonElement;
+    const more = h('button.track-more', { 'aria-label': 'Folder menu', title: 'Folder menu' }, '⋯');
+    this.element = h('div.track-header.folder-header', {},
+      h('div.stripe'),
+      h('div.track-main', {},
+        h('div.track-top', {}, this.fold, this.name, this.mute, this.solo, more),
+        this.info),
+      h('div'));
+    this.element.addEventListener('contextmenu', e => { e.preventDefault(); menu(); });
+    this.element.addEventListener('dblclick', e => { if (e.target === this.name) this.rename(); });
+    more.addEventListener('click', e => { e.stopPropagation(); menu(); });
+    this.fold.addEventListener('click', () => {
+      const folded = state.song.view.folded;
+      state.history.setView({ folded: folded.includes(id) ? folded.filter(x => x !== id) : [...folded, id] });
+    });
+    this.mute.addEventListener('click', () => this.setAll('mute'));
+    this.solo.addEventListener('click', () => this.setAll('solo'));
+  }
+
+  private tracks() { return folderTracks(this.state.song, this.id); }
+
+  // On for all of them unless all are on already.
+  private setAll(what: 'mute' | 'solo') {
+    const tracks = this.tracks();
+    const on = !tracks.every(t => t[what]);
+    const s = this.state;
+    s.history.begin(on ? (what === 'mute' ? 'Mute folder' : 'Solo folder') : (what === 'mute' ? 'Unmute folder' : 'Unsolo folder'));
+    for (const t of tracks) if (t[what] !== on) s.do({ type: 'updateTrack', id: t.id, props: { [what]: on } });
+    s.history.commit();
+  }
+
+  update(f: Folder, tracks: Track[], folded: boolean) {
+    if (this.name.textContent !== f.name) this.name.textContent = f.name;
+    this.fold.textContent = folded ? '▸' : '▾';
+    this.fold.title = folded ? 'Show the folder’s tracks' : 'Fold the folder’s tracks away';
+    this.fold.setAttribute('aria-expanded', String(!folded));
+    const names = tracks.map(t => t.name).join(', ');
+    const text = `${tracks.length} track${tracks.length === 1 ? '' : 's'} · ${names}`;
+    if (this.info.textContent !== text) { this.info.textContent = text; this.info.title = names; }
+    const allMuted = tracks.every(t => t.mute), allSolo = tracks.every(t => t.solo);
+    this.mute.setAttribute('aria-pressed', String(allMuted));
+    this.solo.setAttribute('aria-pressed', String(allSolo));
+    this.element.classList.toggle('muted', allMuted);
+  }
+
+  rename() {
+    const f = this.state.song.folders.find(x => x.id === this.id);
+    if (!f) return;
+    editInPlace(this.name, f.name, text => {
+      if (text !== null && text.trim()) this.state.do({ type: 'updateFolder', id: this.id, name: text.trim() });
     });
   }
 }

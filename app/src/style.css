@@ -117,6 +117,15 @@ input[type="range"] { accent-color: var(--ember); }
 .empty-arrange p { margin: 2px; }
 .track-header { display: grid; grid-template-columns: 5px 1fr 6px; height: 62px; border-bottom: 1px solid #202228; cursor: default; }
 .track-header.selected { background: #1f2128; }
+.track-header.in-folder { border-left: 10px solid #1b1c22; }
+.folder-header { background: #1c1d23; }
+.folder-header .stripe { background: #5a5f6e; }
+.folder-fold { width: 20px; height: 19px; padding: 0; background: transparent; border-color: transparent; color: var(--muted); font-size: 12px; line-height: 1; }
+.folder-fold:hover { color: var(--text); }
+.folder-info { font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 22px; }
+.track-headers-clip { position: relative; }
+.header-drop { position: absolute; left: 0; right: 0; height: 2px; background: var(--accent, #ff8a3d); pointer-events: none; z-index: 2; }
+.header-drop.into { height: 62px; background: rgba(255,138,61,0.14); outline: 1px solid rgba(255,138,61,0.7); outline-offset: -1px; }
 .track-header.muted .track-main { opacity: 0.5; }
 .stripe { border-radius: 0 2px 2px 0; }
 .track-main { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 4px 6px 4px 9px; min-width: 0; }

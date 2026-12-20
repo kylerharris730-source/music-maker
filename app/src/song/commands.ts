@@ -2,15 +2,17 @@
 // logged, undone and, in milestone 5, sent by Claude. apply() never modifies
 // the song it is given; it returns a new one that shares unchanged parts.
 import {
-  maxTempo, maxTracks, minTempo, newSampler, padCount, quantized, regionEnd,
-  type AudioClip, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
+  maxTempo, maxTracks, minTempo, newSampler, padCount, quantized, regionEnd, tidyFolders,
+  type AudioClip, type Folder, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
 } from './model.ts';
 import { clampParam, masterSpec, trackSpec } from '../audio/params.ts';
 
 export type NoteInput = Omit<Note, 'id'>;
 export type RegionInput = Partial<Omit<Region, 'id' | 'notes' | 'quantize' | 'audio'>> & { notes?: NoteInput[]; quantize?: Partial<Quantize>; audio?: Partial<AudioClip> & { sample: number } };
-export type TrackProps = Partial<Pick<Track, 'name' | 'volumeDb' | 'pan' | 'mute' | 'solo' | 'mono' | 'glide' | 'bendRange'>>;
+export type TrackProps = Partial<Pick<Track, 'name' | 'volumeDb' | 'pan' | 'mute' | 'solo' | 'mono' | 'glide' | 'bendRange'>> & {
+  folder?: number | null;   // into a folder (to the end of its tracks), or out of it with null
+};
 export type RegionProps = Partial<Pick<Region, 'name' | 'start' | 'length' | 'loopLength'>> & { quantize?: Partial<Quantize>; trackId?: number; audio?: Partial<AudioClip> };
 export type SamplerValues = Partial<Omit<SamplerSettings, 'slices'>> & { slices?: Slice[] };
 // A value of null puts a setting back to its default.
@@ -25,7 +27,10 @@ export type Command =
   | { type: 'removeMarker'; id: number }
   | { type: 'addTrack'; sound: TrackSound; name?: string; index?: number; kind?: TrackKind }
   | { type: 'removeTrack'; id: number }
-  | { type: 'moveTrack'; id: number; index: number }
+  | { type: 'moveTrack'; id: number; index: number; folder?: number | null }   // folder: as updateTrack; left out, it stays in its folder
+  | { type: 'addFolder'; name?: string; trackIds: number[] }   // the tracks gather where the first of them is
+  | { type: 'updateFolder'; id: number; name: string }
+  | { type: 'removeFolder'; id: number }                      // its tracks stay, out of the folder
   | { type: 'updateTrack'; id: number; props: TrackProps }
   | { type: 'setTrackSound'; id: number; sound: TrackSound }
   | { type: 'addRegion'; trackId: number; region: RegionInput }
@@ -69,8 +74,23 @@ function sortNotes(notes: Note[]): Note[] {
   return notes.sort((a, b) => a.start - b.start || a.pitch - b.pitch);
 }
 
+const folderCommands = new Set<Command['type']>(['addTrack', 'removeTrack', 'moveTrack', 'updateTrack', 'addFolder', 'updateFolder', 'removeFolder']);
+
 // Applies one command. Returns the new song and any id it created.
 export function apply(song: Song, cmd: Command): { song: Song; created?: number } {
+  const out = run(song, cmd);
+  return folderCommands.has(cmd.type) ? { ...out, song: tidyFolders(out.song) } : out;
+}
+
+// A track with its folder set, or left out of any.
+function inFolder(t: Track, folder: number | null | undefined): Track {
+  if (folder === undefined || folder === t.folder) return t;
+  if (folder !== null) return { ...t, folder };
+  const { folder: _, ...rest } = t;
+  return rest;
+}
+
+function run(song: Song, cmd: Command): { song: Song; created?: number } {
   switch (cmd.type) {
     case 'setSong': {
       const next = { ...song };
@@ -121,7 +141,10 @@ export function apply(song: Song, cmd: Command): { song: Song; created?: number 
         ...(cmd.kind === 'sampler' ? { sampler: newSampler() } : {}),
       };
       const tracks = [...song.tracks];
-      tracks.splice(cmd.index ?? tracks.length, 0, track);
+      const at = clamp(cmd.index ?? tracks.length, 0, tracks.length);
+      // A track added just below one in a folder joins that folder.
+      const above = cmd.index !== undefined ? tracks[at - 1] : undefined;
+      tracks.splice(at, 0, above?.folder !== undefined ? { ...track, folder: above.folder } : track);
       return { song: { ...song, tracks, nextId: id + 1 }, created: id };
     }
     case 'removeTrack':
@@ -130,11 +153,41 @@ export function apply(song: Song, cmd: Command): { song: Song; created?: number 
       const tracks = song.tracks.filter(t => t.id !== cmd.id);
       const track = song.tracks.find(t => t.id === cmd.id);
       if (!track) return { song };
-      tracks.splice(clamp(cmd.index, 0, tracks.length), 0, track);
+      if (cmd.folder != null && !song.folders.some(f => f.id === cmd.folder)) throw new CommandError('No such folder');
+      tracks.splice(clamp(cmd.index, 0, tracks.length), 0, inFolder(track, cmd.folder));
       return { song: { ...song, tracks } };
     }
+    case 'addFolder': {
+      const members = song.tracks.filter(t => cmd.trackIds.includes(t.id));
+      if (!members.length) throw new CommandError('A folder needs at least one track');
+      const id = song.nextId;
+      const folder: Folder = { id, name: cmd.name?.trim() || 'Folder' };
+      // The block goes where the first chosen track is; tidyFolders gathers the rest.
+      const tracks = song.tracks.map(t => cmd.trackIds.includes(t.id) ? { ...t, folder: id } : t);
+      return { song: { ...song, tracks, folders: [...song.folders, folder], nextId: id + 1 }, created: id };
+    }
+    case 'updateFolder': {
+      if (!song.folders.some(f => f.id === cmd.id)) throw new CommandError('No such folder');
+      const folders = song.folders.map(f => f.id !== cmd.id ? f : { ...f, name: cmd.name.trim() || f.name });
+      return { song: { ...song, folders } };
+    }
+    case 'removeFolder':
+      return { song: { ...song, folders: song.folders.filter(f => f.id !== cmd.id), tracks: song.tracks.map(t => t.folder === cmd.id ? inFolder(t, null) : t) } };
     case 'updateTrack': {
       const p = cmd.props;
+      if (p.folder !== undefined) {
+        const t = song.tracks.find(x => x.id === cmd.id);
+        if (!t) throw new CommandError('No such track');
+        if (p.folder !== null && !song.folders.some(f => f.id === p.folder)) throw new CommandError('No such folder');
+        if (p.folder !== (t.folder ?? null)) {
+          // Into a folder: after its last track. Out of one: just below it.
+          const rest = song.tracks.filter(x => x.id !== t.id);
+          const block = (p.folder ?? t.folder)!;
+          const last = rest.reduce((at, x, i) => x.folder === block ? i : at, -1);
+          rest.splice(last + 1, 0, inFolder(t, p.folder));
+          song = { ...song, tracks: rest };
+        }
+      }
       return mapTrack(song, cmd.id, t => ({
         ...t,
         ...(p.name !== undefined ? { name: p.name.trim() || t.name } : {}),

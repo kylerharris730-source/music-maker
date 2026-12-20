@@ -154,7 +154,7 @@ export class ClaudeBridge {
       markers: song.markers.map(m => ({ id: m.id, name: m.name, beat: m.beat, at: this.where(m.beat) })),
       master: song.master,
       tracks: song.tracks.map(t => ({
-        id: t.id, name: t.name, kind: t.kind,
+        id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}),
         sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
         ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
         volumeDb: t.volumeDb, pan: t.pan, ...(t.mute ? { mute: true } : {}), ...(t.solo ? { solo: true } : {}),
@@ -170,6 +170,7 @@ export class ClaudeBridge {
           };
         }),
       })),
+      ...(song.folders.length ? { folders: song.folders.map(f => ({ id: f.id, name: f.name })) } : {}),
       ...(song.samples.length ? { samples: song.samples.map(s => ({ id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, ...(s.source ? { source: s.source } : {}) })) } : {}),
       chordsByBar: chords.map((c, i) => `${i + 1}:${c || '-'}`).join(' '),
       undo: this.state.history.undoLabel || null,
@@ -301,7 +302,8 @@ export class ClaudeBridge {
           kickPresets: kickPresets.map(p => ({ name: p.name, hint: p.hint, kit: Object.fromEntries(p.values.map((v, i) => [`0.${i}`, v])) })),
         },
         commands: 'edit takes a list of these: setSong{tempo,timeSignature,title}, setLoop{on,start,end}, addMarker{beat,name}, updateMarker, removeMarker{id}, '
-          + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange}}, '
+          + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index,folder?}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange,folder (id, or null to take it out)}}, '
+          + 'addFolder{name,trackIds} (groups tracks; they gather where the first is), updateFolder{id,name}, removeFolder{id} (ungroups, keeps the tracks), '
           + 'setTrackSound{id,soundName}, addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing}}}, '
           + 'updateRegion{id,props:{name,start,length,loopLength,quantize,trackId}}, removeRegions{ids}, splitRegion{id,beat}, '
           + 'addNotes{regionId,notes}, updateNotes{regionId,changes:[{id,pitch?,start?,length?,velocity?}]}, removeNotes{regionId,ids}, '

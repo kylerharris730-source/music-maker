@@ -186,3 +186,42 @@ test('duplicating a track copies its automation with everything else', async () 
   assert.equal(copy.volumeDb, -7);
   assert.deepEqual(copy.regions.map(x => x.notes.map(n => n.pitch)), [[60]]);
 });
+
+test('folders keep their tracks together, and moving tracks in and out works', () => {
+  let song = newSong();
+  const ids: number[] = [];
+  for (const name of ['A', 'B', 'C', 'D', 'E']) { const r = apply(song, { type: 'addTrack', sound, name }); song = r.song; ids.push(r.created!); }
+  const names = () => song.tracks.map(t => t.name + (t.folder !== undefined ? '*' : '')).join(' ');
+  // B and D into a folder: D gathers up to B.
+  let r = apply(song, { type: 'addFolder', name: 'Keys', trackIds: [ids[1], ids[3]] });
+  song = r.song;
+  const keys = r.created!;
+  assert.equal(names(), 'A B* D* C E');
+  // A track added below one in the folder joins it.
+  song = apply(song, { type: 'addTrack', sound, name: 'F', index: 2 }).song;
+  assert.equal(names(), 'A B* F* D* C E');
+  // Into the folder from outside: to its end.
+  song = apply(song, { type: 'updateTrack', id: ids[4], props: { folder: keys } }).song;
+  assert.equal(names(), 'A B* F* D* E* C');
+  // Out of it: just below it.
+  song = apply(song, { type: 'updateTrack', id: ids[1], props: { folder: null } }).song;
+  assert.equal(names(), 'A F* D* E* B C');
+  // Moving a member away without leaving the folder snaps it back with the others.
+  song = apply(song, { type: 'moveTrack', id: ids[3], index: 5 }).song;
+  assert.equal(names(), 'A F* E* D* B C');
+  // Ungrouping keeps the tracks where they are; an emptied folder goes.
+  const ungrouped = apply(song, { type: 'removeFolder', id: keys }).song;
+  assert.equal(ungrouped.tracks.map(t => t.name).join(' '), 'A F E D B C');
+  assert.equal(ungrouped.folders.length, 0);
+  let emptied = song;
+  for (const t of song.tracks.filter(x => x.folder === keys)) emptied = apply(emptied, { type: 'removeTrack', id: t.id }).song;
+  assert.equal(emptied.folders.length, 0, 'deleting every track deletes the folder');
+  // Saved and loaded, folders come back, and a hand-edited file is tidied.
+  const back = parseSong(serializeSong(song));
+  assert.deepEqual(back.folders, song.folders);
+  const messy = JSON.parse(serializeSong(song));
+  messy.tracks.push(messy.tracks.splice(1, 1)[0]);   // a member moved to the end
+  messy.tracks[0].folder = 999;                      // a folder that does not exist
+  const tidy = parseSong(JSON.stringify(messy));
+  assert.equal(tidy.tracks.map(t => t.name + (t.folder !== undefined ? '*' : '')).join(' '), 'A E* D* F* B C', 'F rejoins its folder; A forgets the missing one');
+});

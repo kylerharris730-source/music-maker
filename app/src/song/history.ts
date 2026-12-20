@@ -132,7 +132,10 @@ export function describe(cmd: Command): string {
     case 'addTrack': return 'New track';
     case 'removeTrack': return 'Delete track';
     case 'moveTrack': return 'Move track';
-    case 'updateTrack': return 'Track settings';
+    case 'updateTrack': return cmd.props.folder === null ? 'Take out of folder' : cmd.props.folder !== undefined ? 'Move to folder' : 'Track settings';
+    case 'addFolder': return 'New folder';
+    case 'updateFolder': return 'Rename folder';
+    case 'removeFolder': return 'Ungroup folder';
     case 'setTrackSound': return 'Change sound';
     case 'addRegion': return 'New region';
     case 'updateRegion': return 'Edit region';

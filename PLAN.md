@@ -222,7 +222,7 @@ back in.
 | Freeze and flatten | High | Save CPU; turn an instrument into editable audio |
 | Sample browser | High | Search folders, preview, favourites, filter by BPM or key |
 | Tempo automation | High | Tempo changes and accelerandos |
-| Track folders | High | Fold related tracks in big arrangements |
+| Track folders | High | Fold related tracks in big arrangements. Done in 0.2 |
 | VST3 hosting | High, long-term | Third-party instruments and effects |
 
 ### Sampler: make it the strongest part
@@ -347,6 +347,11 @@ searchable command palette.
   out with equal-power curves. You set them with the handles at the top of
   the clip or with knobs in the Audio panel. Clips that overlap on one track
   crossfade across the overlap. Splitting a clip keeps the outer fades.
+- Done: track folders. Put a track in a new folder from its menu, or drag a
+  track header onto a folder's header or among its tracks. A folder folds
+  away and shows its tracks' regions as thin bars. Its M and S buttons mute
+  or solo every track in it. Folding is part of the view, not undo. Claude
+  can use the addFolder, updateFolder and removeFolder commands.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
