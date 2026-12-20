@@ -408,6 +408,23 @@ function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
   return out;
 }
 
+// Duplicating a track: the addTrack that makes the copy, then, given the
+// copy's id, everything else it carries: mixer settings, effects, kit, sampler,
+// automation and regions.
+export function duplicateTrack(t: Track, index: number): { add: Command; rest: (copy: number) => Command[] } {
+  return {
+    add: { type: 'addTrack', sound: t.sound, kind: t.kind, name: `${t.name} copy`, index },
+    rest: copy => [
+      { type: 'updateTrack', id: copy, props: { volumeDb: t.volumeDb, pan: t.pan, mono: t.mono, glide: t.glide, bendRange: t.bendRange } },
+      ...(Object.keys(t.fx).length ? [{ type: 'setTrackParams', id: copy, values: t.fx } as Command] : []),
+      ...(t.kind === 'drums' && Object.keys(t.kit).length ? [{ type: 'setDrum', id: copy, values: t.kit } as Command] : []),
+      ...(t.sampler ? [{ type: 'setSampler', id: copy, values: t.sampler } as Command] : []),
+      ...t.automation.map(l => ({ type: 'setAutomation', id: copy, param: l.param, points: l.points, on: l.on }) as Command),
+      ...t.regions.map(r => ({ type: 'addRegion', trackId: copy, region: { ...r, notes: r.notes } }) as Command),
+    ],
+  };
+}
+
 export function applyAll(song: Song, cmds: Command[]): Song {
   return cmds.reduce((s, c) => apply(s, c).song, song);
 }

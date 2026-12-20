@@ -5,7 +5,7 @@ import { icon } from './icons';
 import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
 import { trackColors, soundOf, type AppState } from './state';
 import type { Recorder } from '../recorder';
-import { regionNotesInSong } from '../song/commands.ts';
+import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
 import type { Command } from '../song/commands.ts';
 import { audioSound, drumSound, findRegion, findTrack, samplerSound, secondsToBeats, type Region, type Track } from '../song/model.ts';
 import { samples, sampleRate } from '../audio/samples.ts';
@@ -214,14 +214,11 @@ export class Arrange {
     contextMenu(row.left + 40, row.top + 30, [
       { label: 'Rename', action: () => this.headerRows.get(id)!.rename() },
       { label: 'Duplicate track', action: () => {
+        const dup = duplicateTrack(t, i + 1);
         s.history.begin('Duplicate track');
-        const copy = s.do({ type: 'addTrack', sound: t.sound, kind: t.kind, name: `${t.name} copy`, index: i + 1 });
+        const copy = s.do(dup.add);
         if (copy === undefined) { s.history.cancel(); return; }
-        s.do({ type: 'updateTrack', id: copy, props: { volumeDb: t.volumeDb, pan: t.pan, mono: t.mono, glide: t.glide, bendRange: t.bendRange } });
-        if (Object.keys(t.fx).length) s.do({ type: 'setTrackParams', id: copy, values: t.fx });
-        if (t.kind === 'drums' && Object.keys(t.kit).length) s.do({ type: 'setDrum', id: copy, values: t.kit });
-        if (t.sampler) s.do({ type: 'setSampler', id: copy, values: t.sampler });
-        for (const r of t.regions) s.do({ type: 'addRegion', trackId: copy, region: { ...r, notes: r.notes } });
+        for (const cmd of dup.rest(copy)) s.do(cmd);
         s.history.commit();
       } },
       { label: 'Move up', disabled: i === 0, action: () => s.do({ type: 'moveTrack', id, index: i - 1 }) },

@@ -166,3 +166,23 @@ test('a song saved before effects and drums opens with them filled in', () => {
   assert.equal(opened.tracks[0].kind, 'instrument');
   assert.deepEqual([opened.tracks[0].fx, opened.tracks[0].kit, opened.tracks[0].automation], [{}, {}, []]);
 });
+test('duplicating a track copies its automation with everything else', async () => {
+  const { duplicateTrack } = await import('../src/song/commands.ts');
+  let song = newSong();
+  let r = apply(song, { type: 'addTrack', sound, name: 'Lead' }); song = r.song; const id = r.created!;
+  song = apply(song, { type: 'updateTrack', id, props: { volumeDb: -7, pan: 0.3 } }).song;
+  song = apply(song, { type: 'setTrackParams', id, values: { 'filter.on': 1, 'filter.cutoff': 1200 } }).song;
+  song = apply(song, { type: 'setAutomation', id, param: 'filter.cutoff', points: [{ beat: 0, value: 400 }, { beat: 8, value: 6000 }] }).song;
+  song = apply(song, { type: 'setAutomation', id, param: 'volume', points: [{ beat: 4, value: -12 }], on: false }).song;
+  song = apply(song, { type: 'addRegion', trackId: id, region: { start: 0, length: 4, notes: [{ pitch: 60, start: 0, length: 1, velocity: 90 }] } }).song;
+  const t = song.tracks.find(x => x.id === id)!;
+  const dup = duplicateTrack(t, song.tracks.indexOf(t) + 1);
+  r = apply(song, dup.add); song = r.song;
+  for (const cmd of dup.rest(r.created!)) song = apply(song, cmd).song;
+  const copy = song.tracks.find(x => x.id === r.created)!;
+  assert.equal(copy.name, 'Lead copy');
+  assert.deepEqual(copy.automation, t.automation);
+  assert.deepEqual(copy.fx, t.fx);
+  assert.equal(copy.volumeDb, -7);
+  assert.deepEqual(copy.regions.map(x => x.notes.map(n => n.pitch)), [[60]]);
+});
