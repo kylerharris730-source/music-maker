@@ -11,7 +11,7 @@ export const engineFlags = ['-std=c++11', '-O3', '-fwrapv', '-fno-exceptions', '
 export function buildEngine() {
   mkdirSync(join(root, 'app/public'), { recursive: true });
   emxx([...engineFlags, ...engineSources, '--no-entry', '-sSTANDALONE_WASM', '-sFILESYSTEM=0',
-    '-sINITIAL_MEMORY=32MB', '-sSTACK_SIZE=128KB', '-sALLOW_MEMORY_GROWTH=1', '-sMAXIMUM_MEMORY=2GB', '-sEXPORT_KEEPALIVE=1',
+    '-sINITIAL_MEMORY=64MB', '-sSTACK_SIZE=128KB', '-sALLOW_MEMORY_GROWTH=1', '-sMAXIMUM_MEMORY=2GB', '-sEXPORT_KEEPALIVE=1',
     '-o', 'app/public/engine.wasm'], root);
 }
 

@@ -15,7 +15,7 @@
 #define API extern "C"
 #endif
 
-static const int kTracks = 32;
+static const int kTracks = 64;
 static const int kBlock = 128;               // render calls are cut into blocks of this
 static const float kDrumGain = 0.5f;         // the kit, level with the FM voices
 

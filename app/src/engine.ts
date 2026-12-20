@@ -5,7 +5,7 @@ import workletUrl from './audio/worklet.ts?worker&url';
 import { compileSong } from './audio/compile.ts';
 import { kitPart, type DrumParam } from './audio/drums.ts';
 import { masterParams, masterValue, trackParams, trackValue } from './audio/params.ts';
-import { patchFromBase64, type Song, type Track } from './song/model.ts';
+import { maxTracks, patchFromBase64, type Song, type Track } from './song/model.ts';
 import { samplerSetup, samples } from './audio/samples.ts';
 import { engineImports } from './audio/samples-engine.ts';
 
@@ -86,7 +86,7 @@ export class Engine {
   private slots = new Map<number, number>();     // track id -> engine slot
   private sent = new Map<number, Sent>();          // by slot
   private masterSent = new Float64Array(masterParams.length).fill(NaN);
-  private maxSlots = 32;
+  private maxSlots = maxTracks;
   private compiledFrom: unknown[] = [];
   private sampleSlots = new Map<string, number>();  // sample file -> engine sample slot
   private samplesSent = 0;                          // grows each time a sample reaches the engine

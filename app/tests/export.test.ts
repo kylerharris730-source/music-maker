@@ -135,3 +135,21 @@ test('stems add up to the mix without its limiter, all the same length, and fold
   const back = decodeWav(encodeWav([Float32Array.of(1.5, -2)], 44100, 32));
   assert.deepEqual([...back.channels[0]], [1.5, -2]);
 });
+
+test('the engine takes as many tracks as a song can have, and the last one plays', async () => {
+  const { apply } = await import('../src/song/commands.ts');
+  const { maxTracks, newSong } = await import('../src/song/model.ts');
+  const module = await wasm();
+  const { engineInstance } = await import('../src/audio/render.ts');
+  assert.equal((await engineInstance(module)).mm_max_tracks(), maxTracks, 'engine and app agree');
+  assert.ok(maxTracks >= 64);
+  let song = newSong();
+  for (let i = 0; i < maxTracks; i++) song = apply(song, { type: 'addTrack', sound: pick('E.PIANO 1') }).song;
+  assert.throws(() => apply(song, { type: 'addTrack', sound: pick('E.PIANO 1') }), /64 tracks/);
+  const last = song.tracks[maxTracks - 1];
+  song = apply(song, { type: 'addRegion', trackId: last.id, region: { start: 0, length: 4, notes: [{ pitch: 60, start: 0, length: 2, velocity: 100 }] } }).song;
+  const r = await renderSong(module, song, { start: 0, end: 4 });
+  let peak = 0;
+  for (const x of r.left) peak = Math.max(peak, Math.abs(x));
+  assert.ok(peak > 0.01, `track ${maxTracks} is heard: peak ${peak}`);
+});

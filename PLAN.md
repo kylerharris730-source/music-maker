@@ -206,7 +206,8 @@ back in.
 - **The top bar jittered during playback.** The limiter's "−x dB" readout
   came and went and pushed everything sideways. Fixed: every readout in the bar
   keeps a fixed width.
-- **32-track engine limit.** Some songs already use 24 tracks.
+- **32-track engine limit.** Some songs already use 24 tracks. Fixed: 64
+  tracks, with a test that the engine and the app agree and the last one plays.
 
 ### Priorities
 
@@ -357,6 +358,9 @@ searchable command palette.
   the mix and start together. They skip the master limiter and are written
   as 32-bit float, so together they add up to the mix (a test checks this).
   You can tick an option to send each stem through the limiter instead.
+- Done: 64 tracks instead of 32. The engine starts with 64 MB of memory, since
+  each track's effects hold about 0.75 MB, mostly the two-second delay line.
+  Rendering speed is unchanged.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;

@@ -177,7 +177,7 @@ export interface Song {
   view: SongView;            // where you left off; not part of undo
 }
 
-export const maxTracks = 32;
+export const maxTracks = 64;   // the engine's kTracks (engine/src/api.cpp); a test checks they agree
 export const minTempo = 30;
 export const maxTempo = 300;
 
