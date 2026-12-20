@@ -5,7 +5,7 @@ import { clipStride, compileSong, type PlayerSong } from './compile.ts';
 import { Player, blockFrames, type EngineCalls } from './player.ts';
 import { masterParams, masterValue, trackParams, trackValue } from './params.ts';
 import { patchFromBase64, regionEnd, type Song, type Track } from '../song/model.ts';
-import { samplerSetup, samples } from './samples.ts';
+import { samplerSetup, samples, unloadedMessage, unloadedSamples } from './samples.ts';
 import { loadSampleInto, loadSamplerSetup } from './samples-engine.ts';
 import { engineImports } from './samples-engine.ts';
 
@@ -117,6 +117,8 @@ export interface RenderOptions {
   maxTail?: number;           // seconds of tail to keep at most (default 12)
   onProgress?: (fraction: number) => void;
   yieldEvery?: number;        // blocks between pauses that let the page breathe (0: never)
+  // Render even when samples the song plays are not in memory (they stay silent).
+  allowUnloadedSamples?: boolean;
   // After each block: the engine, and the frame of the song (from start) its output belongs to.
   onBlock?: (e: EngineExports, frame: number) => void;
 }
@@ -155,6 +157,9 @@ function breathe(): Promise<void> {
 export async function renderSong(module: WebAssembly.Module | EngineExports, song: Song, o: RenderOptions): Promise<Rendered> {
   const e = module instanceof WebAssembly.Module ? await engineInstance(module) : module;
   if (!(o.end > o.start)) throw new Error('Nothing to render: the range is empty');
+  // A sample not in memory would render as silence and the export would look fine.
+  const unloaded = unloadedSamples(song);
+  if (unloaded.length && !o.allowUnloadedSamples) throw new Error(`Not rendered: ${unloadedMessage(unloaded)}`);
   const sampleSlots = loadSong(e, song);
   const slotOf = (id: number) => { const i = song.tracks.findIndex(t => t.id === id); return i < e.mm_max_tracks() ? i : -1; };
   const player = new Player(e, renderRate);

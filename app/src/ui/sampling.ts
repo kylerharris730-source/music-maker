@@ -15,26 +15,35 @@ export const audioExtensions = /\.(wav|mp3|ogg|oga|flac|m4a|aac|opus|webm|aif|ai
 const baseName = (name: string) => name.replace(/^.*[\\/]/, '').replace(/\.[a-z0-9]{2,4}$/i, '');
 
 export class Sampling {
-  private loading = new Set<string>();
+  private loading = new Map<string, Promise<void>>();
   constructor(private state: AppState, private session: Session) {}
 
-  // Reads any of the song's samples not yet in memory.
+  // Reads any of the song's samples not yet in memory. Resolves once every one
+  // has loaded or failed, including reads another call had already started.
   async ensureLoaded(song: Song) {
     const id = this.session.id;
     if (!id) return;
+    const waits: Promise<void>[] = [];
     for (const s of song.samples) {
-      if (samples.has(s.file) || this.loading.has(s.file)) continue;
-      this.loading.add(s.file);
-      try {
-        samples.set(s.file, readSampleWav(await files.readSample(id, s.file)));
-      } catch (err) {
-        samples.missing.add(s.file);
-        this.state.notify('song');
-        this.state.toast(`Could not read the sample “${s.name}”: ${(err as Error).message}`);
-      } finally {
-        this.loading.delete(s.file);
+      if (samples.has(s.file)) continue;
+      let p = this.loading.get(s.file);
+      if (!p) {
+        p = (async () => {
+          try {
+            samples.set(s.file, readSampleWav(await files.readSample(id, s.file)));
+          } catch (err) {
+            samples.missing.add(s.file);
+            this.state.notify('song');
+            this.state.toast(`Could not read the sample “${s.name}”: ${(err as Error).message}`);
+          } finally {
+            this.loading.delete(s.file);
+          }
+        })();
+        this.loading.set(s.file, p);
       }
+      waits.push(p);
     }
+    await Promise.all(waits);
   }
 
   // Any format Chromium reads (WAV, MP3, OGG, FLAC, M4A...), at the engine's rate.

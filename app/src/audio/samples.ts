@@ -2,7 +2,7 @@
 // file, keyed by file name (file names carry a random tag, so two songs never
 // share one by accident). Also what a sampler track asks of the engine.
 import { decodeWav, encodeWav } from './wav.ts';
-import { padCount, padNote, type SamplerSettings, type SampleInfo } from '../song/model.ts';
+import { padCount, padNote, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
 
 export const sampleRate = 44100;
 
@@ -57,6 +57,26 @@ class SampleStore {
 }
 
 export const samples = new SampleStore();
+
+// The song's samples that tracks play: sampler sounds and audio clips.
+export function usedSamples(song: Song): SampleInfo[] {
+  const ids = new Set<number>();
+  for (const t of song.tracks) {
+    if (t.kind === 'sampler' && t.sampler?.sample != null) ids.add(t.sampler.sample);
+    if (t.kind === 'audio') for (const r of t.regions) if (r.audio) ids.add(r.audio.sample);
+  }
+  return song.samples.filter(s => ids.has(s.id));
+}
+
+// Played samples whose audio is not in memory: a render now would leave them silent.
+export const unloadedSamples = (song: Song): SampleInfo[] => usedSamples(song).filter(s => !samples.has(s.file));
+
+export function unloadedMessage(list: SampleInfo[]): string {
+  const names = list.slice(0, 4).map(s => `“${s.name}”`).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
+  const gone = list.filter(s => samples.missing.has(s.file)).length;
+  return `${list.length} sample${list.length > 1 ? 's' : ''} the song plays ${list.length > 1 ? 'are' : 'is'} not loaded (${names}). `
+    + (gone ? `${gone === list.length ? 'Their files are' : 'Some files are'} missing from the song folder: put them back and reopen the song.` : 'Wait a moment for them to load, then try again.');
+}
 
 // A file name for a new sample: its name made safe, plus a random tag.
 export function sampleFileName(name: string): string {

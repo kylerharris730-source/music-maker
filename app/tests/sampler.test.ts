@@ -130,3 +130,18 @@ test('a ringing note with beating strings is one hit, and notes in file names ar
   assert.equal(noteInName('drum loop.wav'), null);
   assert.equal(noteInName('cymbal_crash2_f1.wav'), null);   // f1 is forte, not F1
 });
+
+test('a render refuses to run while a sample the song plays is not loaded', async () => {
+  let { song, sample } = base('steps-unloaded.wav', steps());
+  const t = run(song, { type: 'addTrack', sound: samplerSound, kind: 'sampler' });
+  song = run(t.song, { type: 'setSampler', id: t.id, values: { sample, mode: 'chop', slices: evenSlices(0, rate, 4) } }).song;
+  song = run(song, { type: 'addRegion', trackId: t.id, region: { start: 0, length: 2, notes: [{ pitch: padNote, start: 0, length: 1, velocity: 127 }] } }).song;
+  // The song names a file whose audio is not in memory: it would render silent.
+  const gone = { ...song, samples: song.samples.map(s => ({ ...s, file: 'never-loaded.wav' })) };
+  await assert.rejects(renderSong(module, gone, { start: 0, end: 2 }), /not loaded.*“steps”/);
+  const silent = await renderSong(module, gone, { start: 0, end: 2, allowUnloadedSamples: true });
+  assert.ok(rms(silent.left, 0, silent.left.length) < 1e-4, 'allowed, it renders silence');
+  // A sample nothing plays does not block the render.
+  const unused = { ...gone, tracks: gone.tracks.filter(x => x.id !== t.id) };
+  await renderSong(module, unused, { start: 0, end: 2 });
+});

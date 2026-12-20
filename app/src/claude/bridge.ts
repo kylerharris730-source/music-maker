@@ -315,6 +315,7 @@ export class ClaudeBridge {
     },
 
     async listen(this: ClaudeBridge, a: Args) {
+      await this.state.sampling?.ensureLoaded(this.song);
       return listen(this.state.engine.module, this.song, a, a.track === undefined ? undefined : this.track(a.track).id);
     },
 
@@ -331,7 +332,10 @@ export class ClaudeBridge {
         outOfKey: key ? outOfKey(song, key, notes) : [],
         clashes: findClashes(song, notes, Number(a.clashes ?? 20)),
       };
-      if (a.audio !== false) out.audio = await measureSong(this.state.engine.module, song, { start, end }, 400);
+      if (a.audio !== false) {
+        await this.state.sampling?.ensureLoaded(song);
+        out.audio = await measureSong(this.state.engine.module, song, { start, end }, 400);
+      }
       return out;
     },
 

@@ -66,6 +66,8 @@ export async function exportToGame(state: AppState, name: string, range: { start
   Promise<{ written: string[]; kept: boolean; lines: string[]; replaced: boolean; seconds: number; lufs: number; peakDb: number }> {
   if (!validTrackName(name)) throw new Error(`A track name is lower-case letters, digits and underscores, starting with a letter (the game's are ${gameTracks.map(t => t[0]).join(', ')}): not “${name}”`);
   const game = window.gameMusic;
+  progressText('Loading samples…');
+  await state.sampling?.ensureLoaded(state.song);
   progressText('Rendering the loop…');
   const r = await renderSong(state.engine.module, boostedForGame(state.song), { start: range.start, end: range.end, seamless: true, yieldEvery: 400, onProgress: progress });
   progressText('Encoding…');
@@ -111,6 +113,7 @@ export async function exportDialog(state: AppState) {
 
   const render = async (seamless: boolean) => {
     progress.value = 0;
+    await state.sampling?.ensureLoaded(state.song);
     return renderSong(state.engine.module, state.song, {
       start: range.start, end: range.end, seamless, yieldEvery: 400,
       onProgress: f => { progress.value = f; },
