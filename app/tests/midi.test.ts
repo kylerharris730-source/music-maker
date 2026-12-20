@@ -45,3 +45,25 @@ test('importing adds tracks and regions as one undo step', () => {
   h.undo();
   assert.equal(h.song.tracks.length, 0);
 });
+
+test('MIDI export of a range keeps only those beats, starting at 0, notes cut at its edges', () => {
+  let song = newSong();
+  const h = new History(song);
+  const id = h.do({ type: 'addTrack', sound: pick('PIANO 1'), name: 'Keys' })!;
+  h.do({ type: 'addRegion', trackId: id, region: { start: 0, length: 16, notes: [
+    { pitch: 60, start: 0, length: 1, velocity: 100 },     // before the range
+    { pitch: 62, start: 3, length: 2, velocity: 100 },     // crosses its start (beat 4)
+    { pitch: 64, start: 6, length: 1, velocity: 100 },     // inside
+    { pitch: 65, start: 7, length: 3, velocity: 100 },     // crosses its end (beat 8)
+    { pitch: 67, start: 12, length: 1, velocity: 100 },    // after
+  ] } });
+  h.do({ type: 'addMarker', beat: 0, name: 'Start' });
+  h.do({ type: 'addMarker', beat: 4, name: 'Here' });
+  song = h.song;
+  const whole = importMidi(exportMidi(song));
+  assert.equal(whole.parts.at(-1)!.notes.length, 5);
+  const part = importMidi(exportMidi(song, { start: 4, end: 8 }));
+  const notes = part.parts.at(-1)!.notes.map(n => [n.pitch, n.start, n.length]);
+  assert.deepEqual(notes, [[62, 0, 1], [64, 2, 1], [65, 3, 1]]);
+  assert.deepEqual(part.markers.map(m => [m.name, m.beat]), [['Here', 0]]);
+});

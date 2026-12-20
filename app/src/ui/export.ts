@@ -197,8 +197,8 @@ export async function exportDialog(state: AppState) {
   }, 'Seamless loop WAV…');
   const midiButton = h('button.export-action', {
     onclick: async () => {
-      const path = await save(`${fileName(song.title)}.mid`, exportMidi(state.song), { name: 'MIDI file', extensions: ['mid', 'midi'] });
-      say(path ? `Saved ${path}` : 'Not saved.', 'Every track as you hear it, drums on channel 10.');
+      const path = await save(`${fileName(song.title)}.mid`, exportMidi(state.song, range), { name: 'MIDI file', extensions: ['mid', 'midi'] });
+      say(path ? `Saved ${path}` : 'Not saved.', `Every track as you hear it, drums on channel 10: ${range.what}.`);
     },
   }, 'MIDI…');
 

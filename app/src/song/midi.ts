@@ -34,14 +34,18 @@ function trackChunk(events: Ev[]): number[] {
   return chunk('MTrk', body);
 }
 
-export function exportMidi(song: Song): Uint8Array {
-  const tick = (beat: number) => Math.max(0, Math.round(beat * ppq));
+// range: just these beats, moved to start at 0 (the export dialog passes the
+// loop range when the loop is on). Notes crossing its edges are cut to fit.
+export function exportMidi(song: Song, range?: { start: number; end: number }): Uint8Array {
+  const from = range?.start ?? 0, to = range?.end ?? Infinity;
+  const tick = (beat: number) => Math.max(0, Math.round((beat - from) * ppq));
+  const inside = (beat: number) => beat >= from && beat < to;
   const meta = (type: number, data: number[]) => [0xff, type, ...vlq(data.length), ...data];
   const conductor: Ev[] = [
     { tick: 0, order: 0, bytes: meta(0x03, text(song.title)) },
     { tick: 0, order: 1, bytes: meta(0x51, (n => [(n >> 16) & 255, (n >> 8) & 255, n & 255])(Math.round(60e6 / song.tempo))) },
     { tick: 0, order: 2, bytes: meta(0x58, [song.timeSignature[0], Math.round(Math.log2(song.timeSignature[1])), 24, 8]) },
-    ...song.markers.map(m => ({ tick: tick(m.beat), order: 3, bytes: meta(0x06, text(m.name)) })),
+    ...song.markers.filter(m => inside(m.beat)).map(m => ({ tick: tick(m.beat), order: 3, bytes: meta(0x06, text(m.name)) })),
   ];
   const compiled = compileSong(song, id => song.tracks.findIndex(t => t.id === id));
   const chunks = [trackChunk(conductor)];
@@ -52,19 +56,23 @@ export function exportMidi(song: Song): Uint8Array {
     const ev: Ev[] = [{ tick: 0, order: 0, bytes: meta(0x03, text(t.name)) }];
     const n = compiled.notes;
     for (let i = 0; i < n.length; i += 5) {
-      if (n[i + 2] !== slot) continue;
-      const start = tick(n[i]), end = Math.max(start + 1, tick(n[i + 1]));
+      if (n[i + 2] !== slot || n[i + 1] <= from || n[i] >= to) continue;
+      const start = tick(Math.max(n[i], from)), end = Math.max(start + 1, tick(Math.min(n[i + 1], to)));
       ev.push({ tick: start, order: 2, bytes: [0x90 | ch, n[i + 3], Math.max(1, Math.min(127, n[i + 4]))] });
       ev.push({ tick: end, order: 1, bytes: [0x80 | ch, n[i + 3], 0] });
     }
     const c = compiled.controls;
+    const message = (kind: number, v: number) => kind === 1 ? (b => [0xe0 | ch, b & 0x7f, b >> 7])(Math.max(0, Math.min(16383, v + 8192)))
+      : [0xb0 | ch, kind === 0 ? 64 : 1, Math.max(0, Math.min(127, v))];
+    // Pedal, bend and mod wheel as they stand where the range starts.
+    const before = new Map<number, number>();
     for (let i = 0; i < c.length; i += 4) {
       if (c[i + 1] !== slot) continue;
-      const kind = c[i + 2], v = c[i + 3];
-      const bytes = kind === 1 ? (b => [0xe0 | ch, b & 0x7f, b >> 7])(Math.max(0, Math.min(16383, v + 8192)))
-        : [0xb0 | ch, kind === 0 ? 64 : 1, Math.max(0, Math.min(127, v))];
-      ev.push({ tick: tick(c[i]), order: 1, bytes });
+      if (c[i] < from) { before.set(c[i + 2], c[i + 3]); continue; }
+      if (c[i] >= to) continue;
+      ev.push({ tick: tick(c[i]), order: 1, bytes: message(c[i + 2], c[i + 3]) });
     }
+    for (const [kind, v] of before) ev.push({ tick: 0, order: 1, bytes: message(kind, v) });
     chunks.push(trackChunk(ev));
   });
   const header = chunk('MThd', [0, 1, 0, chunks.length, ppq >> 8, ppq & 255]);
