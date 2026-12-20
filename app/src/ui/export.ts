@@ -4,7 +4,7 @@ import { icon } from './icons';
 import { confirmDialog } from './inline';
 import { download } from './voice';
 import type { AppState } from './state';
-import { boostedForGame, gameBoost, gameBoostDb, renderSong, songEnd, type Rendered } from '../audio/render.ts';
+import { boostedForGame, gameBoost, gameBoostDb, renderSong, renderStems, songEnd, stemsOf, type Rendered } from '../audio/render.ts';
 import { encodeWav, halveRate } from '../audio/wav.ts';
 import { encodeM4a } from '../audio/m4a.ts';
 import { addMidi, exportMidi, importMidi } from '../song/midi.ts';
@@ -23,6 +23,10 @@ interface ExportFiles {
   save(o: { name: string; bytes: Uint8Array; filters: { name: string; extensions: string[] }[] }): Promise<string | null>;
   open(o: { filters: { name: string; extensions: string[] }[] }): Promise<{ name: string; bytes: Uint8Array } | null>;
   reveal(file: string): Promise<void>;
+  // A new folder named `name` where the user picks; files can then be written into it one by one.
+  pickFolder(o: { name: string }): Promise<string | null>;
+  writeInto(o: { dir: string; name: string; bytes: Uint8Array }): Promise<string>;
+  revealFolder(dir: string): Promise<void>;
 }
 declare global { interface Window { gameMusic?: GameMusic; exportFiles?: ExportFiles } }
 
@@ -205,6 +209,49 @@ export async function exportDialog(state: AppState) {
     },
   }, 'MIDI…');
 
+  // ---- stems ----
+  const hasFolders = song.folders.length > 0;
+  const stemFolders = h('input', { type: 'checkbox', checked: hasFolders, disabled: !hasFolders }) as HTMLInputElement;
+  const stemLimiter = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const stemsButton = h('button.export-action', {
+    title: 'Every track you hear as its own WAV, all the same length, starting together',
+    onclick: async () => {
+      const stems = stemsOf(state.song, stemFolders.checked);
+      if (!stems.length) { say('No stems: every track is muted, left out by a solo, or empty.'); return; }
+      setBusy(true);
+      try {
+        const title = fileName(state.song.title);
+        let dir: string | null = null;
+        if (files) {
+          dir = await files.pickFolder({ name: `${title} stems` });
+          if (!dir) { say('Not saved.'); return; }
+        }
+        progress.value = 0;
+        say('Loading samples…');
+        await state.sampling?.ensureLoaded(state.song);
+        const limiter = stemLimiter.checked;
+        const names = stems.map((x, i) => `${title} - ${String(i + 1).padStart(2, '0')} ${fileName(x.name)}.wav`);
+        say(`Rendering the mix to measure its length, then ${stems.length} stems…`);
+        const out = await renderStems(state.engine.module, state.song, stems,
+          { start: range.start, end: range.end, yieldEvery: 400, limiter, onProgress: f => { progress.value = f; } },
+          async (i, r) => {
+            const bytes = encodeWav([r.left, r.right], r.rate, limiter ? 24 : 32);
+            if (dir) await files!.writeInto({ dir, name: names[i], bytes });
+            else download(names[i], bytes);
+            say(`Saved ${i + 1} of ${stems.length}: ${names[i]}`);
+          });
+        say(`Saved ${stems.length} stems${dir ? ` in ${dir}` : ''}.`,
+          `${seconds(out.seconds)} each, from ${range.what}. ` + (limiter
+            ? '44.1 kHz 24-bit, each through the master limiter, so together they are louder than the mix.'
+            : '44.1 kHz 32-bit float without the master limiter: together they add up to the mix, and peaks over full scale are kept.'),
+          dir ? h('button.small', { onclick: () => void files!.revealFolder(dir!) }, 'Show the folder') : '');
+      } catch (err) { say(`Export failed: ${(err as Error).message}`); } finally { setBusy(false); }
+    },
+  }, 'Stems…');
+  const stemOptions = h('div.export-options', {},
+    h('label', { title: hasFolders ? '' : 'This song has no folders' }, stemFolders, h('span', {}, 'One stem per folder')),
+    h('label', {}, stemLimiter, h('span', {}, 'Through the master limiter')));
+
   const ear = h('label.export-ear', {},
     h('input', { type: 'checkbox', checked: state.engine.gameEar, onchange: (e: Event) => state.engine.setGameEar((e.target as HTMLInputElement).checked) }),
     h('span', {}, 'Hear it as the game: 22,050 Hz (nothing above 11 kHz), with the game files\' 1.8× boost, at the game\'s 18% music level'));
@@ -221,7 +268,10 @@ export async function exportDialog(state: AppState) {
       ear),
     h('section.export-section', {},
       h('h3', {}, 'Files'),
-      h('div.row', {}, wavButton, loopButton, midiButton)),
+      h('div.row', {}, wavButton, loopButton, midiButton),
+      h('h3', {}, 'Stems'),
+      h('p', {}, 'Each track you hear as its own WAV, all the same length and starting together, to mix or master elsewhere. Muted tracks, tracks left out by a solo, and empty tracks are skipped.'),
+      h('div.row', {}, stemsButton, stemOptions)),
     progress, status);
   dialog.addEventListener('close', () => dialog.remove());
   dialog.addEventListener('keydown', e => e.stopPropagation());

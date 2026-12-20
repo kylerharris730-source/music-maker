@@ -218,7 +218,7 @@ back in.
 | Mixer buses and groups | Critical | Process all the drums or all the instruments together |
 | Audio fades and crossfades | Critical | Smooth joins between recordings and sample cuts. Done in 0.2 |
 | Reorderable effects | High | Any order, more than one of the same effect |
-| Stem export | High | Every track or group as its own synced file |
+| Stem export | High | Every track or group as its own synced file. Done in 0.2 |
 | Freeze and flatten | High | Save CPU; turn an instrument into editable audio |
 | Sample browser | High | Search folders, preview, favourites, filter by BPM or key |
 | Tempo automation | High | Tempo changes and accelerandos |
@@ -352,6 +352,11 @@ searchable command palette.
   away and shows its tracks' regions as thin bars. Its M and S buttons mute
   or solo every track in it. Folding is part of the view, not undo. Claude
   can use the addFolder, updateFolder and removeFolder commands.
+- Done: stem export. Export ▸ Stems renders each track you hear, or each
+  folder, as its own WAV into a new folder. The stems are all the length of
+  the mix and start together. They skip the master limiter and are written
+  as 32-bit float, so together they add up to the mix (a test checks this).
+  You can tick an option to send each stem through the limiter instead.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;

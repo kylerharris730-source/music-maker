@@ -18,7 +18,10 @@ contextBridge.exposeInMainWorld('gameMusic', {
   find: game('find'), pick: game('pick'), write: game('write'), revealBackups: game('revealBackups'), reveal: game('reveal'),
 });
 const file = (name) => (...args) => ipcRenderer.invoke(`files:${name}`, ...args);
-contextBridge.exposeInMainWorld('exportFiles', { save: file('save'), open: file('open'), reveal: file('reveal') });
+contextBridge.exposeInMainWorld('exportFiles', {
+  save: file('save'), open: file('open'), reveal: file('reveal'),
+  pickFolder: file('pickFolder'), writeInto: file('writeInto'), revealFolder: file('revealFolder'),
+});
 
 // Tool calls from Claude (claude.cjs), answered by the page.
 contextBridge.exposeInMainWorld('claudeBridge', {

@@ -47,16 +47,21 @@ export function halveRate(x: Float32Array, wrap: boolean, kernel = halfbandKerne
 
 // 16-bit PCM with triangular dither, or 24-bit. A fixed seed: the same song
 // always writes the same file.
-export function encodeWav(channels: Float32Array[], rate: number, bits: 16 | 24 = 16): Uint8Array {
+// 32 bits: IEEE float, which keeps peaks over full scale (stems that skip the limiter).
+export function encodeWav(channels: Float32Array[], rate: number, bits: 16 | 24 | 32 = 16): Uint8Array {
   const frames = channels[0].length, count = channels.length, bytes = bits / 8;
   const data = frames * count * bytes;
   const out = new Uint8Array(44 + data);
   const v = new DataView(out.buffer);
   const tag = (at: number, s: string) => { for (let i = 0; i < 4; i++) out[at + i] = s.charCodeAt(i); };
   tag(0, 'RIFF'); v.setUint32(4, 36 + data, true); tag(8, 'WAVE');
-  tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, count, true);
+  tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, bits === 32 ? 3 : 1, true); v.setUint16(22, count, true);
   v.setUint32(24, rate, true); v.setUint32(28, rate * count * bytes, true); v.setUint16(32, count * bytes, true); v.setUint16(34, bits, true);
   tag(36, 'data'); v.setUint32(40, data, true);
+  if (bits === 32) {
+    for (let i = 0, at = 44; i < frames; i++) for (let c = 0; c < count; c++, at += 4) v.setFloat32(at, channels[c][i], true);
+    return out;
+  }
   let seed = 0x2545f491;
   const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
   const full = bits === 16 ? 32767 : 8388607;

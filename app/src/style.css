@@ -449,3 +449,6 @@ button.warn { background: #3a2a12; color: #ffc46b; border-color: #6b4a1a; }
 .version-list .song-open { cursor: default; }
 .version-list .song-open:hover { background: transparent; }
 dialog.confirm input[type="text"] { width: 100%; box-sizing: border-box; margin: 4px 0 12px; }
+
+.export-options { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.export-options label { display: flex; align-items: center; gap: 5px; }

@@ -133,7 +133,31 @@ const fileHandlers = {
     return { name: path.basename(file), bytes: new Uint8Array(fs.readFileSync(file)) };
   },
   reveal: (_e, file) => shell.showItemInFolder(file),
+  // A new folder for several files (stems): the user picks where, and the
+  // folder is named for what goes in it. Only folders made here can be written into.
+  async pickFolder(e, { name }) {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const home = path.join(app.getPath('documents'), 'Music Maker');
+    fs.mkdirSync(home, { recursive: true });
+    const r = await dialog.showOpenDialog(win, { title: 'Where to put the files', defaultPath: home, properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const base = safeName(name) || 'Export';
+    let dir = path.join(r.filePaths[0], base);
+    for (let n = 2; fs.existsSync(dir); n++) dir = path.join(r.filePaths[0], `${base} ${n}`);
+    fs.mkdirSync(dir, { recursive: true });
+    madeFolders.add(dir);
+    return dir;
+  },
+  writeInto(_e, { dir, name, bytes }) {
+    if (!madeFolders.has(dir)) throw new Error('Not a folder made for this export');
+    const file = path.join(dir, safeName(name));
+    fs.writeFileSync(file, Buffer.from(bytes));
+    return file;
+  },
+  revealFolder: (_e, dir) => { if (madeFolders.has(dir)) return shell.openPath(dir); },
 };
+const madeFolders = new Set();
+const safeName = (n) => path.basename(String(n)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 120);
 
 function registerGameFiles() {
   for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(`game:${name}`, fn);

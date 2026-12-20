@@ -100,3 +100,38 @@ test('the m4a container: boxes in order, the edit list skips the lead-in', () =>
   assert.equal(v.getUint32(elst + 12), 1500);
   assert.equal(v.getUint32(elst + 16), 4096);
 });
+
+test('stems add up to the mix without its limiter, all the same length, and folders make one stem', async () => {
+  const { renderStems, stemsOf, stemSong } = await import('../src/audio/render.ts');
+  let song = buildDemo(pick);
+  const end = 8;
+  const stems = stemsOf(song, false);
+  assert.equal(stems.length, song.tracks.filter(t => !t.mute && t.regions.length).length);
+  const module = await wasm();
+  const all = { name: 'mix', trackIds: song.tracks.map(t => t.id) };
+  const mix = await renderSong(module, stemSong(song, all), { start: 0, end, keepLevel: true });
+  const sumL = new Float32Array(mix.left.length), sumR = new Float32Array(mix.left.length);
+  const lengths: number[] = [];
+  await renderStems(module, song, stems, { start: 0, end }, (_i, r) => {
+    lengths.push(r.left.length);
+    for (let k = 0; k < r.left.length; k++) { sumL[k] += r.left[k]; sumR[k] += r.right[k]; }
+  });
+  assert.ok(lengths.every(n => n === mix.left.length), `every stem is the mix's length: ${lengths} vs ${mix.left.length}`);
+  let err = 0, peak = 0;
+  for (let k = 0; k < mix.left.length; k++) {
+    err = Math.max(err, Math.abs(sumL[k] - mix.left[k]), Math.abs(sumR[k] - mix.right[k]));
+    peak = Math.max(peak, Math.abs(mix.left[k]));
+  }
+  assert.ok(peak > 0.05, 'the mix is not silent');
+  assert.ok(err < peak * 1e-3, `the stems sum to the mix: off by ${err} at peak ${peak}`);
+  // A folder over two tracks: one stem named for it, the rest on their own.
+  const [a, b] = song.tracks.filter(t => !t.mute && t.regions.length);
+  const { apply } = await import('../src/song/commands.ts');
+  song = apply(song, { type: 'addFolder', name: 'Pair', trackIds: [a.id, b.id] }).song;
+  const grouped = stemsOf(song, true);
+  assert.equal(grouped.length, stems.length - 1);
+  assert.deepEqual(grouped.find(s => s.name === 'Pair')?.trackIds, [a.id, b.id]);
+  // Floats over full scale survive a 32-bit WAV.
+  const back = decodeWav(encodeWav([Float32Array.of(1.5, -2)], 44100, 32));
+  assert.deepEqual([...back.channels[0]], [1.5, -2]);
+});

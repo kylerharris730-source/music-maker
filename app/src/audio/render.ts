@@ -119,6 +119,8 @@ export interface RenderOptions {
   yieldEvery?: number;        // blocks between pauses that let the page breathe (0: never)
   // Render even when samples the song plays are not in memory (they stay silent).
   allowUnloadedSamples?: boolean;
+  // Keep the level as rendered, even over the ceiling (stems, which must add up to the mix).
+  keepLevel?: boolean;
   // After each block: the engine, and the frame of the song (from start) its output belongs to.
   onBlock?: (e: EngineExports, frame: number) => void;
 }
@@ -221,7 +223,7 @@ export async function renderSong(module: WebAssembly.Module | EngineExports, son
   // Wrapped tails add to what the limiter already held at the ceiling.
   const ceiling = 10 ** (ceilingDb / 20);
   let gainDb = 0;
-  if (peak > ceiling) {
+  if (peak > ceiling && !o.keepLevel) {
     const g = ceiling / peak;
     gainDb = 20 * Math.log10(g);
     for (let i = 0; i < left.length; i++) { left[i] *= g; right[i] *= g; }
@@ -232,4 +234,61 @@ export async function renderSong(module: WebAssembly.Module | EngineExports, son
     left, right, rate: renderRate, seconds: left.length / renderRate, loop: !!o.seamless,
     integrated, peakDb: peak > 0 ? 20 * Math.log10(peak) : -120, overs, gainDb,
   };
+}
+
+// ---- stems -------------------------------------------------------------------
+
+export interface Stem { name: string; trackIds: number[] }
+
+// The stems of what you hear: one per track, or one per folder with folders
+// set (tracks outside folders still get their own). Muted tracks, tracks left
+// out by a solo, and tracks with nothing on the timeline make none.
+export function stemsOf(song: Song, folders: boolean): Stem[] {
+  const solo = song.tracks.some(t => t.solo);
+  const heard = song.tracks.filter(t => (solo ? t.solo : !t.mute) && t.regions.length > 0);
+  const stems: Stem[] = [];
+  const byFolder = new Map<number, Stem>();
+  for (const t of heard) {
+    const f = folders && t.folder !== undefined ? song.folders.find(x => x.id === t.folder) : undefined;
+    if (!f) { stems.push({ name: t.name, trackIds: [t.id] }); continue; }
+    let stem = byFolder.get(f.id);
+    if (!stem) { stem = { name: f.name, trackIds: [] }; byFolder.set(f.id, stem); stems.push(stem); }
+    stem.trackIds.push(t.id);
+  }
+  return stems;
+}
+
+// The song as one stem hears it: only its tracks, none muted or soloed, and
+// the master limiter off unless asked for, so the stems add up to the mix.
+export function stemSong(song: Song, stem: Stem, limiter = false): Song {
+  const ids = new Set(stem.trackIds);
+  return {
+    ...song,
+    tracks: song.tracks.filter(t => ids.has(t.id)).map(t => ({ ...t, mute: false, solo: false })),
+    master: limiter ? song.master : { ...song.master, 'limiter.on': 0 },
+  };
+}
+
+// Renders each stem over the same range and hands it to `done` as soon as it
+// is ready (one in memory at a time). All come out the length of the whole
+// mix with its tail, which no single stem's tail outlasts, so they line up
+// from the first sample and end together.
+export async function renderStems(module: WebAssembly.Module | EngineExports, song: Song, stems: Stem[],
+  o: Omit<RenderOptions, 'seamless' | 'keepLevel'> & { limiter?: boolean },
+  done: (i: number, r: Rendered) => void | Promise<void>): Promise<{ seconds: number }> {
+  const steps = stems.length + 1;
+  const all = { name: 'mix', trackIds: stems.flatMap(x => x.trackIds) };
+  const mix = await renderSong(module, stemSong(song, all, o.limiter), {
+    ...o, keepLevel: !o.limiter, onProgress: f => o.onProgress?.(f / steps),
+  });
+  const frames = mix.left.length;
+  for (let i = 0; i < stems.length; i++) {
+    const r = await renderSong(module, stemSong(song, stems[i], o.limiter), {
+      ...o, keepLevel: !o.limiter, onProgress: f => o.onProgress?.((i + 1 + f) / steps),
+    });
+    const left = new Float32Array(frames), right = new Float32Array(frames);
+    left.set(r.left.subarray(0, frames)); right.set(r.right.subarray(0, frames));
+    await done(i, { ...r, left, right, seconds: frames / r.rate });
+  }
+  return { seconds: frames / mix.rate };
 }
