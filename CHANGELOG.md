@@ -3,6 +3,17 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.3.0
+
+- Audio clips follow the song tempo: tick Follow tempo in the Audio panel. Beats mode keeps drums and loops tight; Tones mode keeps held notes and vocals at their pitch.
+- Pitch shift any audio clip in semitones and cents, keeping its length.
+- Warp markers: double-click the strip under a clip's waveform to pin a moment to a beat, then drag it. Line up hits snaps every hit to its 16th. The panel shows the tempo and key it hears.
+- A sample browser in the Samples tab: add folders, search, filter by BPM and key, star favourites, click to hear, and drag samples onto the timeline or into a sampler.
+- Sampler pads get their own envelope, filter and choke group, and can play their own file, so one sampler holds a whole kit.
+- Classic samplers take more samples on their own keys and velocities, for multisampling and velocity layers.
+- Drag a pad onto the timeline, turn a chop into the notes that play it back, or move a pad and its notes to a track of its own.
+- Resample a track or the mix onto a new audio track or into a sampler, and save samplers as kits to load in any song.
+
 ## 0.2.0
 
 - Safer songs: a recovery copy every ten minutes, named versions you can go back to (Songs ▸ Versions), Save As (Ctrl+Shift+S), and Relink for samples whose files went missing.
