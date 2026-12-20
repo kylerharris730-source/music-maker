@@ -62,6 +62,10 @@ public:
     // until clipStop with the same key, or the sample's end.
     void clipPlay(int key, int sample, int from, float gain);
     void clipStop(int key);
+    // Fades for the playing clip with this key, as read positions in its
+    // sample: in over [inFrom, inTo), out over [outFrom, outTo). An empty
+    // range is no fade. Equal-power curves, so overlapping clips crossfade.
+    void clipFade(int key, double inFrom, double inTo, double outFrom, double outTo);
 
     void allNotesOff();
     void panic();
@@ -81,6 +85,7 @@ private:
         int note, key, sample;
         int start, end, loopStart, loopEnd, flags;
         double pos, ratio;            // read position; speed before bend
+        double fadeInFrom, fadeInTo, fadeOutFrom, fadeOutTo;   // clips only
         float gain, env;
         uint32_t age;
     };

@@ -44,6 +44,8 @@ export interface AudioClip {
   sample: number;      // a song sample id
   offset: number;      // seconds into the sample at the region's start
   gainDb: number;
+  fadeIn?: number;     // beats of fade at the start (absent: none)
+  fadeOut?: number;    // beats of fade at the end
 }
 
 // A recording the song uses, kept as a WAV file in the song folder's samples/.

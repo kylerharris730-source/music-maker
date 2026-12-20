@@ -22,6 +22,7 @@ const edge = 7;            // px of a region's edge that resizes
 type Drag =
   | { kind: 'move'; ids: number[]; anchor: number; x0: number; y0: number; copy: boolean; moved: boolean }
   | { kind: 'resize'; id: number; side: 'right' | 'loop' | 'left'; x0: number }
+  | { kind: 'fade'; id: number; side: 'fadeIn' | 'fadeOut' }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: Set<number> }
   | { kind: 'playhead' }
   | { kind: 'loop'; mode: 'new' | 'start' | 'end' | 'move'; x0: number; start: number; end: number; moved: boolean }
@@ -493,7 +494,7 @@ export class Arrange {
     }
     ctx.fillStyle = withAlpha(base, selected ? 0.85 : 0.6);
     ctx.fillRect(rect.x, rect.y, rect.w, 15);
-    if (r.audio) this.drawWave(ctx, r, rect, w, selected);
+    if (r.audio) { this.drawWave(ctx, r, rect, w, selected); this.drawFades(ctx, r, rect); }
     // Notes, scaled to the region's pitch range.
     const notes = regionNotesInSong(r);
     if (notes.length) {
@@ -555,7 +556,54 @@ export class Arrange {
     }
   }
 
-  private hit(x: number, y: number): { track: Track; region: Region; part: 'body' | 'right' | 'loop' | 'left' } | null {
+  // An audio region's fade handles: small squares at the top of the waveform, where each fade ends.
+  private fadeHandles(r: Region, rect: { x: number; y: number; w: number; h: number }) {
+    if (!r.audio || rect.w < 24 || rect.h < 30) return null;
+    let fadeIn = rect.x + Math.max(4, (r.audio.fadeIn ?? 0) * this.zoom);
+    let fadeOut = rect.x + rect.w - Math.max(4, (r.audio.fadeOut ?? 0) * this.zoom);
+    // Fades that meet would hide one handle under the other: spread them apart.
+    if (fadeOut - fadeIn < 8) { const c = (fadeIn + fadeOut) / 2; fadeIn = c - 4; fadeOut = c + 4; }
+    return { y: rect.y + 17, fadeIn, fadeOut };
+  }
+
+  // Shading above each fade's equal-power curve, and the handles to drag.
+  private drawFades(ctx: CanvasRenderingContext2D, r: Region, rect: { x: number; y: number; w: number; h: number }) {
+    const handles = this.fadeHandles(r, rect);
+    if (!handles) return;
+    const top = rect.y + 15, bottom = rect.y + rect.h, span = bottom - top;
+    const curve = (from: number, to: number, rising: boolean) => {
+      if (to - from < 1) return;
+      ctx.beginPath();
+      ctx.moveTo(from, top);
+      const steps = Math.max(4, Math.round(Math.abs(to - from) / 4));
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const g = Math.sin((rising ? t : 1 - t) * Math.PI / 2);
+        ctx.lineTo(from + (to - from) * t, bottom - g * span);
+      }
+      ctx.lineTo(to, top);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(0,0,0,0.38)';
+      ctx.fill();
+      ctx.beginPath();
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const g = Math.sin((rising ? t : 1 - t) * Math.PI / 2);
+        ctx[k ? 'lineTo' : 'moveTo'](from + (to - from) * t, bottom - g * span);
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    };
+    const a = r.audio!;
+    if (a.fadeIn) curve(rect.x, rect.x + a.fadeIn * this.zoom, true);
+    if (a.fadeOut) curve(rect.x + rect.w - a.fadeOut * this.zoom, rect.x + rect.w, false);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillRect(handles.fadeIn - 3, handles.y, 6, 6);
+    ctx.fillRect(handles.fadeOut - 3, handles.y, 6, 6);
+  }
+
+  private hit(x: number, y: number): { track: Track; region: Region; part: 'body' | 'right' | 'loop' | 'left' | 'fadeIn' | 'fadeOut' } | null {
     const song = this.state.song;
     const i = this.trackAt(y);
     const track = song.tracks[i];
@@ -563,6 +611,11 @@ export class Arrange {
     for (const r of [...track.regions].reverse()) {
       const rect = this.regionRect(i, r);
       if (x < rect.x - 2 || x > rect.x + rect.w + 2 || y < rect.y || y > rect.y + rect.h) continue;
+      const handles = this.fadeHandles(r, rect);
+      if (handles && y >= handles.y - 3 && y <= handles.y + 9) {
+        const dIn = Math.abs(x - handles.fadeIn), dOut = Math.abs(x - handles.fadeOut);
+        if (Math.min(dIn, dOut) <= 5) return { track, region: r, part: dIn <= dOut ? 'fadeIn' : 'fadeOut' };
+      }
       const looped = r.length > r.loopLength + 1e-9;
       if (x > rect.x + rect.w - edge) return { track, region: r, part: y < rect.y + rect.h / 2 && !r.audio ? 'loop' : 'right' };
       if (x < rect.x + edge && !looped && rect.w > edge * 3) return { track, region: r, part: 'left' };
@@ -601,6 +654,9 @@ export class Arrange {
       if (hit.part === 'body') {
         this.drag = { kind: 'move', ids: [...s.selectedRegions], anchor: hit.region.id, x0: x, y0: y, copy: e.altKey, moved: false };
         s.history.begin(e.altKey ? 'Copy region' : 'Move region');
+      } else if (hit.part === 'fadeIn' || hit.part === 'fadeOut') {
+        this.drag = { kind: 'fade', id: hit.region.id, side: hit.part };
+        s.history.begin(hit.part === 'fadeIn' ? 'Fade in' : 'Fade out');
       } else {
         this.drag = { kind: 'resize', id: hit.region.id, side: hit.part, x0: x };
         s.history.begin(hit.part === 'loop' ? 'Loop region' : 'Resize region');
@@ -611,12 +667,13 @@ export class Arrange {
       const d = this.drag;
       if (!d) {
         const hit = this.hit(x, y);
-        c.style.cursor = !hit ? 'default' : hit.part === 'body' ? 'grab' : hit.part === 'loop' ? 'alias' : 'ew-resize';
+        c.style.cursor = !hit ? 'default' : hit.part === 'body' ? 'grab' : hit.part === 'loop' ? 'alias' : hit.part === 'left' || hit.part === 'right' ? 'ew-resize' : 'col-resize';
         return;
       }
       if (d.kind === 'marquee') { d.x1 = x; d.y1 = y; this.marquee(d); }
       else if (d.kind === 'move') this.moveRegions(d, x, y, e.shiftKey);
       else if (d.kind === 'resize') this.resizeRegion(d, x, e.shiftKey);
+      else if (d.kind === 'fade') this.dragFade(d, x, e.shiftKey);
     };
     const drag = () => this.drag;
     const edge = new EdgeScroll({
@@ -632,7 +689,7 @@ export class Arrange {
       const d = this.drag;
       this.drag = null;
       if (!d) return;
-      if (d.kind === 'move' || d.kind === 'resize') this.state.history.commit();
+      if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'fade') this.state.history.commit();
       this.draw();
     };
     c.addEventListener('pointerup', up);
@@ -679,6 +736,8 @@ export class Arrange {
           ? { label: 'Chop in a sampler', hint: '16 pads', action: () => void this.chopClip(hit.region) }
           : { label: 'Open in piano roll', disabled: !hit, action: () => hit && s.openEditor(hit.region.id) },
         { label: 'Rename region', disabled: !hit, action: () => hit && this.renameRegion(hit.region.id) },
+        ...(hit?.region.audio ? [{ label: 'Remove fades', disabled: !hit.region.audio.fadeIn && !hit.region.audio.fadeOut,
+          action: () => s.do({ type: 'updateRegion', id: hit.region.id, props: { audio: { fadeIn: 0, fadeOut: 0 } } }, 'Remove fades') }] : []),
         null,
         { label: 'Split at playhead', hint: 'Ctrl+T', disabled: !any, action: () => this.split() },
         { label: 'Duplicate', hint: 'Ctrl+D', disabled: !any, action: () => this.duplicate() },
@@ -747,6 +806,18 @@ export class Arrange {
       else cmds.push({ type: 'updateRegion', id, props: { start: r.start + shift, trackId } });
     });
     s.history.preview(cmds);
+  }
+
+  // Dragging a fade handle: the fade's length snaps to the grid (Shift for free), up to what the other fade leaves.
+  private dragFade(d: Extract<Drag, { kind: 'fade' }>, x: number, free: boolean) {
+    const s = this.state;
+    const r = findRegion(s.history.gestureBase, d.id)?.region;
+    if (!r?.audio) return;
+    const raw = d.side === 'fadeIn' ? this.beatOf(x) - r.start : r.start + r.length - this.beatOf(x);
+    const other = d.side === 'fadeIn' ? r.audio.fadeOut ?? 0 : r.audio.fadeIn ?? 0;
+    const snapped = free ? raw : Math.round(raw / this.grid()) * this.grid();
+    const length = Math.max(0, Math.min(r.length - other, snapped));
+    s.history.preview([{ type: 'updateRegion', id: r.id, props: { audio: { [d.side]: length } } }]);
   }
 
   private resizeRegion(d: Extract<Drag, { kind: 'resize' }>, x: number, free: boolean) {

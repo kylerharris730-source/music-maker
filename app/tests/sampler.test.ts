@@ -29,7 +29,7 @@ function freq(x: Float32Array, from: number, to: number) {
   for (let i = from + 1; i < to; i++) if (x[i - 1] < 0 && x[i] >= 0) n++;
   return n * rate / (to - from);
 }
-const rms = (x: Float32Array, from: number, to: number) => { let s = 0; for (let i = from; i < to; i++) s += x[i] * x[i]; return Math.sqrt(s / (to - from)); };
+const rms = (x: Float32Array, from: number, to: number) => { from = Math.round(from); to = Math.round(to); let s = 0; for (let i = from; i < to; i++) s += x[i] * x[i]; return Math.sqrt(s / (to - from)); };
 
 // A 60 BPM song (a beat is a second), with no limiter in the way.
 function base(file: string, audio: SampleAudio) {
@@ -144,4 +144,65 @@ test('a render refuses to run while a sample the song plays is not loaded', asyn
   // A sample nothing plays does not block the render.
   const unused = { ...gone, tracks: gone.tracks.filter(x => x.id !== t.id) };
   await renderSong(module, unused, { start: 0, end: 2 });
+});
+
+// 4 s of a steady 440 Hz sine at 0.5.
+function tone(): SampleAudio {
+  const x = new Float32Array(4 * rate);
+  for (let i = 0; i < x.length; i++) x[i] = 0.5 * Math.sin(2 * Math.PI * 440 * i / rate);
+  return { channels: [x], frames: x.length };
+}
+
+test('audio clips fade in and out over their fade lengths, also when entered partway', async () => {
+  let { song, sample } = base('tone-fade.wav', tone());
+  const t = run(song, { type: 'addTrack', sound: audioSound, kind: 'audio' });
+  song = run(t.song, { type: 'addRegion', trackId: t.id, region: { start: 0, length: 3, audio: { sample, fadeIn: 1, fadeOut: 1 } } }).song;
+  const r = await renderSong(module, song, { start: 0, end: 3 });
+  // Full level: the steady part between the fades (the track's pan law sets it).
+  const full = rms(r.left, rate * 1.2, rate * 1.8);
+  assert.ok(full > 0.2, 'it plays');
+  assert.ok(rms(r.left, 0, rate / 10) < full * 0.2, 'quiet at the start of the fade in');
+  assert.ok(Math.abs(rms(r.left, rate * 0.48, rate * 0.52) / full - Math.sin(Math.PI / 4)) < 0.04, 'equal-power halfway: about 0.71');
+  assert.ok(Math.abs(rms(r.left, rate * 1.1, rate * 1.15) / full - 1) < 0.03, 'full between the fades');
+  assert.ok(rms(r.left, rate * 2.9, rate * 3) < full * 0.2, 'quiet at the end of the fade out');
+  // Entered halfway through the fade in, it carries on from the same point of the curve.
+  const late = await renderSong(module, song, { start: 0.5, end: 1 });
+  assert.ok(Math.abs(rms(late.left, 200, rate * 0.05) / full - Math.sin(Math.PI / 4)) < 0.08, 'entered partway, at the curve\'s level there');
+  // A render cut short keeps the fade out where the region really ends.
+  const cut = await renderSong(module, song, { start: 0, end: 2.5 });
+  assert.ok(Math.abs(rms(cut.left, rate * 2.4, rate * 2.45) / full - Math.sin(Math.PI / 4 * 1.1)) < 0.12, 'fade out still ends at beat 3');
+});
+
+test('overlapping clips on one track crossfade across the overlap', async () => {
+  const { compileSong, clipStride } = await import('../src/audio/compile.ts');
+  let { song, sample } = base('tone-xfade.wav', tone());
+  const t = run(song, { type: 'addTrack', sound: audioSound, kind: 'audio' });
+  song = run(t.song, { type: 'addRegion', trackId: t.id, region: { start: 0, length: 2, audio: { sample } } }).song;
+  song = run(song, { type: 'addRegion', trackId: t.id, region: { start: 1.5, length: 2, audio: { sample, offset: 1.5 } } }).song;
+  const ps = compileSong(song, id => song.tracks.findIndex(x => x.id === id), () => 0);
+  const c = Array.from(ps.clips);
+  assert.equal(c.length, 2 * clipStride);
+  assert.equal(c[8], 0.5, 'the first fades out over the half beat of overlap');
+  assert.equal(c[clipStride + 7], 0.5, 'the second fades in over it');
+  const r = await renderSong(module, song, { start: 0, end: 3.5 });
+  const full = rms(r.left, rate * 0.5, rate * 1.2);
+  // Same sine in phase on both: the equal-power curves sum to at most about 1.41, never a dip.
+  for (let at = 1.5; at < 2; at += 0.1) {
+    const level = rms(r.left, Math.round(at * rate), Math.round((at + 0.05) * rate)) / full;
+    assert.ok(level > 0.95 && level < 1.45, `no gap in the crossfade at ${at.toFixed(1)}: ${level.toFixed(2)}`);
+  }
+});
+
+test('fades stay inside the region when it is shortened, and split keeps the outer fades', () => {
+  let { song, sample } = base('tone-fit.wav', tone());
+  const t = run(song, { type: 'addTrack', sound: audioSound, kind: 'audio' });
+  const r = run(t.song, { type: 'addRegion', trackId: t.id, region: { start: 0, length: 4, audio: { sample, fadeIn: 1, fadeOut: 3 } } });
+  song = run(r.song, { type: 'updateRegion', id: r.id, props: { length: 2 } }).song;
+  const clip = song.tracks[song.tracks.length - 1].regions[0].audio!;
+  assert.equal(clip.fadeIn! + clip.fadeOut!, 2, 'both shrink to fit 2 beats');
+  assert.ok(Math.abs(clip.fadeIn! - 0.5) < 1e-9);
+  const split = run(song, { type: 'splitRegion', id: r.id, beat: 1 }).song;
+  const [left, right] = split.tracks[split.tracks.length - 1].regions;
+  assert.equal(left.audio!.fadeOut, undefined, 'the left part loses its fade out');
+  assert.equal(right.audio!.fadeIn, undefined, 'the right part loses its fade in');
 });

@@ -165,7 +165,7 @@ export class ClaudeBridge {
           return {
             id: r.id, name: r.name || undefined, start: r.start, length: r.length, ...(r.loopLength < r.length ? { loopLength: r.loopLength } : {}),
             bars: `${+(r.start / bar + 1).toFixed(3)}-${+(regionEnd(r) / bar).toFixed(3)}`,
-            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, seconds: Math.round(r.length * 60 / song.tempo * 1000) / 1000 } } : { notes: r.notes.length }),
+            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), seconds: Math.round(r.length * 60 / song.tempo * 1000) / 1000 } } : { notes: r.notes.length }),
             ...(pitches.length ? { range: `${pitchName(Math.min(...pitches))}-${pitchName(Math.max(...pitches))}` } : {}),
           };
         }),
@@ -309,7 +309,7 @@ export class ClaudeBridge {
           + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation{id,param,points:[{beat,value}],on?}, removeAutomation{id,param}. '
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
           + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release, seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). `
-          + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb}}} on an audio track; updateRegion props.audio trims. '
+          + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
           + '"$n" in a later command stands for the id command n created.',
       };
     },

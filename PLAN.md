@@ -216,7 +216,7 @@ back in.
 | Pitch shifting on its own | Critical | Transpose recordings without changing their length |
 | Sidechain compression | Critical | Duck the bass under the kick, or instruments under a vocal. The boss theme already needed it |
 | Mixer buses and groups | Critical | Process all the drums or all the instruments together |
-| Audio fades and crossfades | Critical | Smooth joins between recordings and sample cuts |
+| Audio fades and crossfades | Critical | Smooth joins between recordings and sample cuts. Done in 0.2 |
 | Reorderable effects | High | Any order, more than one of the same effect |
 | Stem export | High | Every track or group as its own synced file |
 | Freeze and flatten | High | Save CPU; turn an instrument into editable audio |
@@ -336,6 +336,17 @@ searchable command palette.
 | 0.6 | Multitrack recording, comping, audio settings, higher-resolution audio |
 | 0.7 | More instruments and effects, multisampling, modular sound design (versions 2 and 3 below) |
 | 1.0 | Plugin hosting, performance, full production testing |
+
+### 0.2 progress
+
+- Done: project safety. A recovery copy is saved every ten minutes. You can save
+  named versions and restore any version or backup. Save As copies a song with
+  its samples. Missing sample files are reported, and you can relink them one
+  by one or by searching a folder.
+- Done: audio fades and crossfades. Each audio clip has a fade in and a fade
+  out with equal-power curves. You set them with the handles at the top of
+  the clip or with knobs in the Audio panel. Clips that overlap on one track
+  crossfade across the overlap. Splitting a clip keeps the outer fades.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;

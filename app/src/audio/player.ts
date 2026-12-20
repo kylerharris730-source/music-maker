@@ -13,6 +13,8 @@ export interface EngineCalls {
   mm_tempo(bpm: number): void;
   mm_clip_play(slot: number, key: number, sample: number, fromFrame: number, gainDb: number): void;
   mm_clip_stop(slot: number, key: number): void;
+  // Gain ramps by read position in the sample: in over [inFrom, inTo), out over [outFrom, outTo).
+  mm_clip_fade(slot: number, key: number, inFrom: number, inTo: number, outFrom: number, outTo: number): void;
 }
 
 const sampleRate = 44100;     // samples are held at the engine's rate
@@ -161,8 +163,20 @@ export class Player {
       if (c[i + 1] <= beat + 1e-9) continue;
       const from = c[i + 4] + (beat - c[i]) * 60 / tempo;
       this.api.mm_clip_play(c[i + 2], c[i + 6], c[i + 3], Math.round(from * sampleRate), c[i + 5]);
+      this.fades(c, i);
       this.clips.push({ slot: c[i + 2], key: c[i + 6], end: c[i + 1] });
     }
+  }
+
+  // A clip's fades, as positions in its sample (so they hold however it was entered).
+  private fades(c: Float64Array, i: number) {
+    const fadeIn = c[i + 7], fadeOut = c[i + 8];
+    if (!(fadeIn > 0) && !(fadeOut > 0)) return;
+    const tempo = this.song!.tempo;
+    const at = (beat: number) => (c[i + 4] + (beat - c[i]) * 60 / tempo) * sampleRate;
+    this.api.mm_clip_fade(c[i + 2], c[i + 6],
+      at(c[i]), fadeIn > 0 ? at(c[i] + fadeIn) : at(c[i]),
+      fadeOut > 0 ? at(c[i + 9] - fadeOut) : 0, fadeOut > 0 ? at(c[i + 9]) : 0);
   }
 
   private applyUntil(limit: number) {
@@ -199,6 +213,7 @@ export class Player {
     while (this.clipAt * clipStride < cl.length && cl[this.clipAt * clipStride] < limit) {
       const i = this.clipAt++ * clipStride;
       this.api.mm_clip_play(cl[i + 2], cl[i + 6], cl[i + 3], Math.round(cl[i + 4] * sampleRate), cl[i + 5]);
+      this.fades(cl, i);
       this.clips.push({ slot: cl[i + 2], key: cl[i + 6], end: cl[i + 1] });
     }
     const c = song.controls;

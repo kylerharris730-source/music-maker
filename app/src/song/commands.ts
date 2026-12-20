@@ -159,7 +159,7 @@ export function apply(song: Song, cmd: Command): { song: Song; created?: number 
       let nextId = id + 1;
       const r = cmd.region;
       const length = Math.max(minLength, finite(r.length ?? 4, 'length'));
-      const audio = r.audio ? cleanClip(song, r.audio) : undefined;
+      const audio = r.audio ? cleanClip(song, r.audio, length) : undefined;
       const region: Region = {
         id,
         name: r.name ?? '',
@@ -187,9 +187,10 @@ export function apply(song: Song, cmd: Command): { song: Song; created?: number 
         ...(p.length !== undefined ? { length: Math.max(minLength, finite(p.length, 'length')) } : {}),
         ...(p.loopLength !== undefined ? { loopLength: Math.max(minLength, finite(p.loopLength, 'loop length')) } : {}),
         ...(p.quantize !== undefined ? { quantize: cleanQuantize({ ...old.quantize, ...p.quantize }) } : {}),
-        ...(p.audio !== undefined && old.audio ? { audio: cleanClip(song, { ...old.audio, ...p.audio }) } : {}),
+        ...(p.audio !== undefined && old.audio ? { audio: { ...old.audio, ...p.audio } } : {}),
       };
-      if (region.audio) region.loopLength = region.length;
+      // Fades never run past the region, however it was resized.
+      if (region.audio) { region.audio = cleanClip(song, region.audio, region.length); region.loopLength = region.length; }
       const targetTrack = p.trackId ?? found.track.id;
       if (!song.tracks.some(t => t.id === targetTrack)) throw new CommandError('No such track');
       const tracks = song.tracks.map(t => {
@@ -218,9 +219,10 @@ export function apply(song: Song, cmd: Command): { song: Song; created?: number 
       let nextId = song.nextId;
       const rightId = nextId++;
       if (r.audio) {
-        const left: Region = { ...r, length: at, loopLength: at };
+        // The left part keeps the fade in, the right part the fade out.
+        const left: Region = { ...r, length: at, loopLength: at, audio: cleanClip(song, { ...r.audio, fadeOut: 0 }, at) };
         const right: Region = { ...r, id: rightId, start: r.start + at, length: r.length - at, loopLength: r.length - at,
-          audio: { ...r.audio, offset: r.audio.offset + at * 60 / song.tempo } };
+          audio: cleanClip(song, { ...r.audio, offset: r.audio.offset + at * 60 / song.tempo, fadeIn: 0 }, r.length - at) };
         const tracks = song.tracks.map(t => t.id !== found.track.id ? t
           : { ...t, regions: sortRegions([...t.regions.filter(x => x.id !== r.id), left, right]) });
         return { song: { ...song, tracks, nextId }, created: rightId };
@@ -365,12 +367,17 @@ function sampleOf(song: Song, id: number): SampleInfo {
   return s;
 }
 
-function cleanClip(song: Song, a: Partial<AudioClip> & { sample: number }): AudioClip {
+function cleanClip(song: Song, a: Partial<AudioClip> & { sample: number }, length: number): AudioClip {
   const s = sampleOf(song, a.sample);
+  // Fades fit inside the region: if the two together are longer, both shrink in proportion.
+  let fadeIn = Math.max(0, finite(a.fadeIn ?? 0, 'fade in')), fadeOut = Math.max(0, finite(a.fadeOut ?? 0, 'fade out'));
+  if (fadeIn + fadeOut > length) { const k = length / (fadeIn + fadeOut); fadeIn *= k; fadeOut *= k; }
   return {
     sample: s.id,
     offset: clamp(finite(a.offset ?? 0, 'offset'), 0, s.frames / 44100),
     gainDb: clamp(finite(a.gainDb ?? 0, 'gain'), -60, 24),
+    ...(fadeIn > 1e-6 ? { fadeIn } : {}),
+    ...(fadeOut > 1e-6 ? { fadeOut } : {}),
   };
 }
 

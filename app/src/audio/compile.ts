@@ -21,7 +21,26 @@ export interface PlayerSong {
   automation: { slot: number; id: number; points: Float64Array }[];
 }
 
-export const clipStride = 7;
+// clips: [start, end, slot, sample, offset s, gain dB, key, fade in, fade out, fade end] × n.
+// Fades are in beats; the fade out ends at `fade end`, the region's own end,
+// which stays put when a render cuts `end` short.
+export const clipStride = 10;
+
+// Clips that overlap on one track crossfade across the overlap: the earlier
+// one fades out and the later one fades in over it, unless their own fades are
+// longer. Clips must be sorted by start.
+function crossfade(clips: number[][]) {
+  const last = new Map<number, number[]>();
+  for (const c of clips) {
+    const prev = last.get(c[2]);
+    if (prev && c[0] < prev[1]) {
+      const overlap = Math.min(prev[1], c[1]) - c[0];
+      prev[8] = Math.max(prev[8], Math.min(overlap, prev[1] - prev[0]));
+      c[7] = Math.max(c[7], Math.min(overlap, c[1] - c[0]));
+    }
+    if (!prev || c[1] >= prev[1]) last.set(c[2], c);
+  }
+}
 
 // sampleSlotOf: where the engine holds a song sample, or -1 while it is not loaded.
 export function compileSong(song: Song, slotOf: (trackId: number) => number, sampleSlotOf: (sampleId: number) => number = () => -1): PlayerSong {
@@ -43,7 +62,7 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
       const end = r.start + r.length;
       if (r.audio) {
         const sample = sampleSlotOf(r.audio.sample);
-        if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, r.audio.offset, r.audio.gainDb, 0]);
+        if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, r.audio.offset, r.audio.gainDb, 0, r.audio.fadeIn ?? 0, r.audio.fadeOut ?? 0, end]);
         continue;
       }
       const kinds = new Set(r.controls.map(c => c.kind));
@@ -69,6 +88,7 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
   notes.sort((a, b) => a[0] - b[0] || a[2] - b[2] || a[3] - b[3]);
   controls.sort((a, b) => a[0] - b[0]);
   clips.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
+  crossfade(clips);
   clips.forEach((c, i) => { c[6] = i + 1; });
   return {
     tempo: song.tempo,

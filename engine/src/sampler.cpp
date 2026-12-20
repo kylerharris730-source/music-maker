@@ -161,6 +161,18 @@ void Sampler::clipStop(int key) {
     }
 }
 
+void Sampler::clipFade(int key, double inFrom, double inTo, double outFrom, double outTo) {
+    for (int i = 0; i < kVoices; i++) {
+        Voice& v = voices_[i];
+        if (v.stage == OFF || v.stage == KILL || !v.clip || v.key != key) continue;
+        v.fadeInFrom = inFrom; v.fadeInTo = inTo;
+        v.fadeOutFrom = outFrom; v.fadeOutTo = outTo;
+    }
+}
+
+// Equal-power fade gain for x in [0, 1].
+static inline float fadeGain(double x) { return x <= 0 ? 0.0f : x >= 1 ? 1.0f : sinf((float)x * 1.5707963f); }
+
 void Sampler::allNotesOff() {
     pedal_ = false;
     for (int i = 0; i < kVoices; i++) {
@@ -237,7 +249,11 @@ void Sampler::render(float* left, float* right, int n) {
                 a = hermite(tap(L, s->frames, k - 1), tap(L, s->frames, k), tap(L, s->frames, k + 1), tap(L, s->frames, k + 2), t);
                 b = hermite(tap(R, s->frames, k - 1), tap(R, s->frames, k), tap(R, s->frames, k + 1), tap(R, s->frames, k + 2), t);
             }
-            const float g = v.gain * e * edge;
+            float g = v.gain * e * edge;
+            if (v.clip) {
+                if (v.fadeInTo > v.fadeInFrom && p < v.fadeInTo) g *= fadeGain((p - v.fadeInFrom) / (v.fadeInTo - v.fadeInFrom));
+                if (v.fadeOutTo > v.fadeOutFrom && p > v.fadeOutFrom) g *= fadeGain((v.fadeOutTo - p) / (v.fadeOutTo - v.fadeOutFrom));
+            }
             left[i] += a * g;
             right[i] += b * g;
             v.pos += step;

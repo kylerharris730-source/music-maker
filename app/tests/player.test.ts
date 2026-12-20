@@ -23,6 +23,7 @@ function spy() {
     mm_tempo: () => {},
     mm_clip_play: (s, k, smp, from, g) => calls.push(`${block} clip ${s} ${k} ${smp} ${from} ${g}`),
     mm_clip_stop: (s, k) => calls.push(`${block} clipstop ${s} ${k}`),
+    mm_clip_fade: (s, k, a, b, c, d) => calls.push(`${block} fade ${s} ${k} ${Math.round(a)} ${Math.round(b)} ${Math.round(c)} ${Math.round(d)}`),
   };
   return { api, calls, next: () => block++, get block() { return block; } };
 }

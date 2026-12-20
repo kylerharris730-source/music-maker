@@ -24,6 +24,8 @@ const spec = (key: string, name: string, min: number, max: number, def: number, 
   ({ key, name, min, max, def, unit, ...extra });
 const specs = {
   gainDb: spec('gainDb', 'Gain', -30, 12, 0, 'dB'),
+  fadeIn: spec('fadeIn', 'Fade in', 0, 8, 0, '', { format: v => v > 0.004 ? `${+v.toFixed(2)} beat${Math.abs(v - 1) < 0.004 ? '' : 's'}` : 'off' }),
+  fadeOut: spec('fadeOut', 'Fade out', 0, 8, 0, '', { format: v => v > 0.004 ? `${+v.toFixed(2)} beat${Math.abs(v - 1) < 0.004 ? '' : 's'}` : 'off' }),
   attack: spec('attack', 'Attack', 0.5, 2000, 1, 'ms', { curve: 'log' }),
   decay: spec('decay', 'Decay', 10, 10000, 300, 'ms', { curve: 'log' }),
   sustain: spec('sustain', 'Sustain', 0, 1, 1, '%'),
@@ -704,11 +706,17 @@ export class AudioPanel {
         spec: specs.gainDb, size: 40, get: () => this.clip?.audio?.gainDb ?? 0,
         set: (v, gesture) => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { gainDb: v } } }, 'Clip gain', `clipgain:${c.id}:${gesture}`); },
       });
-      this.controls.push(gain);
+      // Fades, in beats; also dragged by the handles at the top of the clip.
+      const fade = (side: 'fadeIn' | 'fadeOut') => control({
+        spec: specs[side], size: 40, get: () => this.clip?.audio?.[side] ?? 0,
+        set: (v, gesture) => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { [side]: v } } }, side === 'fadeIn' ? 'Fade in' : 'Fade out', `${side}:${c.id}:${gesture}`); },
+      });
+      const fadeIn = fade('fadeIn'), fadeOut = fade('fadeOut');
+      this.controls.push(gain, fadeIn, fadeOut);
       clipGroup = h('div.sampler-group', {},
         h('div.caption', {}, `Clip “${r.name || 'untitled'}”`),
         h('div.clip-info'),
-        h('div.knobs', {}, gain.element),
+        h('div.knobs', {}, gain.element, fadeIn.element, fadeOut.element),
         h('div.row', {},
           h('button.small', { title: 'Chop this clip across 16 pads on a new sampler track', onclick: () => void this.chop() }, 'Chop in a sampler'),
           h('button.small', { title: 'Play this clip pitched across the keyboard on a new sampler track', onclick: () => void this.chop('classic') }, 'Pitch it in a sampler')));

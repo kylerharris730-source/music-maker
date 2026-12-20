@@ -203,6 +203,9 @@ API void mm_clip_play(int t, int key, int sample, int fromFrame, float gainDb) {
     });
 }
 API void mm_clip_stop(int t, int key) { WITH_TRACK(t, tr->sampler.clipStop(key)); }
+API void mm_clip_fade(int t, int key, double inFrom, double inTo, double outFrom, double outTo) {
+    WITH_TRACK(t, tr->sampler.clipFade(key, inFrom, inTo, outFrom, outTo));
+}
 API void mm_drum_set(int t, int part, int param, int value) { WITH_TRACK(t, drums::set(tr->kit, part, param, value)); }
 API int mm_drum_get(int t, int part, int param) { Track* tr = track(t); return tr ? drums::get(tr->kit, part, param) : 0; }
 API void mm_drum_reset(int t) { WITH_TRACK(t, drums::init(tr->kit)); }
