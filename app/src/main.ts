@@ -2,6 +2,7 @@ import './style.css';
 import { h } from './dom';
 import { Engine } from './engine';
 import { loadLibrary, type Sound } from './library';
+import { SampleBrowser } from './ui/samplebrowser';
 import { Notes } from './notes';
 import { SoundBrowser } from './browser';
 import { connectMidi } from './midi';
@@ -143,7 +144,28 @@ async function boot() {
   const libraryFor = h('span.library-for');
   const closeLibrary = h('button.icon-button', { 'aria-label': 'Close the sound library', title: 'Close' }, icon('close'));
   closeLibrary.addEventListener('click', () => setLibrary(false));
-  browser.element.prepend(h('div.library-head', {}, h('div', {}, h('strong', {}, 'Sounds'), libraryFor), closeLibrary));
+  // Sounds (FM and drum sounds for the selected track) or Samples (audio files in folders).
+  const libraryTab = (which: 'sounds' | 'samples') => {
+    const b = h('button.library-tab', { role: 'tab' }, which === 'sounds' ? 'Sounds' : 'Samples') as HTMLButtonElement;
+    b.addEventListener('click', () => showLibraryTab(which));
+    return b;
+  };
+  const soundsTabs = [libraryTab('sounds'), libraryTab('samples')], samplesTabs = [libraryTab('sounds'), libraryTab('samples')];
+  const closeSamples = h('button.icon-button', { 'aria-label': 'Close the library', title: 'Close' }, icon('close'));
+  closeSamples.addEventListener('click', () => setLibrary(false));
+  browser.element.prepend(h('div.library-head', {}, h('div.library-tabs', { role: 'tablist' }, ...soundsTabs, libraryFor), closeLibrary));
+  const sampleBrowser = new SampleBrowser(state, h('div.library-head', {}, h('div.library-tabs', { role: 'tablist' }, ...samplesTabs), closeSamples));
+  state.sampleBrowser = sampleBrowser;
+  const showLibraryTab = (which: 'sounds' | 'samples') => {
+    localStorage.setItem('library.tab', which);
+    browser.element.hidden = which !== 'sounds';
+    sampleBrowser.element.hidden = which !== 'samples';
+    for (const [list, on] of [[soundsTabs, which], [samplesTabs, which]] as const) {
+      list[0].setAttribute('aria-selected', String(on === 'sounds'));
+      list[1].setAttribute('aria-selected', String(on === 'samples'));
+    }
+  };
+  showLibraryTab(localStorage.getItem('library.tab') === 'samples' ? 'samples' : 'sounds');
   const setLibrary = (shown: boolean) => {
     libraryShown = shown;
     localStorage.setItem('library.open', String(shown));
@@ -152,6 +174,7 @@ async function boot() {
   };
   state.showLibrary = () => {
     setLibrary(true);
+    showLibraryTab('sounds');
     const t = state.selectedTrack;
     browser.show(t ? patchToSound.get(t.sound.patch) ?? null : null);
   };
@@ -249,7 +272,7 @@ async function boot() {
     }
   };
 
-  workspace.append(browser.element, arrange.element);
+  workspace.append(browser.element, sampleBrowser.element, arrange.element);
   // A file dropped anywhere else would open in place of the app.
   window.addEventListener('dragover', e => e.preventDefault());
   window.addEventListener('drop', e => e.preventDefault());

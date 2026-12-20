@@ -223,7 +223,7 @@ export function noteInName(name: string): number | null {
 // Tempo from the spacing of hits: the beat period whose grid the hits fit best, 70..180 BPM.
 export function tempoOf(list: Onset[], seconds: number): number | null {
   if (list.length < 4 || seconds < 1.5) return null;
-  let best = 0, bestScore = 0;
+  const scores: [number, number][] = [];
   for (let bpm = 70; bpm <= 180; bpm += 0.5) {
     const period = 60 / bpm;
     let score = 0;
@@ -232,9 +232,18 @@ export function tempoOf(list: Onset[], seconds: number): number | null {
       const off = Math.min(phase, 1 - phase);
       score += o.strength * Math.max(0, 1 - off * 6);
     }
-    if (score > bestScore * 1.02) { bestScore = score; best = bpm; }
+    scores.push([bpm, score]);
   }
-  return best || null;
+  const top = Math.max(...scores.map(s => s[1]));
+  if (!(top > 0)) return null;
+  // Hits on every beat fit half and double the tempo as well (a little worse,
+  // as the hits' times are a few milliseconds out): of the best tempo, its
+  // double and its half, any within 80% of the best, the one nearest 120 BPM.
+  const best = scores.find(s => s[1] === top)![0];
+  const around = (bpm: number) => scores.filter(s => Math.abs(s[0] - bpm) <= 2).sort((p, q) => q[1] - p[1])[0];
+  const options = [best, best * 2, best / 2].map(around).filter((s): s is [number, number] => !!s && s[1] >= top * 0.8);
+  options.sort((p, q) => Math.abs(Math.log2(p[0] / 120)) - Math.abs(Math.log2(q[0] / 120)));
+  return options[0][0];
 }
 
 export function levels(a: SampleAudio, start = 0, end = a.frames) {

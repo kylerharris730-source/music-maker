@@ -132,3 +132,13 @@ test('key detection: chords of a key are heard as that key', async () => {
   const minor = keyOf(play([[57, 60, 64], [62, 65, 69], [64, 68, 71], [57, 60, 64], [45, 57, 60, 64]]))!;
   assert.equal(minor.name, 'A minor');
 });
+
+test('tempo: kicks on every beat read as the tempo nearest 120, not half or double', async () => {
+  const { guessTempo } = await import('../src/audio/sampletools.ts');
+  for (const bpm of [150, 90, 124]) {
+    const beat = 60 / bpm, n = Math.round(16 * beat * rate), x = new Float32Array(n);
+    for (let t = 0; t < 16; t++) { const at = Math.round(t * beat * rate); for (let i = 0; i < 5000 && at + i < n; i++) x[at + i] += 0.6 * Math.exp(-i / 1500) * Math.sin(2 * Math.PI * (55 + 70 * Math.exp(-i / 700)) * i / rate); }
+    const got = guessTempo({ channels: [x], frames: n })!;
+    assert.ok(Math.abs(got - bpm) <= 1, `${bpm} BPM read as ${got}`);
+  }
+});

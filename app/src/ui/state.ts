@@ -95,4 +95,5 @@ export class AppState {
   librarySound: () => Sound = () => this.sounds[0];
   sampling!: Sampling;         // set by main: imports, recordings, a song's samples
   showLibrary: () => void = () => {};
+  sampleBrowser: { dropped(path: string, beat: number, trackId?: number): Promise<void> } | null = null;
 }

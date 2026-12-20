@@ -194,10 +194,12 @@ const handlers = {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new Error('Give the full path of a folder');
     const out = [];
     const walk = (d, depth) => {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        if (out.length >= 2000) return;
+      let list;
+      try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }   // a folder we may not read
+      for (const e of list) {
+        if (out.length >= 5000) return;
         const p = path.join(d, e.name);
-        if (e.isDirectory() && depth < 4) walk(p, depth + 1);
+        if (e.isDirectory() && depth < 6 && !e.name.startsWith('.')) walk(p, depth + 1);
         else if (e.isFile() && audioTypes.test(e.name)) out.push({ path: p, bytes: fs.statSync(p).size });
       }
     };

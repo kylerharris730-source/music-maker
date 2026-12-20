@@ -9,6 +9,7 @@ import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
 import type { Command } from '../song/commands.ts';
 import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
 import { clipPart, heardAudio } from '../audio/warp.ts';
+import { dragType as sampleDragType } from './samplebrowser';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
@@ -911,11 +912,20 @@ export class Arrange {
     });
     // Audio files dragged in from Explorer.
     c.parentElement!.addEventListener('dragover', e => {
-      if (!e.dataTransfer?.types.includes('Files')) return;
+      if (!e.dataTransfer?.types.includes('Files') && !e.dataTransfer?.types.includes(sampleDragType)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
     });
     c.parentElement!.addEventListener('drop', e => {
+      // A sample dragged from the sample browser.
+      const path = e.dataTransfer?.getData(sampleDragType);
+      if (path) {
+        e.preventDefault();
+        const { x, y } = pos(e);
+        const track = this.state.song.tracks[this.trackAt(y)];
+        void this.state.sampleBrowser?.dropped(path, this.snap(this.beatOf(x)), track?.kind === 'audio' ? track.id : undefined);
+        return;
+      }
       const list = [...(e.dataTransfer?.files ?? [])];
       if (!list.length) return;
       e.preventDefault();
