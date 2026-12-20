@@ -35,6 +35,8 @@ export class TopBar {
   private meterFill: HTMLElement;
   private voices: HTMLElement;
   private loudness: HTMLButtonElement;
+  private lufsText: HTMLElement;
+  private reductionText: HTMLElement;
   readonly delayText: HTMLElement;
   readonly midiText: HTMLElement;
   private library: HTMLButtonElement;
@@ -100,7 +102,12 @@ export class TopBar {
     });
     this.meterFill = h('div.meter-fill');
     this.voices = h('span.voices', {}, '0');
-    this.loudness = h('button.loudness', { title: 'Short-term loudness (LUFS) and how much the limiter is turning the mix down. Click for the mixer.' }, '– LUFS') as HTMLButtonElement;
+    // Every readout here keeps a fixed width, so numbers changing during
+    // playback never push the rest of the bar sideways.
+    this.lufsText = h('span.lufs', {}, '– LUFS');
+    this.reductionText = h('span.reduction', { title: 'How much the limiter is turning the mix down' });
+    this.loudness = h('button.loudness', { title: 'Short-term loudness (LUFS) and how much the limiter is turning the mix down. Click for the mixer.' },
+      this.lufsText, this.reductionText) as HTMLButtonElement;
     this.loudness.addEventListener('click', () => state.history.setView({ panel: 'mixer' }));
     const gameEar = h('button.game-ear', { hidden: true, title: 'Playing as Cinderlift would: 22,050 Hz at 18%. Click to hear the full mix again.' }, 'Hearing as the game ✕');
     gameEar.addEventListener('click', () => state.engine.setGameEar(false));
@@ -166,10 +173,13 @@ export class TopBar {
     this.meterFill.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
     this.meterFill.classList.toggle('hot', m.peak > 0.9);
     this.voices.textContent = String(m.voices);
-    const lufs = m.master.shortTerm > -70 ? `${m.master.shortTerm.toFixed(0)} LUFS` : '– LUFS';
-    const gr = m.master.reduction >= 0.5 ? ` · −${m.master.reduction.toFixed(1)} dB` : '';
-    const text = lufs + gr + (dropouts ? ` · ${dropouts} dropout${dropouts > 1 ? 's' : ''}` : '');
-    if (this.loudness.textContent !== text) this.loudness.textContent = text;
+    const set = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
+    set(this.lufsText, m.master.shortTerm > -70 ? `${m.master.shortTerm.toFixed(0)} LUFS` : '– LUFS');
+    set(this.reductionText, m.master.reduction >= 0.5 ? `−${m.master.reduction.toFixed(1)} dB` : '');
+    // Dropouts turn the readout red and are counted in its tooltip (and in the mixer).
+    const title = 'Short-term loudness (LUFS) and how much the limiter is turning the mix down. Click for the mixer.'
+      + (dropouts ? `\n${dropouts} dropout${dropouts > 1 ? 's' : ''}: the sound card ran out of audio.` : '');
+    if (this.loudness.title !== title) this.loudness.title = title;
     this.loudness.classList.toggle('bad', !!dropouts || m.master.overs > 0);
   }
 

@@ -51,15 +51,15 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); lette
 .transport .rec.on { background: rgba(255, 95, 86, 0.2); color: #ff6b5e; animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.6; } }
 .count-in { padding: 3px 9px; font-size: 12px; margin-left: 4px; color: var(--muted); }
-.song-box { display: flex; align-items: center; gap: 4px; min-width: 120px; max-width: 260px; }
+.song-box { display: flex; align-items: center; gap: 4px; width: 240px; flex: 0 1 240px; min-width: 120px; }
 .song-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 .song-title-button { background: none; border: 0; padding: 0 2px; font-weight: 650; font-size: 14px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.save-state { font-size: 11px; color: var(--faint); padding-left: 2px; }
+.save-state { font-size: 11px; color: var(--faint); padding-left: 2px; min-height: 1.15em; white-space: nowrap; }
 .lcd {
   display: flex; align-items: center; gap: 12px; padding: 3px 12px; border-radius: 8px;
   background: #0e0f12; border: 1px solid var(--line);
 }
-.lcd-pos { display: flex; flex-direction: column; align-items: flex-end; min-width: 74px; line-height: 1.1; }
+.lcd-pos { display: flex; flex-direction: column; align-items: flex-end; width: 74px; line-height: 1.1; }
 .lcd-bars { font: 600 17px ui-monospace, Consolas, monospace; color: #ffd3b0; }
 .lcd-time { font: 11px ui-monospace, Consolas, monospace; color: var(--muted); }
 .lcd-tempo { display: flex; align-items: baseline; gap: 4px; font-size: 11px; color: var(--muted); }
@@ -72,8 +72,8 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); lette
 .meter { width: 80px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
 .meter-fill { height: 100%; width: 0; background: var(--carrier); transition: width 60ms linear; }
 .meter-fill.hot { background: #ff5f56; }
-.voices { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); min-width: 18px; }
-.status { display: flex; flex-direction: column; align-items: flex-end; font-size: 11px; color: var(--muted); white-space: nowrap; min-width: 0; flex-shrink: 1; overflow: hidden; }
+.voices { display: inline-block; font: 12px ui-monospace, Consolas, monospace; color: var(--muted); width: 3ch; text-align: right; }
+.status { display: flex; flex-direction: column; align-items: flex-end; font-size: 11px; color: var(--muted); white-space: nowrap; width: 190px; min-width: 0; flex: 0 1 190px; overflow: hidden; font-variant-numeric: tabular-nums; }
 .status > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .status .delay { color: var(--text); }
 input[type="range"] { accent-color: var(--ember); }
@@ -300,7 +300,10 @@ dialog .row.end button, dialog .row button { display: inline-flex; align-items: 
 .gr { display: grid; gap: 4px; margin-top: 8px; }
 .gr-bar { height: 6px; background: #0d0e11; border-radius: 3px; overflow: hidden; }
 .gr-fill { height: 100%; width: 0; background: #e7b84a; margin-left: auto; }
-.loudness { font: 12px ui-monospace, Consolas, monospace; padding: 3px 8px; color: var(--muted); white-space: nowrap; }
+.loudness { display: inline-flex; gap: 1ch; font: 12px ui-monospace, Consolas, monospace; padding: 3px 8px; color: var(--muted); white-space: nowrap; }
+.loudness > span { display: inline-block; }
+.loudness .lufs { width: 8ch; text-align: right; }
+.loudness .reduction { width: 8ch; text-align: right; }
 
 /* Drum kit and step grid */
 .kit-parts { display: flex; flex-wrap: wrap; gap: 8px; }
