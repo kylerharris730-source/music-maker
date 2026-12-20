@@ -1,7 +1,8 @@
 # Music maker: feature plan
 
 Status: version 1's five milestones are built (December 2026). What each one
-was checked against is under the build order below.
+was checked against is under the build order below. What comes next is in
+section 5, from a review in December 2026.
 
 The goal is a GarageBand-style music maker for Windows that you own and can wire anything into. Its first job is making music for Cinderlift, whose tracks currently come from GarageBand exports. Its first instrument is the FM-1's 6-operator FM synth.
 
@@ -167,7 +168,186 @@ Each milestone ends with something you can use.
 
 ---
 
-## 5. Later versions
+## 5. Next: the December 2026 review
+
+A review of the code, the app and the 18 saved songs (61 app tests passing)
+found Music Maker is already a real DAW for sample-based game music. What it
+lacks is mixing flexibility, audio manipulation, recording and ways to handle
+bigger projects. These suggestions are mostly accepted; they now come ahead of
+versions 2 to 4 below.
+
+The songs show how the app is really used: 270 of 300 tracks are samplers,
+228 of them in Chop mode. Sampler and mixing work comes first for that reason.
+Two items under "Left out on purpose", VST hosting and time-stretching, move
+back in.
+
+### Fix first: bugs the review found
+
+- **Missing samples give a silent or partial export.** "Frostfield - Figure
+  Eight" rendered at −120 dB before its samples loaded and −7.2 dB after, and
+  both runs reported success. Export must wait for every sample and warn about
+  missing files (`app/src/audio/render.ts`). Fixed: exports and Claude's
+  analyze and listen wait for the song's samples, and a render refuses to run
+  while any sample a track plays is not loaded, naming it.
+- **MIDI export ignores the loop range.** With a 4-bar loop on, the MIDI is
+  byte-for-byte the whole song, though the dialog says the range applies
+  (`app/src/song/midi.ts`). Fixed: it exports the same range as the audio,
+  starting at 0, with notes cut at the edges.
+- **Duplicating a track drops its automation.** It copies regions, effects,
+  sampler and mixer settings but not automation lanes (`app/src/ui/arrange.ts`).
+  Fixed.
+- **A failed save can say "Saved".** The save catches its own errors, Ctrl+S
+  then reports success, and the window can close after a failed save
+  (`app/src/ui/songs.ts`, `app/src/main.ts`). Fixed: Ctrl+S only says
+  "Saved" when it is; opening or making another song is refused while the open
+  one cannot be saved; closing the window or installing an update asks first.
+  Still to do: Save As, named versions, recovery snapshots and a dialog to
+  relink missing samples.
+- **The top bar jittered during playback.** The limiter's "−x dB" readout
+  came and went and pushed everything sideways. Fixed: every readout in the bar
+  keeps a fixed width.
+- **32-track engine limit.** Some songs already use 24 tracks.
+
+### Priorities
+
+| Feature | Priority | Why |
+| --- | --- | --- |
+| Time-stretching and warping | Critical | Change a sample's tempo without its pitch; line up loops and vocals |
+| Pitch shifting on its own | Critical | Transpose recordings without changing their length |
+| Sidechain compression | Critical | Duck the bass under the kick, or instruments under a vocal. The boss theme already needed it |
+| Mixer buses and groups | Critical | Process all the drums or all the instruments together |
+| Audio fades and crossfades | Critical | Smooth joins between recordings and sample cuts |
+| Reorderable effects | High | Any order, more than one of the same effect |
+| Stem export | High | Every track or group as its own synced file |
+| Freeze and flatten | High | Save CPU; turn an instrument into editable audio |
+| Sample browser | High | Search folders, preview, favourites, filter by BPM or key |
+| Tempo automation | High | Tempo changes and accelerandos |
+| Track folders | High | Fold related tracks in big arrangements |
+| VST3 hosting | High, long-term | Third-party instruments and effects |
+
+### Sampler: make it the strongest part
+
+It already has transient and pitch detection, a spectrogram and automatic
+chopping. To add:
+
+- Warp markers to line up single beats; BPM and key detection shown in the UI
+- Drag a slice straight onto the timeline; turn a chopped sample into the MIDI
+  that plays the original back
+- Per-pad envelopes, filters, effects and output routing
+- Several audio files in one sampler; multisampling with velocity layers
+- Adjustable choke groups
+- Resample from another track or the master
+- Save sampler instruments and kits for use in other songs
+- Formant shifting for vocals; optional stem separation (vocals, drums,
+  instruments)
+
+### Mixing and mastering
+
+The mixer has a fixed effect order and one shared reverb. To add:
+
+- Graphic parametric EQ with a live analyser
+- Several sends and returns; parallel processing; sidechain routing
+- Pre- and post-fader meters; gain-reduction meters on each compressor
+- Stereo width, mono check, phase invert and a correlation meter
+- A master effects chain; delay compensation where needed
+- New effects: multiband compressor, dynamic EQ, de-esser, gate, saturation
+  and tape, convolution reverb, flanger, tremolo and auto-pan, bitcrusher with
+  sample-rate reduction, transient shaper, pitch correction, clipper, granular
+- Reference-track comparison with automatic loudness matching
+
+### Piano roll and writing
+
+It already has scale lock, swing, velocity editing and non-destructive
+quantize. To add:
+
+- Ghost notes from other tracks (for bass lines against chords, harmonies)
+- Edit several regions at once
+- Chord generator and chord detection; arpeggiator
+- Humanize timing and velocity; strum and legato tools
+- Note probability and ratchets
+- Groove from audio or MIDI; saved groove templates
+- MIDI learn for hardware knobs; MIDI out to external synths
+- Capture: get back what was played before Record was pressed
+
+### Arranging and automation
+
+Automation is tied to song time, so moving a chorus leaves its filter sweeps
+and volume moves behind. To add:
+
+- Named sections that move, copy and reorder as one
+- Track and region colours of your choice; per-track heights
+- A whole-song overview strip
+- Linked region copies that change together; merge and consolidate regions
+- A snap setting separate from zoom
+- Curved automation; recording automation by moving knobs while playing
+- Several automation lanes visible per track; automation for master and
+  instrument settings
+- Automation that can follow regions when they move or are copied
+- Time-signature changes inside a song
+
+### Recording
+
+Mic recording works, but only one track at a time. To add:
+
+- Record-arm on each track; several tracks recording at once
+- Input monitoring through effects
+- Punch in and out; loop recording into takes; comping the best parts
+- Audio device and buffer settings; latency calibration; ASIO on Windows
+- 24-bit or 32-bit float recording and sample storage (samples are stored
+  16-bit 44.1 kHz now, though export does 24-bit); project sample rate setting
+- Streaming long recordings from disk
+
+### Interface
+
+Keep the dark theme, orange accents and coloured tracks. The problem is space;
+at 1280 × 720:
+
+| Seen | Change |
+| --- | --- |
+| Five mixer channels fit in the demo | Collapsible master section, compact channel strips |
+| Less than an octave shows in the piano roll at its default size | Maximize button and vertical zoom |
+| The song title was cut to a few characters | Reorganize the top bar so it fits narrow windows |
+| Effects need a lot of scrolling | Collapsible, draggable effect modules |
+| The export dialog is mostly about Cinderlift | General audio export first; game export on its own tab |
+| Audio and MIDI recording work differently | One Record button that records every armed track |
+
+Also: panels that detach, custom keyboard shortcuts, saved layouts and a
+searchable command palette.
+
+### Building on the Claude interface
+
+- Other arrangements made alongside the original, not over it
+- Find instruments masking each other; suggest mix changes with an A/B listen
+- Drum fills and melody variations from selected regions
+- Find matching samples in the local library; build instrument racks from
+  sample folders
+- A visual history of Claude's changes, each one kept or rejected on its own
+- Calm, combat and boss versions of one song, in sync, for adaptive game music
+- A Session View (a clip launcher) to try loop combinations before arranging
+
+### Order
+
+| Version | Focus |
+| --- | --- |
+| 0.2 | The bugs above, project recovery, interface space, fades, track folders, stem export |
+| 0.3 | Time-stretching, pitch shifting, warping, sample browser, the sampler work |
+| 0.4 | Mixer routing, buses, sidechain, reorderable effects, graphic EQ |
+| 0.5 | Automation, piano roll tools, arranging |
+| 0.6 | Multitrack recording, comping, audio settings, higher-resolution audio |
+| 0.7 | More instruments and effects, multisampling, modular sound design (versions 2 and 3 below) |
+| 1.0 | Plugin hosting, performance, full production testing |
+
+The five biggest wins, in order: time-stretching and pitch shifting; buses,
+routing and sidechain; the sample browser; graphic EQ and reorderable effects;
+fades, crossfades and automation that follows regions.
+
+Plugin hosting and ASIO are harder from Electron, Web Audio and WebAssembly.
+Design the new mixer routing so a native audio engine can take over later while
+the interface stays as it is.
+
+---
+
+## 6. Later versions
 
 **Version 2: more sounds**
 - Sampler instruments built from free CC0 sample sets (VSCO 2 CE / VCSL): multi-sampled piano and orchestra
@@ -188,13 +368,13 @@ Each milestone ends with something you can use.
 
 ---
 
-## 6. Left out on purpose
+## 7. Left out on purpose
 
-VST hosting, sheet music, cloud collaboration, a large loop library, guitar amp models, video, and automatic time-stretching of recordings. Any of these can move back in if you want it.
+VST hosting and time-stretching are back in (section 5). Still left out: sheet music, cloud collaboration, a large loop library, guitar amp models and video. Any of these can move back in if you want it.
 
 ---
 
-## 7. Changes you may want to make
+## 8. Changes you may want to make
 
 1. **App style.** The plan uses Electron. Pick native C++ if VST plugins matter more to you than getting there quickly.
 2. **Claude interface timing.** It is milestone 5. It could move to right after milestone 2, before the mix and effects exist.
