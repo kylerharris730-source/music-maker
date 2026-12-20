@@ -3,7 +3,7 @@
 // the song it is given; it returns a new one that shares unchanged parts.
 import {
   maxTempo, maxTracks, minTempo, newSampler, padCount, quantized, regionEnd, tidyFolders,
-  type AudioClip, type Folder, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
+  type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
 } from './model.ts';
 import { clampParam, masterSpec, trackSpec } from '../audio/params.ts';
@@ -275,7 +275,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         // The left part keeps the fade in, the right part the fade out.
         const left: Region = { ...r, length: at, loopLength: at, audio: cleanClip(song, { ...r.audio, fadeOut: 0 }, at) };
         const right: Region = { ...r, id: rightId, start: r.start + at, length: r.length - at, loopLength: r.length - at,
-          audio: cleanClip(song, { ...r.audio, offset: r.audio.offset + at * 60 / song.tempo, fadeIn: 0 }, r.length - at) };
+          audio: cleanClip(song, { ...r.audio, offset: clipSourceTime(song, r.audio, at), fadeIn: 0 }, r.length - at) };
         const tracks = song.tracks.map(t => t.id !== found.track.id ? t
           : { ...t, regions: sortRegions([...t.regions.filter(x => x.id !== r.id), left, right]) });
         return { song: { ...song, tracks, nextId }, created: rightId };
@@ -425,13 +425,32 @@ function cleanClip(song: Song, a: Partial<AudioClip> & { sample: number }, lengt
   // Fades fit inside the region: if the two together are longer, both shrink in proportion.
   let fadeIn = Math.max(0, finite(a.fadeIn ?? 0, 'fade in')), fadeOut = Math.max(0, finite(a.fadeOut ?? 0, 'fade out'));
   if (fadeIn + fadeOut > length) { const k = length / (fadeIn + fadeOut); fadeIn *= k; fadeOut *= k; }
+  const bpm = a.bpm == null ? undefined : clamp(finite(a.bpm, 'bpm'), 20, 400);
+  const pitch = clamp(finite(a.pitch ?? 0, 'pitch'), -24, 24);
   return {
     sample: s.id,
     offset: clamp(finite(a.offset ?? 0, 'offset'), 0, s.frames / 44100),
     gainDb: clamp(finite(a.gainDb ?? 0, 'gain'), -60, 24),
     ...(fadeIn > 1e-6 ? { fadeIn } : {}),
     ...(fadeOut > 1e-6 ? { fadeOut } : {}),
+    ...(bpm !== undefined ? { bpm } : {}),
+    ...(bpm !== undefined && a.warp?.length ? { warp: cleanWarp(a.warp, s.frames / 44100) } : {}),
+    ...(Math.abs(pitch) > 1e-4 ? { pitch } : {}),
+    ...(a.stretch === 'tones' ? { stretch: 'tones' as const } : {}),
   };
+}
+
+// Warp markers in order, each later in both time and beat than the one
+// before (one that is not is dropped), inside the recording.
+function cleanWarp(list: WarpMarker[], seconds: number): WarpMarker[] {
+  const sorted = list.map(m => ({ time: clamp(finite(m.time, 'warp time'), 0, seconds), beat: finite(m.beat, 'warp beat') }))
+    .sort((a, b) => a.time - b.time);
+  const out: WarpMarker[] = [];
+  for (const m of sorted) {
+    const last = out[out.length - 1];
+    if (!last || (m.time > last.time + 1e-4 && m.beat > last.beat + 1e-4)) out.push(m);
+  }
+  return out;
 }
 
 // Keeps every frame position inside the sample, and the pads at 16.

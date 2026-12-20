@@ -9,9 +9,9 @@ import type { AppState } from '../ui/state';
 import { soundOf } from '../ui/state';
 import type { Sound } from '../library';
 import type { Command } from '../song/commands.ts';
-import { audioSound, beatsPerBar, drumSound, findRegion, findTrack, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound } from '../song/model.ts';
+import { audioSound, beatsPerBar, drumSound, findRegion, findTrack, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
-import { balance, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
+import { balance, keyOf, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
 import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, pitchName } from '../song/analysis.ts';
 import { measureSong } from '../audio/measure.ts';
 import { listen } from './listen.ts';
@@ -165,7 +165,7 @@ export class ClaudeBridge {
           return {
             id: r.id, name: r.name || undefined, start: r.start, length: r.length, ...(r.loopLength < r.length ? { loopLength: r.loopLength } : {}),
             bars: `${+(r.start / bar + 1).toFixed(3)}-${+(regionEnd(r) / bar).toFixed(3)}`,
-            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), seconds: Math.round(r.length * 60 / song.tempo * 1000) / 1000 } } : { notes: r.notes.length }),
+            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), ...(r.audio.bpm !== undefined ? { bpm: r.audio.bpm, stretch: r.audio.stretch ?? 'beats', ...(r.audio.warp?.length ? { warp: r.audio.warp } : {}) } : {}), ...(r.audio.pitch ? { pitch: r.audio.pitch } : {}), seconds: Math.round(clipSourceTime(song, r.audio, r.length) * 1000 - r.audio.offset * 1000) / 1000 } } : { notes: r.notes.length }),
             ...(pitches.length ? { range: `${pitchName(Math.min(...pitches))}-${pitchName(Math.max(...pitches))}` } : {}),
           };
         }),
@@ -312,6 +312,7 @@ export class ClaudeBridge {
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
           + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release, seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
+          + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. The samples tool reports a recording\'s tempo and key. '
           + '"$n" in a later command stands for the id command n created.',
       };
     },
@@ -395,7 +396,7 @@ export class ClaudeBridge {
         const top = strongest(hits, padCount);
         return {
           sample: { id: s.id, name: s.name }, from_s: this.secs(from), to_s: this.secs(to), channels: audio.channels.length,
-          ...levels(audio, from, to), pitch: mainPitch(audio, from, to), tempoBpm: tempoOf(hits, (to - from) / sampleRate),
+          ...levels(audio, from, to), pitch: mainPitch(audio, from, to), key: keyOf(audio, from, to), tempoBpm: tempoOf(hits, (to - from) / sampleRate),
           ...balance(audio, from, to),
           hits: hits.slice(0, Number(a.max_hits ?? 64)).map(h => ({ s: Math.round(h.seconds * 1000) / 1000, strength: Math.round(h.strength * 100) / 100 })),
           hitCount: hits.length,

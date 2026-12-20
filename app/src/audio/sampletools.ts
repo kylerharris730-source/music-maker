@@ -304,3 +304,62 @@ function heat(t: number): [number, number, number] {
   }
   return [255, 255, 230];
 }
+
+// ---- key and tempo -------------------------------------------------------------
+
+const majorProfile = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const minorProfile = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+export const keyNames = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+function correlation(a: number[], b: number[]) {
+  const ma = a.reduce((s, x) => s + x, 0) / a.length, mb = b.reduce((s, x) => s + x, 0) / b.length;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < a.length; i++) { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) ** 2; db += (b[i] - mb) ** 2; }
+  return da && db ? num / Math.sqrt(da * db) : 0;
+}
+
+// The key a recording sounds in: how much of each pitch class it has, matched
+// against the usual major and minor key profiles. `sure` is how far the best
+// match leads the next (under about 0.05, a guess).
+export function keyOf(a: SampleAudio, start = 0, end = a.frames): { tonic: number; minor: boolean; name: string; sure: number } | null {
+  const x = mono(a, start, end);
+  const size = 8192;
+  if (x.length < size) return null;
+  const chroma = new Array(12).fill(0);
+  const re = new Float64Array(size), im = new Float64Array(size);
+  const frames = Math.min(240, Math.floor(x.length / size * 2));
+  const step = (x.length - size) / Math.max(1, frames - 1);
+  for (let f = 0; f < frames; f++) {
+    const at = Math.round(f * step);
+    for (let i = 0; i < size; i++) { re[i] = x[at + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / size)); im[i] = 0; }
+    fft(re, im);
+    for (let k = Math.ceil(60 * size / sampleRate); k < 2000 * size / sampleRate; k++) {
+      const hz = k * sampleRate / size;
+      const pc = ((Math.round(12 * Math.log2(hz / 440)) + 69) % 12 + 12) % 12;
+      chroma[pc] += Math.hypot(re[k], im[k]);
+    }
+  }
+  if (!chroma.some(v => v > 0)) return null;
+  const scores: { tonic: number; minor: boolean; r: number }[] = [];
+  for (let tonic = 0; tonic < 12; tonic++) {
+    const rotated = chroma.map((_, i) => chroma[(i + tonic) % 12]);
+    scores.push({ tonic, minor: false, r: correlation(rotated, majorProfile) });
+    scores.push({ tonic, minor: true, r: correlation(rotated, minorProfile) });
+  }
+  scores.sort((p, q) => q.r - p.r);
+  const best = scores[0];
+  return { tonic: best.tonic, minor: best.minor, name: `${keyNames[best.tonic]} ${best.minor ? 'minor' : 'major'}`, sure: best.r - scores[1].r };
+}
+
+// A recording's tempo: from its hits, or else the tempo at which it is a whole
+// number of bars (1 to 16 of 4/4) between 80 and 160 BPM.
+export function guessTempo(a: SampleAudio, start = 0, end = a.frames): number | null {
+  const seconds = (end - start) / sampleRate;
+  const fromHits = tempoOf(onsets(a, start, end), seconds);
+  if (fromHits) return fromHits;
+  for (const bars of [1, 2, 4, 8, 16, 3, 6, 12]) {
+    const bpm = bars * 4 * 60 / seconds;
+    if (bpm >= 80 && bpm <= 160) return Math.round(bpm * 100) / 100;
+  }
+  return null;
+}

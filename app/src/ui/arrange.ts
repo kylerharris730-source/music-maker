@@ -7,7 +7,8 @@ import { trackColors, soundOf, type AppState } from './state';
 import type { Recorder } from '../recorder';
 import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
 import type { Command } from '../song/commands.ts';
-import { audioSound, drumSound, findRegion, findTrack, folderTracks, samplerSound, secondsToBeats, type Folder, type Region, type Song, type Track } from '../song/model.ts';
+import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
+import { clipPart, heardAudio } from '../audio/warp.ts';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
@@ -729,7 +730,8 @@ export class Arrange {
   private drawWave(ctx: CanvasRenderingContext2D, r: Region, rect: { x: number; y: number; w: number; h: number }, w: number, selected: boolean) {
     const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
     const top = rect.y + 17, span = rect.h - 19, mid = top + span / 2;
-    if (!info || !samples.has(info.file)) {
+    const heard = heardAudio(this.state.song, r.audio!);
+    if (!info || !heard || !samples.has(heard.file)) {
       ctx.fillStyle = 'rgba(255,255,255,0.4)';
       ctx.font = '11px "Segoe UI", sans-serif';
       ctx.fillText(!info || samples.missing.has(info.file) ? 'sample file missing' : 'loading…', Math.max(rect.x, 0) + 5, mid);
@@ -738,12 +740,12 @@ export class Arrange {
     const framesPerBeat = sampleRate * 60 / this.state.song.tempo;
     const framesPerPx = framesPerBeat / this.zoom;
     const bucket = samples.bucketSize(framesPerPx);
-    const peaks = samples.peaks(info.file, framesPerPx)!;
+    const peaks = samples.peaks(heard.file, framesPerPx)!;
     const gain = 10 ** (r.audio!.gainDb / 20);
     const from = Math.max(0, Math.floor(rect.x)), to = Math.min(w, Math.ceil(rect.x + rect.w));
     ctx.fillStyle = selected ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.7)';
     for (let px = from; px < to; px++) {
-      const f0 = r.audio!.offset * sampleRate + (px - rect.x) * framesPerPx;
+      const f0 = heard.from + (px - rect.x) * framesPerPx;
       const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((f0 + framesPerPx) / bucket));
       let lo = 0, hi = 0;
       for (let b = b0; b < b1 && b * 2 < peaks.length; b++) { if (peaks[b * 2] < lo) lo = peaks[b * 2]; if (peaks[b * 2 + 1] > hi) hi = peaks[b * 2 + 1]; }
@@ -950,13 +952,9 @@ export class Arrange {
   private async chopClip(r: Region) {
     const s = this.state;
     const info = s.song.samples.find(x => x.id === r.audio?.sample);
-    const audio = info && samples.get(info.file);
-    if (!info || !audio) return;
-    const from = Math.round(r.audio!.offset * sampleRate);
-    const to = Math.min(audio.frames, from + Math.round(r.length * 60 / s.song.tempo * sampleRate));
-    if (to - from < 64) return;
+    const part = r.audio && clipPart(s.song, r.audio, r.length);
+    if (!info || !part) return;
     try {
-      const part = { channels: audio.channels.map(c => c.slice(from, to)), frames: to - from };
       const id = await s.sampling.useInSampler(part, r.name || info.name, info.source, null, 'chop');
       s.selectTrack(id);
       s.history.setView({ panel: 'sound' });
@@ -1035,9 +1033,9 @@ export class Arrange {
       let start = Math.min(r.start + r.length - min, free ? Math.max(0, raw) : this.snap(raw));
       if (r.audio) {
         // Trimming a recording's start: what it plays moves with the edge, back to the recording's own start at most.
-        start = Math.max(start, r.start - secondsToBeats(base, r.audio.offset));
+        start = Math.max(start, r.start + clipBeatsAt(base, r.audio, 0));
         const shift = start - r.start;
-        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: r.audio.offset + shift * 60 / base.tempo } } }]);
+        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: Math.max(0, clipSourceTime(base, r.audio, shift)) } } }]);
         return;
       }
       const shift = start - r.start;

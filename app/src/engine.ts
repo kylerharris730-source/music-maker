@@ -8,6 +8,8 @@ import { masterParams, masterValue, trackParams, trackValue } from './audio/para
 import { maxTracks, patchFromBase64, type Song, type Track } from './song/model.ts';
 import { samplerSetup, samples } from './audio/samples.ts';
 import { engineImports } from './audio/samples-engine.ts';
+import { warps } from './audio/warp.ts';
+import { songWarps } from './audio/warpmap.ts';
 
 // The engine's kind of track: FM synth, 808 kit, or sampler (sampler and audio tracks).
 export const engineKind = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : 0;
@@ -156,27 +158,30 @@ export class Engine {
     const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent];
     if (inputs.some((x, i) => x !== this.compiledFrom[i])) {
       this.compiledFrom = inputs;
-      this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id)) });
+      this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id), file => this.sampleSlots.get(file) ?? -1) });
     }
   }
 
   // Samples the song uses and the page has read go to the engine; ones it no longer uses leave.
+  // Stretched and pitch-shifted clips' versions count as samples too, once made.
   private syncSamples(song: Song) {
-    const wanted = new Set(song.samples.map(s => s.file));
+    warps.ensure(song);
+    const made = [...songWarps(song).keys()].filter(name => samples.has(name));
+    const wanted = new Set([...song.samples.map(s => s.file), ...made]);
     for (const [file, slot] of this.sampleSlots) if (!wanted.has(file)) {
       this.send({ type: 'sampleFree', slot });
       this.sampleSlots.delete(file);
     }
     const used = new Set(this.sampleSlots.values());
-    for (const s of song.samples) {
-      if (this.sampleSlots.has(s.file)) continue;
-      const audio = samples.get(s.file);
+    for (const file of wanted) {
+      if (this.sampleSlots.has(file)) continue;
+      const audio = samples.get(file);
       if (!audio) continue;
       let slot = 0;
       while (used.has(slot) && slot < maxSampleSlots) slot++;
       if (slot >= maxSampleSlots) break;
       used.add(slot);
-      this.sampleSlots.set(s.file, slot);
+      this.sampleSlots.set(file, slot);
       this.send({ type: 'sample', slot, channels: audio.channels });
       this.samplesSent++;
     }

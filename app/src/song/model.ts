@@ -46,6 +46,66 @@ export interface AudioClip {
   gainDb: number;
   fadeIn?: number;     // beats of fade at the start (absent: none)
   fadeOut?: number;    // beats of fade at the end
+  // Time-stretching. With bpm set the clip follows the song's tempo: the
+  // recording is laid on a beat grid of its own tempo, and warp markers pin
+  // points of it to beats of that grid. Without, it plays at its own speed.
+  bpm?: number;
+  warp?: WarpMarker[];        // sorted; both time and beat rise
+  pitch?: number;             // semitones, without changing timing
+  stretch?: 'beats' | 'tones';  // how: keep hits sharp (default), or keep held notes smooth
+}
+
+// A point of the recording (seconds) pinned to a beat of the clip's own grid.
+export interface WarpMarker { time: number; beat: number }
+
+// ---- clip timing ---------------------------------------------------------------
+// A warped clip maps its grid's beats to seconds of its recording: straight
+// lines through the markers, at the clip's tempo before the first and after
+// the last.
+
+export const isStretched = (c: AudioClip) => c.bpm !== undefined;
+export const isWarped = (c: AudioClip) => c.bpm !== undefined || !!c.pitch;
+
+export function clipBeatToTime(c: AudioClip, beat: number): number {
+  const spb = 60 / (c.bpm ?? 120);
+  const m = c.warp ?? [];
+  if (!m.length) return beat * spb;
+  if (beat <= m[0].beat) return m[0].time + (beat - m[0].beat) * spb;
+  for (let i = 1; i < m.length; i++) {
+    if (beat <= m[i].beat) {
+      const a = m[i - 1], b = m[i];
+      return a.time + (beat - a.beat) / (b.beat - a.beat) * (b.time - a.time);
+    }
+  }
+  const last = m[m.length - 1];
+  return last.time + (beat - last.beat) * spb;
+}
+
+export function clipTimeToBeat(c: AudioClip, time: number): number {
+  const bps = (c.bpm ?? 120) / 60;
+  const m = c.warp ?? [];
+  if (!m.length) return time * bps;
+  if (time <= m[0].time) return m[0].beat + (time - m[0].time) * bps;
+  for (let i = 1; i < m.length; i++) {
+    if (time <= m[i].time) {
+      const a = m[i - 1], b = m[i];
+      return a.beat + (time - a.time) / (b.time - a.time) * (b.beat - a.beat);
+    }
+  }
+  const last = m[m.length - 1];
+  return last.beat + (time - last.time) * bps;
+}
+
+// Seconds into the recording heard `beats` into an audio region.
+export function clipSourceTime(song: Pick<Song, 'tempo'>, c: AudioClip, beats: number): number {
+  if (!isStretched(c)) return c.offset + beats * 60 / song.tempo;
+  return clipBeatToTime(c, clipTimeToBeat(c, c.offset) + beats);
+}
+
+// Beats into an audio region at which the recording reaches `time` seconds.
+export function clipBeatsAt(song: Pick<Song, 'tempo'>, c: AudioClip, time: number): number {
+  if (!isStretched(c)) return (time - c.offset) * song.tempo / 60;
+  return clipTimeToBeat(c, time) - clipTimeToBeat(c, c.offset);
 }
 
 // A recording the song uses, kept as a WAV file in the song folder's samples/.

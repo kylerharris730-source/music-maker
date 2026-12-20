@@ -7,9 +7,11 @@ import { control, type Control } from './knob';
 import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
 import { noteName } from '../piano';
 import { Mic } from '../audio/mic.ts';
+import { clipPart } from '../audio/warp.ts';
+import { WarpStrip, followTempo, recordingOf, setClipBpm } from './warp';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
-import { mainPitch, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
-import { findRegion, newSampler, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
+import { guessTempo, keyOf, mainPitch, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
+import { findRegion, isStretched, newSampler, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
@@ -34,6 +36,8 @@ const specs = {
   tune: spec('tune', 'Tune', -24, 24, 0, '', { format: v => `${v > 0 ? '+' : ''}${v.toFixed(Math.abs(v) < 1 && v !== 0 ? 2 : 1)} st` }),
   padPitch: spec('pitch', 'Pitch', -24, 24, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} st` }),
   padGain: spec('gainDb', 'Pad gain', -30, 12, 0, 'dB'),
+  clipPitch: spec('pitch', 'Pitch', -24, 24, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} st` }),
+  clipFine: spec('fine', 'Fine', -50, 50, 0, '', { integer: true, format: v => `${v > 0 ? '+' : ''}${Math.round(v)} ct` }),
 };
 // Envelope knobs show milliseconds; the song keeps seconds.
 const inMs = new Set(['attack', 'decay', 'release']);
@@ -659,6 +663,8 @@ export class AudioPanel {
   private take: { trackId: number; playFrom: number } | null = null;
   private controls: Control[] = [];
   private built = '';
+  private strip: WarpStrip | null = null;
+  private detected = new Map<string, string>();
 
   constructor(state: AppState) {
     this.state = state;
@@ -685,10 +691,11 @@ export class AudioPanel {
     if (!t) return;
     const r = this.clip;
     const key = `${t.id}:${r?.id}:${r?.audio?.sample}:${this.state.song.samples.length}`;
-    if (key === this.built) { for (const c of this.controls) c.update(); this.updateInfo(); return; }
+    if (key === this.built) { for (const c of this.controls) c.update(); this.updateInfo(); this.strip?.draw(); return; }
     this.built = key;
     const st = this.state;
     this.controls = [];
+    this.strip = null;
     const importButton = h('button', { title: 'Import audio files onto this track at the playhead' }, 'Import file…');
     importButton.addEventListener('click', async () => {
       const list = await st.sampling.pick();
@@ -712,11 +719,30 @@ export class AudioPanel {
         set: (v, gesture) => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { [side]: v } } }, side === 'fadeIn' ? 'Fade in' : 'Fade out', `${side}:${c.id}:${gesture}`); },
       });
       const fadeIn = fade('fadeIn'), fadeOut = fade('fadeOut');
-      this.controls.push(gain, fadeIn, fadeOut);
+      // Pitch in whole semitones and cents, without changing the timing.
+      const pitchOf = () => this.clip?.audio?.pitch ?? 0;
+      const setPitch = (v: number, gesture: number) => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { pitch: v } } }, 'Clip pitch', `clippitch:${c.id}:${gesture}`); };
+      const semis = control({ spec: specs.clipPitch, size: 40, get: () => Math.round(pitchOf()), set: (v, g) => setPitch(Math.round(v) + (pitchOf() - Math.round(pitchOf())), g) });
+      const fine = control({ spec: specs.clipFine, size: 40, get: () => Math.round((pitchOf() - Math.round(pitchOf())) * 100), set: (v, g) => setPitch(Math.round(pitchOf()) + Math.round(v) / 100, g) });
+      this.controls.push(gain, fadeIn, fadeOut, semis, fine);
+      // Following the song's tempo.
+      const follow = h('input.follow-tempo', { type: 'checkbox' }) as HTMLInputElement;
+      follow.addEventListener('change', () => { const c = this.clip; if (c) followTempo(st, c, follow.checked); });
+      const bpm = h('input.clip-bpm', { type: 'number', min: '20', max: '400', step: '0.01', 'aria-label': 'The clip’s own tempo', title: 'The tempo the recording was played at. Correct it if the guess is off: the clip keeps the same stretch of recording.' }) as HTMLInputElement;
+      bpm.addEventListener('change', () => { const c = this.clip; if (c) setClipBpm(st, c, Number(bpm.value)); });
+      const mode = h('select.clip-stretch', { 'aria-label': 'How to stretch', title: 'Beats keeps hits sharp (drums, plucks); Tones keeps held notes and voices smooth' },
+        h('option', { value: 'beats' }, 'Beats'), h('option', { value: 'tones' }, 'Tones')) as HTMLSelectElement;
+      mode.addEventListener('change', () => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { stretch: mode.value as 'beats' | 'tones' } } }, 'Stretch mode'); });
+      this.strip = new WarpStrip(st, () => this.clip);
       clipGroup = h('div.sampler-group', {},
         h('div.caption', {}, `Clip “${r.name || 'untitled'}”`),
         h('div.clip-info'),
-        h('div.knobs', {}, gain.element, fadeIn.element, fadeOut.element),
+        h('div.knobs', {}, gain.element, fadeIn.element, fadeOut.element, semis.element, fine.element),
+        h('div.row.tempo-row', {},
+          h('label.check', { title: 'Stretch the clip to stay in time with the song as its tempo changes' }, follow, 'Follow tempo'),
+          bpm, h('span.muted-text', {}, 'BPM'), mode),
+        this.strip.element,
+        h('div.clip-detect.muted-text'),
         h('div.row', {},
           h('button.small', { title: 'Chop this clip across 16 pads on a new sampler track', onclick: () => void this.chop() }, 'Chop in a sampler'),
           h('button.small', { title: 'Play this clip pitched across the keyboard on a new sampler track', onclick: () => void this.chop('classic') }, 'Pitch it in a sampler')));
@@ -734,17 +760,41 @@ export class AudioPanel {
     const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
     const len = r.length * 60 / this.state.song.tempo;
     box.textContent = `${info?.name ?? 'missing sample'} · from ${r.audio.offset.toFixed(2)} s · ${len.toFixed(2)} s long`;
+    const stretched = isStretched(r.audio);
+    const follow = this.body.querySelector('.follow-tempo') as HTMLInputElement | null;
+    const bpm = this.body.querySelector('.clip-bpm') as HTMLInputElement | null;
+    const mode = this.body.querySelector('.clip-stretch') as HTMLSelectElement | null;
+    if (follow) follow.checked = stretched;
+    if (bpm) { bpm.disabled = !stretched; if (document.activeElement !== bpm) bpm.value = stretched ? String(+r.audio.bpm!.toFixed(2)) : ''; }
+    if (mode) { mode.value = r.audio.stretch ?? 'beats'; mode.disabled = !stretched && !r.audio.pitch; }
+    const detect = this.body.querySelector('.clip-detect');
+    if (detect) detect.textContent = this.detect(r);
+  }
+
+  // The tempo and key the clip's stretch of recording sounds like (worked out once).
+  private detect(r: Region): string {
+    const rec = recordingOf(this.state.song, r);
+    if (!rec?.audio || !r.audio) return '';
+    const from = Math.round(r.audio.offset * sampleRate);
+    const to = Math.min(rec.audio.frames, from + Math.round(r.length * 60 / this.state.song.tempo * sampleRate));
+    const key = `${rec.info.file}:${from}:${to}`;
+    let text = this.detected.get(key);
+    if (text === undefined) {
+      const bpm = to - from > sampleRate * 1.5 ? guessTempo(rec.audio, from, to) : null;
+      const k = keyOf(rec.audio, from, to);
+      const parts = [bpm ? `about ${+bpm.toFixed(1)} BPM` : '', k && k.sure > 0.02 ? `in ${k.name}${k.sure < 0.06 ? ' (a guess)' : ''}` : ''].filter(Boolean);
+      text = parts.length ? `Sounds ${parts.join(', ')}.` : '';
+      this.detected.set(key, text);
+    }
+    return text;
   }
 
   private async chop(mode: 'chop' | 'classic' = 'chop') {
     const st = this.state;
     const r = this.clip;
     const info = r?.audio && st.song.samples.find(s => s.id === r.audio!.sample);
-    const audio = info && samples.get(info.file);
-    if (!r || !info || !audio) return;
-    const from = Math.round(r.audio!.offset * sampleRate);
-    const to = Math.min(audio.frames, from + Math.round(r.length * 60 / st.song.tempo * sampleRate));
-    const part = { channels: audio.channels.map(c => c.slice(from, to)), frames: to - from };
+    const part = r?.audio && clipPart(st.song, r.audio, r.length);
+    if (!r || !info || !part) return;
     const id = await st.sampling.useInSampler(part, r.name || info.name, info.source, null, mode);
     st.selectTrack(id);
     st.history.setView({ panel: 'sound' });

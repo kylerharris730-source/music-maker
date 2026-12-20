@@ -25,6 +25,11 @@ class SampleStore {
     this.peakCache.delete(file);
     this.onLoad();
   }
+  delete(file: string) {
+    this.audio.delete(file);
+    this.peakCache.delete(file);
+  }
+  names() { return [...this.audio.keys()]; }
   of(song: { samples: SampleInfo[] }, id: number): SampleAudio | undefined {
     const info = song.samples.find(s => s.id === id);
     return info ? this.audio.get(info.file) : undefined;

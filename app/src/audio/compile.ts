@@ -1,6 +1,7 @@
 // Turns a song into the flat, sorted event lists the audio thread plays.
 import { beatsPerBar, quantized, type ControlKind, type Song } from '../song/model.ts';
 import { trackParamIndex } from './params.ts';
+import { warpName, warpOffset, warpPlan } from './warpmap.ts';
 
 export const controlCode: Record<ControlKind, number> = { sustain: 0, bend: 1, mod: 2 };
 
@@ -43,7 +44,10 @@ function crossfade(clips: number[][]) {
 }
 
 // sampleSlotOf: where the engine holds a song sample, or -1 while it is not loaded.
-export function compileSong(song: Song, slotOf: (trackId: number) => number, sampleSlotOf: (sampleId: number) => number = () => -1): PlayerSong {
+// fileSlotOf: where a stretched or pitch-shifted clip's made version is (-1:
+// not made yet, and the clip is silent until it is).
+export function compileSong(song: Song, slotOf: (trackId: number) => number, sampleSlotOf: (sampleId: number) => number = () => -1,
+  fileSlotOf: (file: string) => number = () => -1): PlayerSong {
   const notes: number[][] = [];
   const controls: number[][] = [];
   const clips: number[][] = [];
@@ -61,8 +65,11 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
     for (const r of track.regions) {
       const end = r.start + r.length;
       if (r.audio) {
-        const sample = sampleSlotOf(r.audio.sample);
-        if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, r.audio.offset, r.audio.gainDb, 0, r.audio.fadeIn ?? 0, r.audio.fadeOut ?? 0, end]);
+        const info = song.samples.find(s => s.id === r.audio!.sample);
+        const plan = info ? warpPlan(song, r.audio, info) : null;
+        const sample = plan ? fileSlotOf(warpName(plan)) : sampleSlotOf(r.audio.sample);
+        const offset = plan ? warpOffset(plan, r.audio) : r.audio.offset;
+        if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, offset, r.audio.gainDb, 0, r.audio.fadeIn ?? 0, r.audio.fadeOut ?? 0, end]);
         continue;
       }
       const kinds = new Set(r.controls.map(c => c.kind));

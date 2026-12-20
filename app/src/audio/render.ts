@@ -2,6 +2,8 @@
 // driven by the same player as the audio thread, as fast as it will go. Used
 // by export, by the Claude interface's measurements, and by tests in Node.
 import { clipStride, compileSong, type PlayerSong } from './compile.ts';
+import { warps } from './warp.ts';
+import { songWarps } from './warpmap.ts';
 import { Player, blockFrames, type EngineCalls } from './player.ts';
 import { masterParams, masterValue, trackParams, trackValue } from './params.ts';
 import { patchFromBase64, regionEnd, type Song, type Track } from '../song/model.ts';
@@ -162,10 +164,17 @@ export async function renderSong(module: WebAssembly.Module | EngineExports, son
   // A sample not in memory would render as silence and the export would look fine.
   const unloaded = unloadedSamples(song);
   if (unloaded.length && !o.allowUnloadedSamples) throw new Error(`Not rendered: ${unloadedMessage(unloaded)}`);
+  // Stretched and pitch-shifted clips' versions follow the song's samples.
+  warps.now(song);
   const sampleSlots = loadSong(e, song);
+  const fileSlots = new Map<string, number>();
+  [...songWarps(song).keys()].forEach((name, i) => {
+    const audio = samples.get(name);
+    if (audio && loadSampleInto(e as never, song.samples.length + i, audio.channels)) fileSlots.set(name, song.samples.length + i);
+  });
   const slotOf = (id: number) => { const i = song.tracks.findIndex(t => t.id === id); return i < e.mm_max_tracks() ? i : -1; };
   const player = new Player(e, renderRate);
-  player.setSong(between(compileSong(song, slotOf, id => sampleSlots.get(id) ?? -1), o.end));
+  player.setSong(between(compileSong(song, slotOf, id => sampleSlots.get(id) ?? -1, file => fileSlots.get(file) ?? -1), o.end));
   e.mm_meters_reset();
   player.play(o.start);
 
