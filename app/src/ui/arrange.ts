@@ -12,6 +12,7 @@ import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
 import { liveValue } from './effects';
+import { EdgeScroll } from './edgescroll';
 
 const trackHeight = 62;
 const rulerHeight = 38;
@@ -95,6 +96,27 @@ export class Arrange {
     return Math.max(0, Math.round(beat / g) * g);
   }
   private trackAt(y: number): number { return Math.floor((y + this.scrollY) / trackHeight); }
+
+  // Scrolls the timeline about (dx, dy) px and says how far it went, for edge scrolling.
+  private scrollPx(dx: number, dy: number) {
+    const beat = Math.max(0, this.scrollBeat + dx / this.zoom);
+    const gotX = (beat - this.scrollBeat) * this.zoom;
+    const max = Math.max(0, this.state.song.tracks.length * trackHeight - this.lanes.clientHeight + 20);
+    const y = Math.max(0, Math.min(max, this.scrollY + dy));
+    const gotY = y - this.scrollY;
+    if (gotY) { this.scrollY = y; this.headers.style.transform = `translateY(${-y}px)`; }
+    if (gotX) this.state.history.setView({ scrollBeat: beat });
+    else if (gotY) this.draw();
+    return { dx: gotX, dy: gotY };
+  }
+
+  // A drag's starting point is in view pixels: when the view scrolls under it, move it with the content.
+  private shiftDrag(dx: number, dy: number) {
+    const d = this.drag;
+    if (!d) return;
+    if ('x0' in d) d.x0 -= dx;
+    if ('y0' in d) d.y0 -= dy;
+  }
 
   draw() {
     this.drawRuler();
@@ -301,7 +323,12 @@ export class Arrange {
       this.drag = { kind: 'playhead' };
       this.state.setPlayhead(this.snap(this.beatOf(x), true));
     });
-    c.addEventListener('pointermove', e => {
+    const edge = new EdgeScroll({
+      area: () => c.getBoundingClientRect(),
+      scrollBy: dx => this.scrollPx(dx, 0),
+      scrolled: (dx, dy, last) => { this.shiftDrag(dx, dy); move(last); },
+    });
+    const move = (e: PointerEvent) => {
       const d = this.drag;
       const { x, y } = pos(e);
       if (!d) {
@@ -326,8 +353,10 @@ export class Arrange {
         if (Math.abs(end - start) < 1e-9) return;
         this.state.history.preview([{ type: 'setLoop', on: true, start: Math.min(start, end), end: Math.max(start, end) }]);
       }
-    });
+    };
+    c.addEventListener('pointermove', e => { move(e); if (this.drag) edge.track(e); });
     const up = () => {
+      edge.stop();
       const d = this.drag;
       this.drag = null;
       if (!d) return;
@@ -580,7 +609,7 @@ export class Arrange {
         s.history.begin(hit.part === 'loop' ? 'Loop region' : 'Resize region');
       }
     });
-    c.addEventListener('pointermove', e => {
+    const move = (e: PointerEvent) => {
       const { x, y } = pos(e);
       const d = this.drag;
       if (!d) {
@@ -591,8 +620,18 @@ export class Arrange {
       if (d.kind === 'marquee') { d.x1 = x; d.y1 = y; this.marquee(d); }
       else if (d.kind === 'move') this.moveRegions(d, x, y, e.shiftKey);
       else if (d.kind === 'resize') this.resizeRegion(d, x, e.shiftKey);
+    };
+    const drag = () => this.drag;
+    const edge = new EdgeScroll({
+      area: () => c.getBoundingClientRect(),
+      // Up and down only when the drag can go to another track.
+      get vertical() { const d = drag(); return d?.kind === 'move' || d?.kind === 'marquee'; },
+      scrollBy: (dx, dy) => this.scrollPx(dx, dy),
+      scrolled: (dx, dy, last) => { this.shiftDrag(dx, dy); move(last); },
     });
+    c.addEventListener('pointermove', e => { move(e); if (this.drag) edge.track(e); });
     const up = () => {
+      edge.stop();
       const d = this.drag;
       this.drag = null;
       if (!d) return;

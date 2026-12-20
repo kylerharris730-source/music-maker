@@ -4,6 +4,7 @@ import { h } from '../dom';
 import { context2d, css, fitCanvas } from './inline';
 import { trackColors, type AppState } from './state';
 import { liveValue } from './effects';
+import { EdgeScroll } from './edgescroll';
 import { automatable, formatParam, fromUnit, toUnit, trackSpec, trackValue } from '../audio/params.ts';
 import type { AutomationPoint, Track } from '../song/model.ts';
 
@@ -191,19 +192,33 @@ export class AutomationPanel {
       const grabbed = current[index];
       this.canvas.setPointerCapture(e.pointerId);
       this.dragging = true;
-      const move = (m: PointerEvent) => {
+      const place = (m: PointerEvent) => {
         const q = pos(m);
         const moved = { beat: snap(this.beatOf(q.x), m.shiftKey), value: this.valueOf(key, q.y) };
         const next = current.map(x => x === grabbed ? moved : x);
         s.history.preview([{ type: 'setAutomation', id: t.id, param: key, points: next, on: l?.on ?? true }]);
       };
+      // Points are placed in beats, so after an edge scroll placing again at the same pointer is enough.
+      const edge = new EdgeScroll({
+        area: () => this.canvas.getBoundingClientRect(),
+        scrollBy: dx => {
+          const v = s.song.view, beat = Math.max(0, v.scrollBeat + dx / v.zoom);
+          const got = (beat - v.scrollBeat) * v.zoom;
+          if (got) s.history.setView({ scrollBeat: beat });
+          return { dx: got, dy: 0 };
+        },
+        scrolled: (_dx, _dy, last) => place(last),
+      });
+      const move = (m: PointerEvent) => { place(m); edge.track(m); };
       const up = () => {
+        edge.stop();
         this.canvas.removeEventListener('pointermove', move);
         this.dragging = false;
         s.history.commit();
       };
       this.canvas.addEventListener('pointermove', move);
       this.canvas.addEventListener('pointerup', up, { once: true });
+      this.canvas.addEventListener('pointercancel', up, { once: true });
     });
     this.canvas.addEventListener('dblclick', e => {
       const t = s.selectedTrack, l = t && this.lane(t);

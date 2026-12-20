@@ -2,6 +2,7 @@
 // velocity, mod wheel, pitch bend or sustain pedal.
 import { h } from '../dom';
 import { context2d, editInPlace, fitCanvas } from './inline';
+import { EdgeScroll } from './edgescroll';
 import { trackColors, type AppState } from './state';
 import type { Command } from '../song/commands.ts';
 import { quantized, type ControlKind, type Note, type Region, type Song } from '../song/model.ts';
@@ -493,7 +494,25 @@ export class PianoRoll {
       }
       this.draw();
     });
+    const drag = () => this.drag;
+    const edge = new EdgeScroll({
+      // The note grid: right of the keys, between the ruler and the lane.
+      area: () => { const b = c.getBoundingClientRect(); return new DOMRect(b.left + keysWidth, b.top + rulerHeight, b.width - keysWidth, this.gridBottom - rulerHeight); },
+      get vertical() { const d = drag(); return d?.kind === 'move' || d?.kind === 'marquee'; },
+      scrollBy: (dx, dy) => this.scrollPx(dx, dy),
+      scrolled: (dx, dy, last) => {
+        const d = this.drag;
+        if (d && 'x0' in d) d.x0 -= dx;
+        if (d && 'y0' in d) d.y0 -= dy;
+        if (d?.kind === 'draw') { d.lastX -= dx; d.lastY -= dy; }
+        move(last);
+      },
+    });
     c.addEventListener('pointermove', e => {
+      move(e);
+      if (this.drag && this.drag.kind !== 'key') edge.track(e);
+    });
+    const move = (e: PointerEvent) => {
       const { x, y } = pos(e);
       const d = this.drag;
       if (!d) {
@@ -510,8 +529,9 @@ export class PianoRoll {
       else if (d.kind === 'resize') this.resizeNotes(d, x, e.shiftKey);
       else if (d.kind === 'velocity') this.paintVelocity(x, y);
       else if (d.kind === 'draw') this.paintControl(x, y);
-    });
+    };
     const up = () => {
+      edge.stop();
       const d = this.drag;
       this.drag = null;
       if (!d) return;
@@ -545,6 +565,25 @@ export class PianoRoll {
       }
       this.draw();
     }, { passive: false });
+  }
+
+  // Scrolls about (dx, dy) px, up and down by whole rows, and says how far it went, for edge scrolling.
+  private pitchCarry = 0;
+  private scrollPx(dx: number, dy: number) {
+    const beat = Math.max(0, this.scrollBeat + dx / this.zoom);
+    const gotX = (beat - this.scrollBeat) * this.zoom;
+    this.scrollBeat = beat;
+    let gotY = 0;
+    this.pitchCarry += dy / rowHeight;
+    const rows = Math.trunc(this.pitchCarry);
+    if (rows) {
+      const top = Math.max(Math.ceil(this.rows), Math.min(127, this.topPitch - rows));
+      gotY = (this.topPitch - top) * rowHeight;
+      this.pitchCarry = top === this.topPitch - rows ? this.pitchCarry - rows : 0;
+      this.topPitch = top;
+    }
+    if (gotX || gotY) this.draw();
+    return { dx: gotX, dy: gotY };
   }
 
   private createNote(x: number, y: number, pointerId?: number) {
