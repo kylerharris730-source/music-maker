@@ -15,7 +15,18 @@ void mm_panic(); float mm_render(int); float* mm_left(); float* mm_right(); floa
 void mm_track_kind(int, int); void mm_param(int, int, float); void mm_master(int, float); void mm_tempo(float);
 int mm_param_count(); const char* mm_param_key(int); float mm_param_default(int);
 int mm_drum_param_count(int); const char* mm_drum_param_name(int, int); void mm_volume(float);
+void mm_fx_type(int, int, int); int mm_mix_count(); int mm_fx_slot_params(); void mm_output(int, int); void mm_send(int, int, int, int);
+const char* mm_fx_name(int); int mm_fx_param_count(int); const char* mm_fx_param_key(int, int); float mm_fx_param_default(int, int);
 }
+
+// A setting in effect slot `slot`, by its key in that slot's effect type.
+static void slotSet(int t, int slot, int type, const char* key, float v) {
+    for (int i = 0; i < mm_fx_param_count(type); i++)
+        if (!strcmp(mm_fx_param_key(type, i), key)) { mm_param(t, mm_mix_count() + slot * mm_fx_slot_params() + i, v); return; }
+    printf("no %s parameter %s\n", mm_fx_name(type), key);
+    exit(2);
+}
+static float rms(const float* x, int n) { double e = 0; for (int i = 0; i < n; i++) e += (double)x[i] * x[i]; return (float)sqrt(e / n); }
 
 static int failures = 0;
 static void check(bool ok, const char* what) {
@@ -116,6 +127,100 @@ int main(int argc, char** argv) {
         render(4, &finite);
     }
     resetTrack(0);
+
+    // 2b. The newer effects, in slots after the classic chain, at their extremes.
+    printf("Effects in any slot\n");
+    {
+        enum { PEQ = 8, REVERB = 9, UTILITY = 10, COMP = 4, DELAY = 7 };
+        struct Slotted { const char* name; int type; const char* keys[8]; float values[8]; };
+        const Slotted cases[] = {
+            { "parametric EQ, every band +18 dB", PEQ, { "on", "b1On", "b1Type", "b3Gain", "b4Gain", "b5Gain", "b2Gain" }, { 1, 1, 1, 18, 18, 18, 18 } },
+            { "parametric EQ, notch and 24 dB cuts", PEQ, { "on", "b1On", "b1Type", "b6On", "b6Type", "b3Type", "b3Q" }, { 1, 1, 1, 1, 7, 4, 18 } },
+            { "reverb, longest, all wet", REVERB, { "on", "decay", "size", "mix", "dry" }, { 1, 1, 1.5f, 1, 0 } },
+            { "utility, widest, both sides inverted", UTILITY, { "on", "width", "invert", "monoBelow", "gain" }, { 1, 2, 3, 200, 12 } },
+            { "a second compressor", COMP, { "on", "threshold", "ratio", "makeup" }, { 1, -40, 20, 12 } },
+            { "a second delay, dry off", DELAY, { "on", "feedback", "mix", "dry" }, { 1, 0.9f, 1, 0 } },
+        };
+        for (const Slotted& c : cases) {
+            resetTrack(0);
+            mm_fx_type(0, 7, c.type);
+            for (int k = 0; k < 8 && c.keys[k]; k++) slotSet(0, 7, c.type, c.keys[k], c.values[k]);
+            bool finite = true;
+            const int chord[] = { 48, 55, 60, 64, 67 };
+            for (int n : chord) mm_note_on(0, n, 127);
+            float peak = render(2, &finite);
+            for (int n : chord) mm_note_off(0, n);
+            peak = fmaxf(peak, render(3, &finite));
+            char what[200];
+            snprintf(what, sizeof what, "%s (peak %.1f dBFS)", c.name, 20 * log10f(peak + 1e-9f));
+            check(finite && peak < 30 && peak > 1e-4f, what);
+            mm_panic();
+            render(8, &finite);
+            mm_fx_type(0, 7, 0);
+        }
+        resetTrack(0);
+    }
+
+    // 2c. Buses: a track routed into a bus is heard through the bus's fader;
+    //     a send reaches a bus too.
+    printf("Buses and sends\n");
+    {
+        bool finite = true;
+        mm_track_kind(5, 3);
+        resetTrack(5);
+        mm_output(0, 5);
+        mm_note_on(0, 60, 110);
+        const float through = render(0.5, &finite);
+        set(5, "volume", -60);
+        render(0.1, &finite);
+        const float silenced = render(0.4, &finite);
+        mm_note_off(0, 60); mm_panic(); render(3, &finite);
+        char what[200];
+        snprintf(what, sizeof what, "routed into a bus: %.1f dBFS, bus faded out: %.1f dBFS", 20 * log10f(through + 1e-9f), 20 * log10f(silenced + 1e-9f));
+        check(finite && through > 0.01f && silenced < 1e-4f, what);
+        mm_output(0, -1);
+        set(0, "volume", -60);
+        set(5, "volume", 0);
+        mm_send(0, 0, 5, 1);
+        set(0, "send1", 1);
+        mm_note_on(0, 60, 110);
+        const float sent = render(0.5, &finite);
+        mm_note_off(0, 60); mm_panic(); render(3, &finite);
+        snprintf(what, sizeof what, "a pre-fader send with the fader down still reaches the bus: %.1f dBFS", 20 * log10f(sent + 1e-9f));
+        check(finite && sent > 0.01f, what);
+        mm_send(0, 0, -1, 0);
+        resetTrack(0);
+        mm_track_kind(5, 0);
+    }
+
+    // 2d. Sidechain: a compressor keyed by the kick turns the chord down when
+    //     the kick hits, even with the kick's own fader down.
+    printf("Sidechain\n");
+    {
+        bool finite = true;
+        resetTrack(1);
+        set(1, "volume", -60);
+        resetTrack(0);
+        set(0, "comp.on", 1); set(0, "comp.threshold", -40); set(0, "comp.ratio", 20); set(0, "comp.attack", 1); set(0, "comp.release", 200);
+        set(0, "comp.sidechain", 2);     // track 1, plus one
+        const int chord[] = { 48, 55, 60, 64, 67 };
+        for (int n : chord) mm_note_on(0, n, 100);
+        render(1, &finite);
+        const float* l = mm_left();
+        mm_render(1024);
+        const float before = rms(l, 1024);
+        mm_note_on(1, 36, 127);
+        mm_render(512);
+        mm_render(1024);
+        const float during = rms(l, 1024);
+        for (int n : chord) mm_note_off(0, n);
+        mm_panic(); render(3, &finite);
+        char what[200];
+        snprintf(what, sizeof what, "the chord ducks %.1f dB under the kick", 20 * log10f((during + 1e-9f) / (before + 1e-9f)));
+        check(finite && during < before * 0.5f, what);
+        resetTrack(0);
+        resetTrack(1);
+    }
 
     // 3. The limiter holds its ceiling on a deliberately overdriven mix.
     printf("Limiter\n");

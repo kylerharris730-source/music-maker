@@ -1,7 +1,8 @@
 // The engine's C interface, used by the WebAssembly build and native tools.
-// A fixed bank of tracks, each an FM synth, the 808 kit or a sampler, then an effects
-// chain, volume, pan and a reverb send; a shared plate; the master limiter
-// and loudness meter. Nothing is allocated while playing.
+// A fixed bank of tracks, each an FM synth, the 808 kit, a sampler or a bus,
+// then a chain of effect slots, volume, pan, sends and a reverb send; a shared
+// plate; the master limiter and loudness meter. Nothing is allocated while
+// rendering: an effect's state is made when it is first switched on.
 #include "fm_synth.h"
 #include "drums.h"
 #include "sampler.h"
@@ -19,30 +20,41 @@ static const int kTracks = 64;
 static const int kBlock = 128;               // render calls are cut into blocks of this
 static const float kDrumGain = 0.5f;         // the kit, level with the FM voices
 
-// Track parameters, in the order app/src/audio/params.ts lists them.
-enum {
-    P_TRIM, P_VOLUME, P_PAN, P_MUTE, P_REVERB,
-    P_EQ_ON, P_EQ_LOWCUT, P_EQ_LOW, P_EQ_LOW_FREQ, P_EQ_MID, P_EQ_MID_FREQ, P_EQ_MID_Q, P_EQ_HIGH, P_EQ_HIGH_FREQ,
-    P_FILTER_ON, P_FILTER_TYPE, P_FILTER_CUTOFF, P_FILTER_RESONANCE,
-    P_DRIVE_ON, P_DRIVE_AMOUNT, P_DRIVE_TYPE, P_DRIVE_TONE, P_DRIVE_OUTPUT, P_DRIVE_MIX,
-    P_COMP_ON, P_COMP_THRESHOLD, P_COMP_RATIO, P_COMP_ATTACK, P_COMP_RELEASE, P_COMP_MAKEUP,
-    P_CHORUS_ON, P_CHORUS_RATE, P_CHORUS_DEPTH, P_CHORUS_DELAY, P_CHORUS_WET, P_CHORUS_DRY,
-    P_PHASER_ON, P_PHASER_RATE, P_PHASER_DEPTH, P_PHASER_FEEDBACK, P_PHASER_MIX,
-    P_DELAY_ON, P_DELAY_TIME, P_DELAY_FEEDBACK, P_DELAY_MIX, P_DELAY_PINGPONG, P_DELAY_TONE,
-    P_COUNT
-};
+// Each track's mixer settings, in the order app/src/audio/params.ts lists
+// them, then its effect slots: kSlots of kSlotParams each, the first being
+// the slot's on switch. A slot holds one effect of any type, so a chain can
+// be in any order and use an effect more than once.
+enum { P_TRIM, P_VOLUME, P_PAN, P_MUTE, P_REVERB, P_SEND1, P_SEND2, P_SEND3, P_SEND4, P_MIX };
+static const int kSlots = 12, kSlotParams = 32, kSends = 4;
+static const int P_COUNT = P_MIX + kSlots * kSlotParams;
 struct ParamInfo { const char* key; float def; };
-static const ParamInfo kParams[P_COUNT] = {
-    {"trim", 0}, {"volume", 0}, {"pan", 0}, {"mute", 0}, {"reverb", 0},
-    {"eq.on", 0}, {"eq.lowcut", 20}, {"eq.low", 0}, {"eq.lowFreq", 120}, {"eq.mid", 0}, {"eq.midFreq", 1000}, {"eq.midQ", 1},
-    {"eq.high", 0}, {"eq.highFreq", 6000},
-    {"filter.on", 0}, {"filter.type", 0}, {"filter.cutoff", 2000}, {"filter.resonance", 0.2f},
-    {"drive.on", 0}, {"drive.amount", 12}, {"drive.type", 0}, {"drive.tone", 12000}, {"drive.output", -6}, {"drive.mix", 1},
-    {"comp.on", 0}, {"comp.threshold", -18}, {"comp.ratio", 4}, {"comp.attack", 10}, {"comp.release", 120}, {"comp.makeup", 0},
-    {"chorus.on", 0}, {"chorus.rate", 0.27f}, {"chorus.depth", 2.8f}, {"chorus.delay", 15}, {"chorus.wet", 0.23f}, {"chorus.dry", 0.83f},
-    {"phaser.on", 0}, {"phaser.rate", 0.4f}, {"phaser.depth", 0.7f}, {"phaser.feedback", 0.4f}, {"phaser.mix", 0.5f},
-    {"delay.on", 0}, {"delay.time", 0.75f}, {"delay.feedback", 0.35f}, {"delay.mix", 0.25f}, {"delay.pingpong", 0}, {"delay.tone", 6000},
+static const ParamInfo kMix[P_MIX] = {
+    {"trim", 0}, {"volume", 0}, {"pan", 0}, {"mute", 0}, {"reverb", 0}, {"send1", 0}, {"send2", 0}, {"send3", 0}, {"send4", 0},
 };
+
+// Effect types and their settings, in the order params.ts lists them.
+enum { FX_NONE, FX_EQ, FX_FILTER, FX_DRIVE, FX_COMP, FX_CHORUS, FX_PHASER, FX_DELAY, FX_PEQ, FX_REVERB, FX_UTILITY, FX_COUNT };
+struct FxInfo { const char* name; int count; ParamInfo p[kSlotParams]; };
+static const FxInfo kFx[FX_COUNT] = {
+    {"", 0, {}},
+    {"eq", 9, {{"on", 0}, {"lowcut", 20}, {"low", 0}, {"lowFreq", 120}, {"mid", 0}, {"midFreq", 1000}, {"midQ", 1}, {"high", 0}, {"highFreq", 6000}}},
+    {"filter", 4, {{"on", 0}, {"type", 0}, {"cutoff", 2000}, {"resonance", 0.2f}}},
+    {"drive", 6, {{"on", 0}, {"amount", 12}, {"type", 0}, {"tone", 12000}, {"output", -6}, {"mix", 1}}},
+    {"comp", 7, {{"on", 0}, {"threshold", -18}, {"ratio", 4}, {"attack", 10}, {"release", 120}, {"makeup", 0}, {"sidechain", 0}}},
+    {"chorus", 6, {{"on", 0}, {"rate", 0.27f}, {"depth", 2.8f}, {"delay", 15}, {"wet", 0.23f}, {"dry", 0.83f}}},
+    {"phaser", 5, {{"on", 0}, {"rate", 0.4f}, {"depth", 0.7f}, {"feedback", 0.4f}, {"mix", 0.5f}}},
+    {"delay", 7, {{"on", 0}, {"time", 0.75f}, {"feedback", 0.35f}, {"mix", 0.25f}, {"pingpong", 0}, {"tone", 6000}, {"dry", 1}}},
+    {"peq", 31, {{"on", 0},
+        {"b1On", 0}, {"b1Type", 0}, {"b1Freq", 40}, {"b1Gain", 0}, {"b1Q", 0.71f},
+        {"b2On", 1}, {"b2Type", 2}, {"b2Freq", 120}, {"b2Gain", 0}, {"b2Q", 0.71f},
+        {"b3On", 1}, {"b3Type", 3}, {"b3Freq", 500}, {"b3Gain", 0}, {"b3Q", 1},
+        {"b4On", 1}, {"b4Type", 3}, {"b4Freq", 2500}, {"b4Gain", 0}, {"b4Q", 1},
+        {"b5On", 1}, {"b5Type", 5}, {"b5Freq", 8000}, {"b5Gain", 0}, {"b5Q", 0.71f},
+        {"b6On", 0}, {"b6Type", 6}, {"b6Freq", 16000}, {"b6Gain", 0}, {"b6Q", 0.71f}}},
+    {"reverb", 8, {{"on", 0}, {"decay", 0.6f}, {"size", 1}, {"predelay", 20}, {"damping", 6000}, {"lowcut", 200}, {"mix", 0.3f}, {"dry", 1}}},
+    {"utility", 5, {{"on", 0}, {"gain", 0}, {"width", 1}, {"invert", 0}, {"monoBelow", 20}}},
+};
+static const int kClassic = 7;    // a new track's chain: EQ, filter, drive, compressor, chorus, phaser, delay
 
 enum {
     M_GAIN, M_REVERB_DECAY, M_REVERB_SIZE, M_REVERB_PREDELAY, M_REVERB_DAMPING, M_REVERB_LOWCUT, M_REVERB_LEVEL,
@@ -55,28 +67,72 @@ static const ParamInfo kMaster[M_COUNT] = {
     {"limiter.drive", 0},
 };
 
+// One effect slot. Its state is made the first time the effect is switched
+// on (a delay holds 0.7 MB), not while rendering.
+struct Slot {
+    int type;
+    float* p;
+    void* state;
+    bool dirty;
+};
+static void* newState(int type) {
+    switch (type) {
+    case FX_EQ: return new fx::Eq();
+    case FX_FILTER: return new fx::Filter();
+    case FX_DRIVE: return new fx::Drive();
+    case FX_COMP: return new fx::Compressor();
+    case FX_CHORUS: return new fx::Chorus();
+    case FX_PHASER: return new fx::Phaser();
+    case FX_DELAY: return new fx::Delay();
+    case FX_PEQ: return new fx::ParametricEq();
+    case FX_REVERB: return new fx::Reverb();
+    case FX_UTILITY: return new fx::Utility();
+    }
+    return 0;
+}
+static void freeState(int type, void* s) {
+    if (!s) return;
+    switch (type) {
+    case FX_EQ: delete (fx::Eq*)s; break;
+    case FX_FILTER: delete (fx::Filter*)s; break;
+    case FX_DRIVE: delete (fx::Drive*)s; break;
+    case FX_COMP: delete (fx::Compressor*)s; break;
+    case FX_CHORUS: delete (fx::Chorus*)s; break;
+    case FX_PHASER: delete (fx::Phaser*)s; break;
+    case FX_DELAY: delete (fx::Delay*)s; break;
+    case FX_PEQ: delete (fx::ParametricEq*)s; break;
+    case FX_REVERB: delete (fx::Reverb*)s; break;
+    case FX_UTILITY: delete (fx::Utility*)s; break;
+    }
+}
+
 struct Track {
     fm::Synth synth;
     drums::Kit kit;
     smp::Sampler sampler;
     bool drums;
     bool sampled;                // a sampler or audio track
+    bool bus;                    // plays only what other tracks route or send to it
     float p[P_COUNT];
-    bool eqDirty;
-    fx::Eq eq;
-    fx::Filter filter;
-    fx::Drive drive;
-    fx::Compressor comp;
-    fx::Chorus chorus;
-    fx::Phaser phaser;
-    fx::Delay delay;
+    Slot slots[kSlots];
+    int out;                     // the bus it plays into, or -1 for the master
+    int sendTo[kSends];          // buses its sends feed, or -1
+    bool sendPre[kSends];        // before the fader
     float left, right, send;     // gains now; they ramp to the targets over one block
+    float sendGain[kSends];
+    float inL[kBlock], inR[kBlock];   // a bus's input for this block
+    bool hasInput;
+    float keyL[kBlock], keyR[kBlock]; // after the effects, before the fader: what a sidechain hears
+    bool keyLive;                // rendered in this block
     bool awake;                  // sounding, or its effects still ringing
     bool snap;                   // just woken: take the gains at once, no ramp from stale ones
     int quiet;                   // samples of silence since the source stopped
     float peak;
+    float reduction;             // most compression in its chain this render call, dB
 };
 static Track tracks[kTracks];
+static int order[kTracks];       // the order tracks render in: sources before the buses they feed
+static int orderCount = 0;
 static float master[M_COUNT];
 static fx::Plate plate;
 static fx::Limiter limiter;
@@ -88,25 +144,49 @@ static float tempo = 120;
 static uint8_t patchIn[fm::kPackedBytes];
 static float outLeft[1024], outRight[1024];
 static float busL[kBlock], busR[kBlock], busRev[kBlock];
-static float tl[kBlock], tr2[kBlock], mono[kBlock], drumRev[kBlock];
-static float trackPeaks[kTracks];
+static float tl[kBlock], tr2[kBlock], mono[kBlock], drumRev[kBlock], silence[kBlock];
+static float trackPeaks[kTracks], trackReductions[kTracks];
 // peakL, peakR, limiter reduction dB, momentary, short-term, integrated LUFS,
 // highest peak dBFS since reset, samples over full scale since reset.
 static float meters[8];
 static float volume = 0.8f;
 static bool started = false;
+// The analyser's tap: one track after its effects (-2: the master), mono.
+static const int kScope = 4096;
+static float scope[kScope];
+static int scopeTrack = -1, scopeAt = 0;
+
+static void setType(Track& tr, int s, int type) {
+    Slot& sl = tr.slots[s];
+    if (type < 0 || type >= FX_COUNT) type = FX_NONE;
+    if (sl.type == type) return;
+    freeState(sl.type, sl.state);
+    sl.state = 0;
+    sl.type = type;
+    sl.dirty = true;
+    for (int i = 0; i < kSlotParams; i++) sl.p[i] = i < kFx[type].count ? kFx[type].p[i].def : 0;
+}
 
 static void start() {
     if (started) return;
     started = true;
     for (int t = 0; t < kTracks; t++) {
         Track& tr = tracks[t];
-        for (int i = 0; i < P_COUNT; i++) tr.p[i] = kParams[i].def;
-        tr.eqDirty = true;
+        for (int i = 0; i < P_MIX; i++) tr.p[i] = kMix[i].def;
+        for (int s = 0; s < kSlots; s++) {
+            tr.slots[s].p = tr.p + P_MIX + s * kSlotParams;
+            tr.slots[s].type = -1;
+            tr.slots[s].state = 0;
+            setType(tr, s, s < kClassic ? s + 1 : FX_NONE);
+        }
+        tr.out = -1;
+        for (int k = 0; k < kSends; k++) { tr.sendTo[k] = -1; tr.sendPre[k] = false; tr.sendGain[k] = 0; }
         tr.left = tr.right = 1;
         tr.send = 0;
         drums::init(tr.kit);
+        order[t] = t;
     }
+    orderCount = kTracks;
     for (int i = 0; i < M_COUNT; i++) master[i] = kMaster[i].def;
     plate.setSize(1);
     meters[6] = -120;
@@ -116,6 +196,11 @@ static Track* track(int t) {
     return t >= 0 && t < kTracks ? &tracks[t] : 0;
 }
 #define WITH_TRACK(t, body) do { Track* tr = track(t); if (tr) { body; } } while (0)
+static void wake(Track& tr) {
+    if (!tr.awake) tr.snap = true;
+    tr.awake = true;
+    tr.quiet = 0;
+}
 
 API int mm_sample_rate() { return fm::kSampleRate; }
 API int mm_max_tracks() { return kTracks; }
@@ -126,9 +211,8 @@ API void mm_set_model(int t, int model) { WITH_TRACK(t, tr->synth.setModel(model
 
 API void mm_note_on(int t, int note, int velocity) {
     WITH_TRACK(t, {
-        if (!tr->awake) tr->snap = true;
-        tr->awake = true;
-        tr->quiet = 0;
+        if (tr->bus) break;
+        wake(*tr);
         if (tr->drums) {
             const int part = drums::partForNote(note);
             if (part >= 0) drums::trigger(tr->kit, part, velocity / 127.0f);
@@ -150,11 +234,12 @@ API void mm_all_notes_off(int t) { WITH_TRACK(t, { tr->synth.allNotesOff(); tr->
 API int mm_track_voices(int t) {
     Track* tr = track(t);
     if (!tr) return 0;
+    if (tr->bus) return 0;
     if (tr->drums) return drums::active(tr->kit) ? 1 : 0;
     return tr->sampled ? tr->sampler.activeVoices() : tr->synth.activeVoices();
 }
 
-// 0: FM synth, 1: 808 kit, 2: sampler (sampler and audio tracks).
+// 0: FM synth, 1: 808 kit, 2: sampler (sampler and audio tracks), 3: bus.
 API void mm_track_kind(int t, int kind) {
     WITH_TRACK(t, {
         tr->synth.panic();
@@ -162,6 +247,7 @@ API void mm_track_kind(int t, int kind) {
         tr->sampler.panic();
         tr->drums = kind == 1;
         tr->sampled = kind == 2;
+        tr->bus = kind == 3;
     });
 }
 
@@ -202,9 +288,7 @@ API void mm_sampler_choke(int t, int on) { WITH_TRACK(t, tr->sampler.setChoke(on
 // Timeline clips on an audio track, by a key the player picks.
 API void mm_clip_play(int t, int key, int sample, int fromFrame, float gainDb) {
     WITH_TRACK(t, {
-        if (!tr->awake) tr->snap = true;
-        tr->awake = true;
-        tr->quiet = 0;
+        wake(*tr);
         tr->sampler.clipPlay(key, sample, fromFrame, fx::dbToGain(gainDb));
     });
 }
@@ -222,16 +306,71 @@ API int mm_drum_param_max(int part, int param) { return drums::paramMax(part, pa
 API int mm_drum_param_default(int part, int param) { return drums::paramDefault(part, param); }
 API const char* mm_drum_option_name(int part, int param, int option) { return drums::optionName(part, param, option); }
 
+// Parameters by id: the mixer's, then each slot's. Keys name the slots as a
+// new track has them (the classic chain), for tests and tools.
 API int mm_param_count() { return P_COUNT; }
-API const char* mm_param_key(int i) { return i >= 0 && i < P_COUNT ? kParams[i].key : ""; }
-API float mm_param_default(int i) { return i >= 0 && i < P_COUNT ? kParams[i].def : 0; }
+API int mm_mix_count() { return P_MIX; }
+API int mm_fx_slots() { return kSlots; }
+API int mm_fx_slot_params() { return kSlotParams; }
+API int mm_fx_type_count() { return FX_COUNT; }
+API const char* mm_fx_name(int type) { return type >= 0 && type < FX_COUNT ? kFx[type].name : ""; }
+API int mm_fx_param_count(int type) { return type >= 0 && type < FX_COUNT ? kFx[type].count : 0; }
+API const char* mm_fx_param_key(int type, int i) { return type >= 0 && type < FX_COUNT && i >= 0 && i < kFx[type].count ? kFx[type].p[i].key : ""; }
+API float mm_fx_param_default(int type, int i) { return type >= 0 && type < FX_COUNT && i >= 0 && i < kFx[type].count ? kFx[type].p[i].def : 0; }
+static char keyText[64];
+API const char* mm_param_key(int i) {
+    if (i < 0 || i >= P_COUNT) return "";
+    if (i < P_MIX) return kMix[i].key;
+    const int s = (i - P_MIX) / kSlotParams, k = (i - P_MIX) % kSlotParams, type = s < kClassic ? s + 1 : 0;
+    if (k >= kFx[type].count) return "";
+    int n = 0;
+    for (const char* c = kFx[type].name; *c && n < 30; c++) keyText[n++] = *c;
+    keyText[n++] = '.';
+    for (const char* c = kFx[type].p[k].key; *c && n < 62; c++) keyText[n++] = *c;
+    keyText[n] = 0;
+    return keyText;
+}
+API float mm_param_default(int i) {
+    if (i < 0 || i >= P_COUNT) return 0;
+    if (i < P_MIX) return kMix[i].def;
+    const int s = (i - P_MIX) / kSlotParams, k = (i - P_MIX) % kSlotParams, type = s < kClassic ? s + 1 : 0;
+    return k < kFx[type].count ? kFx[type].p[k].def : 0;
+}
 API void mm_param(int t, int id, float value) {
     WITH_TRACK(t, {
         if (id < 0 || id >= P_COUNT || tr->p[id] == value) break;
         tr->p[id] = value;
-        if (id >= P_EQ_LOWCUT && id <= P_EQ_HIGH_FREQ) tr->eqDirty = true;
+        if (id < P_MIX) break;
+        Slot& sl = tr->slots[(id - P_MIX) / kSlotParams];
+        sl.dirty = true;
+        if ((id - P_MIX) % kSlotParams == 0 && value > 0.5f && !sl.state) sl.state = newState(sl.type);
     });
 }
+// A slot's effect type; its settings go back to that type's defaults.
+API void mm_fx_type(int t, int slot, int type) {
+    WITH_TRACK(t, {
+        if (slot < 0 || slot >= kSlots) break;
+        setType(*tr, slot, type);
+    });
+}
+// Routing: the bus a track plays into (-1: the master), and its sends.
+API void mm_output(int t, int bus) { WITH_TRACK(t, tr->out = bus >= 0 && bus < kTracks && bus != t ? bus : -1); }
+API void mm_send(int t, int k, int bus, int pre) {
+    WITH_TRACK(t, {
+        if (k < 0 || k >= kSends) break;
+        tr->sendTo[k] = bus >= 0 && bus < kTracks && bus != t ? bus : -1;
+        tr->sendPre[k] = pre != 0;
+    });
+}
+// The order tracks render in, so a bus hears this block's sources and a
+// sidechain this block's key: mm_order_count(n), then mm_order(i, track).
+API void mm_order_count(int n) { start(); orderCount = n < 0 ? 0 : n > kTracks ? kTracks : n; }
+API void mm_order(int i, int t) { start(); if (i >= 0 && i < kTracks && t >= 0 && t < kTracks) order[i] = t; }
+// The analyser: a track after its effects, -2 for the master, -1 for none.
+API void mm_scope(int t) { start(); scopeTrack = t; }
+API float* mm_scope_buffer() { return scope; }
+API int mm_scope_at() { return scopeAt; }
+API int mm_scope_size() { return kScope; }
 API int mm_master_count() { return M_COUNT; }
 API const char* mm_master_key(int i) { return i >= 0 && i < M_COUNT ? kMaster[i].key : ""; }
 API float mm_master_default(int i) { return i >= 0 && i < M_COUNT ? kMaster[i].def : 0; }
@@ -260,16 +399,101 @@ API float* mm_left() { return outLeft; }
 API float* mm_right() { return outRight; }
 // Each track's peak in the last render call, after its fader.
 API float* mm_track_peaks() { return trackPeaks; }
+// Each track's most compression (dB) in the last render call.
+API float* mm_track_reductions() { return trackReductions; }
 API float* mm_meters() { meters[5] = loudness.integrated(); return meters; }
 API void mm_meters_reset() { start(); loudness.reset(); meters[6] = -120; meters[7] = 0; }
 
-static void renderTrack(Track& tr, int n) {
+static void toScope(const float* l, const float* r, int n) {
+    for (int i = 0; i < n; i++) {
+        scope[scopeAt] = (l[i] + r[i]) * 0.5f;
+        if (++scopeAt == kScope) scopeAt = 0;
+    }
+}
+
+// Runs a track's effects on tl and tr2. Returns how long they ring on, in samples.
+static int runChain(Track& tr, int n) {
+    int tail = 0;
+    float most = 0;
+    for (int s = 0; s < kSlots; s++) {
+        Slot& sl = tr.slots[s];
+        const float* q = sl.p;
+        if (!sl.type || q[0] <= 0.5f || !sl.state) continue;
+        switch (sl.type) {
+        case FX_EQ: {
+            fx::Eq& eq = *(fx::Eq*)sl.state;
+            if (sl.dirty) { eq.set(q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8]); sl.dirty = false; }
+            eq.run(tl, tr2, n);
+            break;
+        }
+        case FX_FILTER: ((fx::Filter*)sl.state)->run(tl, tr2, n, (int)q[1], q[2], q[3]); break;
+        case FX_DRIVE: ((fx::Drive*)sl.state)->run(tl, tr2, n, q[1], (int)q[2], q[3], q[4], q[5]); break;
+        case FX_COMP: {
+            fx::Compressor& c = *(fx::Compressor*)sl.state;
+            const int key = (int)q[6] - 1;
+            const float* kl = 0; const float* kr = 0;
+            if (key >= 0 && key < kTracks) {
+                const Track& src = tracks[key];
+                // Not rendered yet this block (it comes later in the order):
+                // its last block, 3 ms late, unless it has gone quiet.
+                const bool live = src.keyLive || src.awake;
+                kl = live ? src.keyL : silence;
+                kr = live ? src.keyR : silence;
+            }
+            c.run(tl, tr2, n, q[1], q[2], q[3], q[4], q[5], kl, kr);
+            if (c.reduction > most) most = c.reduction;
+            break;
+        }
+        case FX_CHORUS: ((fx::Chorus*)sl.state)->run(tl, tr2, n, q[1], q[2], q[3], q[4], q[5]); break;
+        case FX_PHASER: ((fx::Phaser*)sl.state)->run(tl, tr2, n, q[1], q[2], q[3], q[4]); break;
+        case FX_DELAY: {
+            const float samples = q[1] * 60 / tempo * fx::kRate;
+            ((fx::Delay*)sl.state)->run(tl, tr2, n, samples, q[2], q[3], q[4] > 0.5f, q[5], q[6]);
+            tail += (int)(samples * (2 + 20 * q[2]));
+            break;
+        }
+        case FX_PEQ: {
+            fx::ParametricEq& eq = *(fx::ParametricEq*)sl.state;
+            if (sl.dirty) { eq.set(q + 1); sl.dirty = false; }
+            eq.run(tl, tr2, n);
+            break;
+        }
+        case FX_REVERB:
+            ((fx::Reverb*)sl.state)->run(tl, tr2, n, q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+            tail += 6 * 44100;
+            break;
+        case FX_UTILITY: ((fx::Utility*)sl.state)->run(tl, tr2, n, q[1], q[2], (int)q[3], q[4]); break;
+        }
+    }
+    if (most > tr.reduction) tr.reduction = most;
+    return tail;
+}
+
+static void into(Track& bus, const float* l, const float* r, float from, float to, int n) {
+    if (from == 0 && to == 0) return;
+    const float step = (to - from) / n;
+    float g = from;
+    for (int i = 0; i < n; i++) { g += step; bus.inL[i] += l[i] * g; bus.inR[i] += r[i] * g; }
+    if (!bus.hasInput) { bus.hasInput = true; wake(bus); }
+}
+
+static void renderTrack(int index, int n) {
+    Track& tr = tracks[index];
     const float* p = tr.p;
     memset(tl, 0, n * sizeof(float));
     memset(tr2, 0, n * sizeof(float));
     memset(drumRev, 0, n * sizeof(float));
     bool sourceIdle;
-    if (tr.drums) {
+    if (tr.bus) {
+        sourceIdle = !tr.hasInput;
+        if (tr.hasInput) {
+            memcpy(tl, tr.inL, n * sizeof(float));
+            memcpy(tr2, tr.inR, n * sizeof(float));
+            memset(tr.inL, 0, sizeof tr.inL);
+            memset(tr.inR, 0, sizeof tr.inR);
+            tr.hasInput = false;
+        }
+    } else if (tr.drums) {
         sourceIdle = !drums::active(tr.kit);
         if (!sourceIdle) {
             drums::render(tr.kit, tl, tr2, drumRev, n);
@@ -288,23 +512,13 @@ static void renderTrack(Track& tr, int n) {
         }
     }
 
-    if (p[P_EQ_ON] > 0.5f) {
-        if (tr.eqDirty) {
-            tr.eq.set(p[P_EQ_LOWCUT], p[P_EQ_LOW], p[P_EQ_LOW_FREQ], p[P_EQ_MID], p[P_EQ_MID_FREQ], p[P_EQ_MID_Q], p[P_EQ_HIGH], p[P_EQ_HIGH_FREQ]);
-            tr.eqDirty = false;
-        }
-        tr.eq.run(tl, tr2, n);
-    }
-    if (p[P_FILTER_ON] > 0.5f) tr.filter.run(tl, tr2, n, (int)p[P_FILTER_TYPE], p[P_FILTER_CUTOFF], p[P_FILTER_RESONANCE]);
-    if (p[P_DRIVE_ON] > 0.5f) tr.drive.run(tl, tr2, n, p[P_DRIVE_AMOUNT], (int)p[P_DRIVE_TYPE], p[P_DRIVE_TONE], p[P_DRIVE_OUTPUT], p[P_DRIVE_MIX]);
-    if (p[P_COMP_ON] > 0.5f) tr.comp.run(tl, tr2, n, p[P_COMP_THRESHOLD], p[P_COMP_RATIO], p[P_COMP_ATTACK], p[P_COMP_RELEASE], p[P_COMP_MAKEUP]);
-    if (p[P_CHORUS_ON] > 0.5f) tr.chorus.run(tl, tr2, n, p[P_CHORUS_RATE], p[P_CHORUS_DEPTH], p[P_CHORUS_DELAY], p[P_CHORUS_WET], p[P_CHORUS_DRY]);
-    if (p[P_PHASER_ON] > 0.5f) tr.phaser.run(tl, tr2, n, p[P_PHASER_RATE], p[P_PHASER_DEPTH], p[P_PHASER_FEEDBACK], p[P_PHASER_MIX]);
-    const bool delayOn = p[P_DELAY_ON] > 0.5f;
-    const float delaySamples = p[P_DELAY_TIME] * 60 / tempo * fx::kRate;
-    if (delayOn) tr.delay.run(tl, tr2, n, delaySamples, p[P_DELAY_FEEDBACK], p[P_DELAY_MIX], p[P_DELAY_PINGPONG] > 0.5f, p[P_DELAY_TONE]);
+    const int tail = runChain(tr, n);
+    memcpy(tr.keyL, tl, n * sizeof(float));
+    memcpy(tr.keyR, tr2, n * sizeof(float));
+    tr.keyLive = true;
+    if (scopeTrack == index) toScope(tl, tr2, n);
 
-    // Fader and pan (constant power, unity at centre), then the reverb send.
+    // Fader and pan (constant power, unity at centre), then the sends.
     float gain = p[P_MUTE] > 0.5f || p[P_VOLUME] <= -60 ? 0 : fx::dbToGain(p[P_VOLUME] + p[P_TRIM]);
     if (gain > 4) gain = 4;
     const float pan = fx::clampf(p[P_PAN], -1, 1);
@@ -315,7 +529,24 @@ static void renderTrack(Track& tr, int n) {
         wantR = gain * 1.41421356f * sinf(angle);
     }
     const float wantSend = fx::clampf(p[P_REVERB], 0, 1) * gain;
-    if (tr.snap) { tr.left = wantL; tr.right = wantR; tr.send = wantSend; tr.snap = false; }
+    const bool muted = p[P_MUTE] > 0.5f;
+    float wantSends[kSends];
+    for (int k = 0; k < kSends; k++)
+        wantSends[k] = tr.sendTo[k] < 0 ? 0 : fx::clampf(p[P_SEND1 + k], 0, 1) * (tr.sendPre[k] ? (muted ? 0 : 1) : gain);
+    if (tr.snap) {
+        tr.left = wantL; tr.right = wantR; tr.send = wantSend;
+        for (int k = 0; k < kSends; k++) tr.sendGain[k] = wantSends[k];
+        tr.snap = false;
+    }
+    // Sends take the signal before the pan.
+    for (int k = 0; k < kSends; k++) {
+        const int to = tr.sendTo[k];
+        if (to >= 0 && to != index && tracks[to].bus) into(tracks[to], tl, tr2, tr.sendGain[k], wantSends[k], n);
+        tr.sendGain[k] = wantSends[k];
+    }
+    Track* dest = tr.out >= 0 && tr.out != index && tracks[tr.out].bus ? &tracks[tr.out] : 0;
+    float* outL = dest ? dest->inL : busL;
+    float* outR = dest ? dest->inR : busR;
     const float stepL = (wantL - tr.left) / n, stepR = (wantR - tr.right) / n, stepS = (wantSend - tr.send) / n;
     float gl = tr.left, gr = tr.right, gs = tr.send, peak = 0, raw = 0;
     for (int i = 0; i < n; i++) {
@@ -324,20 +555,20 @@ static void renderTrack(Track& tr, int n) {
         const float ra = fabsf(a) > fabsf(b) ? fabsf(a) : fabsf(b);
         if (ra > raw) raw = ra;
         const float l = a * gl, r = b * gr;
-        busL[i] += l;
-        busR[i] += r;
+        outL[i] += l;
+        outR[i] += r;
         busRev[i] += (a + b) * 0.5f * gs + drumRev[i] * gain;
         const float m = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
         if (m > peak) peak = m;
     }
+    if (dest && peak > 0 && !dest->hasInput) { dest->hasInput = true; wake(*dest); }
     tr.left = wantL; tr.right = wantR; tr.send = wantSend;
     if (peak > tr.peak) tr.peak = peak;
 
     // Sleep once the source has stopped and the effects have rung out.
     if (sourceIdle && raw < 1e-5f) {
         tr.quiet += n;
-        const int limit = 13230 + (delayOn ? (int)(delaySamples * 2) : 0);
-        if (tr.quiet > limit) tr.awake = false;
+        if (tr.quiet > 13230 + tail) tr.awake = false;
     } else {
         tr.quiet = 0;
     }
@@ -347,9 +578,10 @@ static void renderBlock(float* outL, float* outR, int n) {
     memset(busL, 0, n * sizeof(float));
     memset(busR, 0, n * sizeof(float));
     memset(busRev, 0, n * sizeof(float));
-    for (int t = 0; t < kTracks; t++) {
-        Track& tr = tracks[t];
-        if (tr.awake) renderTrack(tr, n);
+    for (int t = 0; t < kTracks; t++) tracks[t].keyLive = false;
+    for (int i = 0; i < orderCount; i++) {
+        const int t = order[i];
+        if (tracks[t].awake) renderTrack(t, n);
     }
 
     float sent = 0;
@@ -389,6 +621,7 @@ static void renderBlock(float* outL, float* outR, int n) {
         limiter.run(busL, busR, n, 60, 100);
     }
     loudness.run(busL, busR, n);
+    if (scopeTrack == -2) toScope(busL, busR, n);
     for (int i = 0; i < n; i++) {
         const float a = fabsf(busL[i]), b = fabsf(busR[i]);
         if (a > peakL) peakL = a;
@@ -407,7 +640,7 @@ API float mm_render(int frames) {
     start();
     if (frames > 1024) frames = 1024;
     if (frames <= 0) return 0;
-    for (int t = 0; t < kTracks; t++) tracks[t].peak = 0;
+    for (int t = 0; t < kTracks; t++) tracks[t].peak = tracks[t].reduction = 0;
     meters[0] = meters[1] = meters[2] = 0;
     for (int at = 0; at < frames; at += kBlock) {
         const int n = frames - at < kBlock ? frames - at : kBlock;
@@ -418,6 +651,6 @@ API float mm_render(int frames) {
     if (db > meters[6]) meters[6] = db;
     meters[3] = loudness.momentary;
     meters[4] = loudness.shortTerm;
-    for (int t = 0; t < kTracks; t++) trackPeaks[t] = tracks[t].peak * volume;
+    for (int t = 0; t < kTracks; t++) { trackPeaks[t] = tracks[t].peak * volume; trackReductions[t] = tracks[t].reduction; }
     return peak * volume;
 }

@@ -16,7 +16,7 @@ inline float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : 
 struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
     float z1[2] = {0, 0}, z2[2] = {0, 0};
-    enum Kind { LOWPASS, HIGHPASS, PEAK, LOWSHELF, HIGHSHELF };
+    enum Kind { LOWPASS, HIGHPASS, PEAK, LOWSHELF, HIGHSHELF, NOTCH };
     // Robert Bristow-Johnson's cookbook.
     void set(Kind kind, float hz, float q, float db = 0) {
         hz = clampf(hz, 10, kRate * 0.49f);
@@ -26,6 +26,7 @@ struct Biquad {
         switch (kind) {
         case LOWPASS: n0 = (1 - c) / 2; n1 = 1 - c; n2 = n0; d0 = 1 + alpha; d1 = -2 * c; d2 = 1 - alpha; break;
         case HIGHPASS: n0 = (1 + c) / 2; n1 = -(1 + c); n2 = n0; d0 = 1 + alpha; d1 = -2 * c; d2 = 1 - alpha; break;
+        case NOTCH: n0 = 1; n1 = -2 * c; n2 = 1; d0 = 1 + alpha; d1 = -2 * c; d2 = 1 - alpha; break;
         case PEAK: n0 = 1 + alpha * A; n1 = -2 * c; n2 = 1 - alpha * A; d0 = 1 + alpha / A; d1 = -2 * c; d2 = 1 - alpha / A; break;
         case LOWSHELF: {
             const float r = 2 * sqrtf(A) * alpha;
@@ -146,7 +147,11 @@ struct Compressor {
         else { const float x = over + knee / 2; cut = slope * x * x / (2 * knee); }
         return cut;
     }
-    void run(float* l, float* r, int n, float threshold, float ratio, float attackMs, float releaseMs, float makeupDb) {
+    // keyL/keyR: the signal the detector listens to instead (a sidechain), or null.
+    void run(float* l, float* r, int n, float threshold, float ratio, float attackMs, float releaseMs, float makeupDb,
+             const float* keyL = 0, const float* keyR = 0) {
+        const float* dl = keyL ? keyL : l;
+        const float* dr = keyR ? keyR : r;
         const float att = expf(-1 / (kRate * clampf(attackMs, 0.05f, 500) / 1000));
         const float rel = expf(-1 / (kRate * clampf(releaseMs, 5, 3000) / 1000));
         const float slope = 1 - 1 / clampf(ratio, 1, 50);
@@ -155,7 +160,7 @@ struct Compressor {
         for (int i = 0; i < n; i += 16) {
             const int m = n - i < 16 ? n - i : 16;
             for (int j = i; j < i + m; j++) {
-                const float peak = fmaxf(fabsf(l[j]), fabsf(r[j]));
+                const float peak = fmaxf(fabsf(dl[j]), fabsf(dr[j]));
                 env = peak > env ? att * env + (1 - att) * peak : rel * env + (1 - rel) * peak;
             }
             const float cut = gainFor(env, threshold, slope, 6);
@@ -266,7 +271,7 @@ struct Delay {
     Line<N> line[2];
     float time = -1;      // samples, gliding to the target so tempo changes do not click
     float lp[2] = {0, 0};
-    void run(float* l, float* r, int n, float samples, float feedback, float mix, bool pingPong, float toneHz) {
+    void run(float* l, float* r, int n, float samples, float feedback, float mix, bool pingPong, float toneHz, float dry = 1) {
         samples = clampf(samples, 16, N - 4);
         if (time < 0) time = samples;
         const float damp = 1 - expf(-2 * kPi * clampf(toneHz, 200, 20000) / kRate);
@@ -282,8 +287,8 @@ struct Delay {
                 line[0].write(l[i] + lp[0] * feedback);
                 line[1].write(r[i] + lp[1] * feedback);
             }
-            l[i] += a * mix;
-            r[i] += b * mix;
+            l[i] = l[i] * dry + a * mix;
+            r[i] = r[i] * dry + b * mix;
         }
     }
 };
@@ -360,6 +365,86 @@ struct Plate {
                              - d3.tap((int)(2111 * t)) - ap4.tap((int)(335 * t)) - d4.tap((int)(121 * t));
             l[i] += outL * 0.6f * level;
             r[i] += outR * 0.6f * level;
+        }
+    }
+};
+
+// The plate as an effect in a chain: the track's own reverb, or a return's.
+struct Reverb {
+    Plate plate;
+    float size = -1;
+    float mono[128], wetL[128], wetR[128];
+    void run(float* l, float* r, int n, float decay, float sizeIn, float preMs, float dampHz, float cutHz, float wet, float dry) {
+        if (sizeIn != size) { size = sizeIn; plate.setSize(sizeIn); }
+        for (int at = 0; at < n; at += 128) {
+            const int m = n - at < 128 ? n - at : 128;
+            for (int i = 0; i < m; i++) { mono[i] = (l[at + i] + r[at + i]) * 0.5f; wetL[i] = wetR[i] = 0; }
+            plate.run(mono, wetL, wetR, m, decay, preMs, dampHz, cutHz, 1);
+            for (int i = 0; i < m; i++) { l[at + i] = l[at + i] * dry + wetL[i] * wet; r[at + i] = r[at + i] * dry + wetR[i] * wet; }
+        }
+    }
+};
+
+// Six bands, each a low cut (12 or 24 dB an octave), low shelf, bell, notch,
+// high shelf or high cut (12 or 24), switched on or off.
+struct ParametricEq {
+    static const int kBands = 6;
+    enum { LOWCUT, LOWCUT24, LOWSHELF, BELL, NOTCH, HIGHSHELF, HIGHCUT, HIGHCUT24 };
+    Biquad band[kBands], second[kBands];
+    bool use[kBands], steep[kBands];
+    float was[kBands][5];
+    ParametricEq() { for (int b = 0; b < kBands; b++) { use[b] = steep[b] = false; was[b][0] = -1; } }
+    // p: per band on, type, freq, gain, q.
+    void set(const float* p) {
+        for (int b = 0; b < kBands; b++) {
+            const float* x = p + b * 5;
+            if (was[b][0] == x[0] && was[b][1] == x[1] && was[b][2] == x[2] && was[b][3] == x[3] && was[b][4] == x[4]) continue;
+            for (int k = 0; k < 5; k++) was[b][k] = x[k];
+            const int type = (int)x[1];
+            const float hz = x[2], db = x[3], q = clampf(x[4], 0.1f, 18);
+            steep[b] = false;
+            use[b] = x[0] > 0.5f;
+            if (!use[b]) continue;
+            switch (type) {
+            case LOWCUT: case LOWCUT24:
+                band[b].set(Biquad::HIGHPASS, hz, q); steep[b] = type == LOWCUT24; if (steep[b]) second[b].set(Biquad::HIGHPASS, hz, q); break;
+            case HIGHCUT: case HIGHCUT24:
+                band[b].set(Biquad::LOWPASS, hz, q); steep[b] = type == HIGHCUT24; if (steep[b]) second[b].set(Biquad::LOWPASS, hz, q); break;
+            case NOTCH: band[b].set(Biquad::NOTCH, hz, q); break;
+            case LOWSHELF: use[b] = fabsf(db) > 0.01f; if (use[b]) band[b].set(Biquad::LOWSHELF, hz, q, db); break;
+            case HIGHSHELF: use[b] = fabsf(db) > 0.01f; if (use[b]) band[b].set(Biquad::HIGHSHELF, hz, q, db); break;
+            default: use[b] = fabsf(db) > 0.01f; if (use[b]) band[b].set(Biquad::PEAK, hz, q, db); break;
+            }
+        }
+    }
+    void run(float* l, float* r, int n) {
+        for (int b = 0; b < kBands; b++) {
+            if (!use[b]) continue;
+            Biquad& f = band[b];
+            for (int i = 0; i < n; i++) { l[i] = f.run(0, l[i]); r[i] = f.run(1, r[i]); }
+            if (steep[b]) { Biquad& g = second[b]; for (int i = 0; i < n; i++) { l[i] = g.run(0, l[i]); r[i] = g.run(1, r[i]); } }
+        }
+    }
+};
+
+// Gain, stereo width (0 mono .. 2 extra wide), phase invert per side, and
+// bass kept in the middle below a frequency.
+struct Utility {
+    Biquad split;
+    float splitHz = -1;
+    void run(float* l, float* r, int n, float gainDb, float width, int invert, float monoBelowHz) {
+        const float g = dbToGain(gainDb);
+        const float gl = invert & 1 ? -g : g, gr = invert & 2 ? -g : g;
+        const bool lowMono = monoBelowHz > 21;
+        if (lowMono && monoBelowHz != splitHz) { splitHz = monoBelowHz; split.set(Biquad::LOWPASS, monoBelowHz, 0.7071f); }
+        for (int i = 0; i < n; i++) {
+            const float a = l[i] * gl, b = r[i] * gr;
+            const float mid = (a + b) * 0.5f;
+            float side = (a - b) * 0.5f;
+            if (lowMono) side -= split.run(0, side);
+            side *= width;
+            l[i] = mid + side;
+            r[i] = mid - side;
         }
     }
 };
