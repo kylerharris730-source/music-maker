@@ -72,8 +72,18 @@ export const tools = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'listen',
+    description: 'Hear a WAV preview without moving the playhead or using the speakers. Defaults to four bars of the current mix from bar 1. Request up to 30 seconds per call. Use analyze for numerical measurements or if your client cannot accept audio.',
+    inputSchema: { type: 'object', properties: {
+      start_bar: { type: 'integer', minimum: 1 },
+      end_bar: { type: 'integer', minimum: 1, description: 'Last bar, inclusive' },
+      track: { type: ['string', 'integer'], description: 'Isolate a track by name or id, even if muted' },
+      stereo: { type: 'boolean', description: '44.1 kHz stereo instead of compact 22.05 kHz mono' },
+    } },
+  },
+  {
     name: 'analyze',
-    description: 'Listen for you, since you cannot hear: renders the song offline and measures it. Gives integrated and per-section loudness (LUFS), peak, clipping, limiter reduction, frequency balance by band, each track\'s level, the key, notes outside it, and notes that clash (minor 2nds, major 7ths, minor 9ths, long tritones). Optionally a bar range. audio: false skips the render.',
+    description: 'Render the song offline and measure integrated and per-section loudness (LUFS), peak, clipping, limiter reduction, frequency balance by band, each track\'s level, the key, notes outside it, and notes that clash (minor 2nds, major 7ths, minor 9ths, long tritones). Optionally a bar range. audio: false skips the render.',
     inputSchema: { type: 'object', properties: { start_bar: { type: 'number' }, end_bar: { type: 'number', description: 'Last bar, inclusive' }, audio: { type: 'boolean' }, clashes: { type: 'integer', description: 'How many clashes to list (default 20)' } } },
   },
   {

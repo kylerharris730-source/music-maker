@@ -14,6 +14,7 @@ import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../
 import { balance, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
 import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, pitchName } from '../song/analysis.ts';
 import { measureSong } from '../audio/measure.ts';
+import { listen } from './listen.ts';
 import { songEnd } from '../audio/render.ts';
 import { effectPresets, effects, masterParams, trackParams } from '../audio/params.ts';
 import { drumParts, kickPresets, kitPart } from '../audio/drums.ts';
@@ -311,6 +312,10 @@ export class ClaudeBridge {
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb}}} on an audio track; updateRegion props.audio trims. '
           + '"$n" in a later command stands for the id command n created.',
       };
+    },
+
+    async listen(this: ClaudeBridge, a: Args) {
+      return listen(this.state.engine.module, this.song, a, a.track === undefined ? undefined : this.track(a.track).id);
     },
 
     async analyze(this: ClaudeBridge, a: Args) {

@@ -54,7 +54,7 @@ async function handle(msg) {
         capabilities: { tools: {} },
         serverInfo: { name: 'music-maker', version: '0.1.0' },
         instructions: 'Tools for the song open in Music Maker, a music app with a 6-operator FM synth (160 DX7/FM-1 sounds) and an 808 drum kit, used to make music for the game Cinderlift. '
-          + 'Read the song first. Every change is one undo step the person sees live. You cannot hear: use analyze for loudness, balance, clashes and key. '
+          + 'Read the song first. Every change is one undo step the person sees live. Use listen for WAV previews if your client supports audio, and analyze for loudness, balance, clashes and key. '
           + 'Times are beats (quarter notes) from the song start; bar 1 is beat 0. Pitches: 60 = C4. Drums: kick 36, snare 38, clap 39, closed hat 42, open hat 46, crash 49, toms 41/45/48, rim 37, cowbell 56. '
           + 'Samples: audio tracks play recordings on the timeline; sampler tracks chop a sample across 16 pads (notes C4-D#5) or pitch it across the keyboard. Use the samples tool to import files, look at spectrograms and chop.',
       });
@@ -70,7 +70,11 @@ async function handle(msg) {
       if (!tools.some(t => t.name === name)) return fail(-32602, `Unknown tool ${name}`);
       try {
         const result = await callApp(name, params?.arguments ?? {});
-        // A result carrying an image (a spectrogram, say) comes back as one you can see.
+        if (name === 'listen') {
+          const { audio, ...rest } = result;
+          if (!audio?.data) throw new Error('No audio returned by Music Maker');
+          return reply({ content: [{ type: 'audio', data: audio.data, mimeType: audio.mimeType }, { type: 'text', text: JSON.stringify(rest, null, 1) }] });
+        }
         if (result && typeof result === 'object' && result.image?.data) {
           const { image, ...rest } = result;
           return reply({ content: [{ type: 'image', data: image.data, mimeType: image.mimeType ?? 'image/png' }, { type: 'text', text: JSON.stringify(rest, null, 1) }] });

@@ -153,8 +153,18 @@ pick sounds, set effects and mixes, measure the result, play it, and export it
 to the game. Each change is one undo step named "Claude: …", so you watch it
 happen and Ctrl+Z takes back a whole step.
 
-Claude cannot hear, so `analyze` renders the song offline and reports what a
-listener would: loudness overall and by section, peaks and limiting, the
+Use `listen` with an audio-capable MCP client to audition the mix without
+moving the playhead or playing through the speakers. The default is four bars
+of mono WAV at 22.05 kHz. Pick a range with `start_bar` and `end_bar` (both
+inclusive, up to 30 seconds), isolate a `track` by name or id, or request
+`stereo: true` for 44.1 kHz. The CLI can save the audio to a new file, e.g.
+
+```powershell
+node scripts/claude-call.mjs listen '{"start_bar":5,"end_bar":8,"stereo":true}' preview.wav
+```
+
+For text-only clients and precise measurements, `analyze` reports
+loudness overall and by section, peaks and limiting, the
 balance across eight frequency bands, each track's level, the key, notes
 outside it, and notes that rub (minor seconds, major sevenths, minor ninths,
 long tritones).
@@ -167,7 +177,7 @@ claude mcp add music-maker -- node C:\path\to\music-maker\mcp\server.mjs
 ```
 
 The tools: `song`, `notes`, `write_part`, `edit` (any song command, see
-`app/src/song/commands.ts`), `sounds`, `controls`, `analyze`, `transport`,
+`app/src/song/commands.ts`), `sounds`, `controls`, `listen`, `analyze`, `transport`,
 `undo`, `songs`, `export_game`, `samples` (import audio files by path,
 analyze a sample's levels, pitch, tempo and hits, look at it as a spectrogram
 or waveform image, and chop a sampler's pads). `node scripts/claude-call.mjs <tool> [json]`
