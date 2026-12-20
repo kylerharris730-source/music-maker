@@ -39,6 +39,24 @@ export function confirmDialog(message: string, action: string): Promise<boolean>
   });
 }
 
+// Asks for a line of text; null if cancelled.
+export function promptDialog(message: string, value: string, action: string): Promise<string | null> {
+  return new Promise(resolve => {
+    const input = h('input', { type: 'text', value, spellcheck: 'false' }) as HTMLInputElement;
+    const dialog = h('dialog.confirm', {},
+      h('form', { method: 'dialog' },
+        h('p', {}, message), input,
+        h('div.row.end', {},
+          h('button', { type: 'button', onclick: () => dialog.close('cancel') }, 'Cancel'),
+          h('button.primary', { value: 'ok' }, action))));
+    dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'ok' && input.value.trim() ? input.value.trim() : null); });
+    dialog.addEventListener('keydown', e => e.stopPropagation());
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+
 export interface MenuItem { label: string; action: () => void; danger?: boolean; disabled?: boolean; hint?: string }
 export function contextMenu(x: number, y: number, items: (MenuItem | null)[]) {
   document.querySelector('.menu')?.remove();

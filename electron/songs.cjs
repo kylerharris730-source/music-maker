@@ -112,6 +112,63 @@ const handlers = {
     const all = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
     for (const old of all.slice(0, Math.max(0, all.length - keepBackups))) fs.unlinkSync(path.join(dir, old));
   },
+  // Named versions: backups/versions/<name> <time>.json, kept until deleted by hand.
+  saveVersion(id, name) {
+    const folder = folderOf(id);
+    const file = path.join(folder, 'song.json');
+    if (!fs.existsSync(file)) throw new Error('The song has not been saved yet');
+    const dir = path.join(folder, 'backups', 'versions');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+    const label = safeName(name).replace(/ \d{4}-\d\d-\d\d-.*$/, '');
+    fs.copyFileSync(file, path.join(dir, `${label} ${stamp}.json`));
+  },
+  // Every earlier copy of a song: named versions and automatic backups, newest first.
+  versions(id) {
+    const folder = folderOf(id);
+    const out = [];
+    const scan = (sub, kind) => {
+      const dir = path.join(folder, ...sub);
+      if (!fs.existsSync(dir)) return;
+      for (const f of fs.readdirSync(dir)) {
+        const m = /^(.*) (\d{4}-\d\d-\d\d)-(\d\d)-(\d\d)-(\d\d)\.json$/.exec(f);
+        if (!m) continue;
+        out.push({ file: [...sub, f].join('/'), kind, name: kind === 'version' ? m[1] : 'Automatic backup', time: Date.parse(`${m[2]}T${m[3]}:${m[4]}:${m[5]}Z`) });
+      }
+    };
+    scan(['backups'], 'backup');
+    scan(['backups', 'versions'], 'version');
+    return out.sort((a, b) => b.time - a.time);
+  },
+  readVersion(id, file) {
+    if (typeof file !== 'string' || !/^backups\/(versions\/)?[^\\/:*?"<>|]+\.json$/.test(file)) throw new Error('Bad version file');
+    return fs.readFileSync(path.join(folderOf(id), ...file.split('/')), 'utf8');
+  },
+  // Save As: a new song folder with this song's text and its samples (not its backups).
+  copy(id, title, text) {
+    if (typeof text !== 'string') throw new Error('Bad song text');
+    const from = folderOf(id);
+    fs.mkdirSync(base(), { recursive: true });
+    const next = unique(safeName(title));
+    const to = path.join(base(), next);
+    fs.mkdirSync(to);
+    if (fs.existsSync(path.join(from, 'samples'))) fs.cpSync(path.join(from, 'samples'), path.join(to, 'samples'), { recursive: true });
+    writeAtomic(path.join(to, 'song.json'), text);
+    return next;
+  },
+  // Picking files for relinking missing samples.
+  async chooseAudio(title) {
+    const win = BrowserWindow.getFocusedWindow();
+    const r = await dialog.showOpenDialog(win, { title: String(title || 'Find the audio file'), properties: ['openFile'],
+      filters: [{ name: 'Audio', extensions: ['wav', 'mp3', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'webm', 'aif', 'aiff'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return handlers.readAudio(r.filePaths[0]);
+  },
+  async chooseFolder(title) {
+    const win = BrowserWindow.getFocusedWindow();
+    const r = await dialog.showOpenDialog(win, { title: String(title || 'Choose a folder'), properties: ['openDirectory'] });
+    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  },
   async remove(id) { await shell.trashItem(folderOf(id)); },
   // A song's samples live in its samples/ folder as WAV files.
   writeSample(id, file, bytes) {

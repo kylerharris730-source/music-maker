@@ -433,3 +433,10 @@ dialog.updates .update-status { min-height: 2.6em; }
 ul.changes { margin: 6px 0 12px; padding-left: 20px; line-height: 1.45; }
 ul.changes li { margin: 3px 0; }
 .update-notes h3 { margin: 16px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.song-actions { gap: 6px; margin: 2px 0 8px; }
+button.warn { background: #3a2a12; color: #ffc46b; border-color: #6b4a1a; }
+.version-list { display: grid; gap: 2px; max-height: 50vh; overflow: auto; margin-top: 8px; }
+.version-list .song-row { grid-template-columns: 1fr auto; }
+.version-list .song-open { cursor: default; }
+.version-list .song-open:hover { background: transparent; }
+dialog.confirm input[type="text"] { width: 100%; box-sizing: border-box; margin: 4px 0 12px; }

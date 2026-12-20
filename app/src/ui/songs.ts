@@ -3,8 +3,8 @@
 // and each time a song is opened its previous file goes to backups/.
 import { h } from '../dom';
 import { icon } from './icons';
-import { confirmDialog } from './inline';
-import { files, type SongEntry } from '../storage';
+import { confirmDialog, promptDialog } from './inline';
+import { files, type SongEntry, type SongVersion } from '../storage';
 import { newSong, parseSong, serializeSong, type Song, type TrackSound } from '../song/model.ts';
 import type { History } from '../song/history.ts';
 
@@ -17,6 +17,10 @@ export class Session {
   private savedTitle = '';
   // Why the last write failed; null once the song on disk matches the song open.
   private lastError: string | null = null;
+  // Recovery: while you work, a copy goes to backups/ every ten minutes (on top
+  // of the one made each time the song opens).
+  private lastSnapshot = Date.now();
+  static snapshotEvery = 10 * 60 * 1000;
   onStatus: (text: string) => void = () => {};
   onError: (text: string) => void = () => {};
 
@@ -52,6 +56,7 @@ export class Session {
     this.id = id;
     this.savedText = serializeSong(song);
     this.savedTitle = song.title;
+    this.lastSnapshot = Date.now();
     localStorage.setItem('lastSong', id);
     // A folder left with an old name, when a rename failed, catches up with the title.
     try { this.moveTo(await files.rename(id, song.title)); } catch (err) { console.warn('Could not rename', id, err); }
@@ -124,6 +129,10 @@ export class Session {
         await files.write(this.id!, text);
         this.savedText = text;
         this.lastError = null;
+        if (Date.now() - this.lastSnapshot >= Session.snapshotEvery) {
+          this.lastSnapshot = Date.now();
+          try { await files.backup(this.id!); } catch (err) { console.warn('Could not keep a recovery copy', err); }
+        }
         if (song.title !== this.savedTitle) {
           // The song is saved by now; only its folder name lags. The next change tries again.
           try {
@@ -143,6 +152,39 @@ export class Session {
       }
     });
     return this.writing;
+  }
+
+  // ---- versions --------------------------------------------------------------
+  async saveVersion(name: string) {
+    if (!this.id) throw new Error('No song is open');
+    await this.mustSave();
+    await files.saveVersion(this.id, name.trim() || 'Version');
+  }
+
+  async versions(): Promise<SongVersion[]> { return this.id ? files.versions(this.id) : []; }
+
+  // Puts an earlier copy back as the open song. What was open goes to backups/
+  // first, so a restore can itself be undone from the same list.
+  async restore(file: string) {
+    if (!this.id) throw new Error('No song is open');
+    const restored = parseSong(await files.readVersion(this.id, file));
+    await this.mustSave();
+    await files.backup(this.id);
+    const song = { ...restored, title: this.history.song.title };
+    const text = serializeSong(song);
+    await files.write(this.id, text);
+    this.savedText = text;
+    this.history.load(song);
+    this.onStatus('Saved');
+  }
+
+  // Save As: a copy of the song (and its samples) under a new title, which then opens.
+  async saveAs(title: string) {
+    if (!this.id) throw new Error('No song is open');
+    await this.mustSave();
+    const song = { ...this.history.song, title: title.trim() || this.history.song.title };
+    const id = await files.copy(this.id, song.title, serializeSong(song));
+    await this.open(id);
   }
 
   // Drops the open song without saving it (after it was deleted).
@@ -175,12 +217,65 @@ function ago(ms: number) {
   return new Date(ms).toLocaleDateString();
 }
 
-export async function songsDialog(session: Session, firstSound: () => TrackSound, toast: (t: string) => void, demo?: () => Song, midi?: () => Promise<boolean>) {
+export async function saveAsDialog(session: Session, title: string, toast: (t: string) => void) {
+  const name = await promptDialog('Save a copy of this song, with its samples, under a new name. The copy opens; the original stays as it was.', `${title} copy`, 'Save copy');
+  if (!name) return false;
+  try { await session.saveAs(name); toast(`Saved as “${name}”. You are working on the copy now.`); return true; }
+  catch (err) { toast((err as Error).message); return false; }
+}
+
+// Named versions you keep, and the automatic copies made when the song opens
+// and every ten minutes while you work. Restoring keeps what was open as a backup.
+export async function versionsDialog(session: Session, toast: (t: string) => void) {
+  const list = h('div.version-list', { role: 'list' });
+  const dialog = h('dialog.songs.versions', { 'aria-label': 'Versions' },
+    h('div.songs-head', {}, h('h2', {}, 'Versions'),
+      h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
+    h('p.muted-text', {}, 'Named versions stay until you delete them. Automatic backups are made when the song opens and every ten minutes while you work; the last 20 are kept. Restoring one keeps the current song as a backup first.'),
+    h('div.row', {},
+      h('button.primary', { onclick: async () => {
+        const name = await promptDialog('Name this version (for example “before mastering”).', '', 'Save version');
+        if (!name) return;
+        try { await session.saveVersion(name); toast(`Saved the version “${name}”.`); await fill(); } catch (err) { toast((err as Error).message); }
+      } }, icon('plus'), 'Save a version…')),
+    list);
+  const fill = async () => {
+    const all = await session.versions().catch(() => []);
+    list.replaceChildren();
+    if (!all.length) list.append(h('p.muted-text', {}, 'No versions or backups yet.'));
+    for (const v of all) {
+      const restore = h('button.small', { onclick: async () => {
+        if (!await confirmDialog(`Put “${v.name}” from ${new Date(v.time).toLocaleString()} back as the song? What is open now is kept as a backup, and the undo history starts over.`, 'Restore')) return;
+        try { await session.restore(v.file); toast(`Restored “${v.name}”.`); dialog.close(); } catch (err) { toast(`Could not restore: ${(err as Error).message}`); }
+      } }, 'Restore');
+      list.append(h('div.song-row', { role: 'listitem' },
+        h('span.song-open', {}, h('span.song-title', {}, v.kind === 'version' ? v.name : 'Automatic backup'), h('span.song-when', {}, `${ago(v.time)} · ${new Date(v.time).toLocaleString()}`)),
+        restore));
+    }
+  };
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('keydown', e => e.stopPropagation());
+  dialog.addEventListener('keyup', e => e.stopPropagation());
+  document.body.append(dialog);
+  await session.flush();
+  await fill();
+  dialog.showModal();
+}
+
+export interface SongsExtras { title: () => string; relink?: () => void; missing?: () => number }
+
+export async function songsDialog(session: Session, firstSound: () => TrackSound, toast: (t: string) => void, demo?: () => Song, midi?: () => Promise<boolean>, extras?: SongsExtras) {
   const list = h('div.song-list', { role: 'list' });
   const dialog = h('dialog.songs', { 'aria-label': 'Songs' },
     h('div.songs-head', {}, h('h2', {}, 'Songs'),
       h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
     h('p.where', {}, `Saved in ${files.where}`),
+    extras ? h('div.row.song-actions', {},
+      h('button', { title: 'A copy of this song with its samples, under a new name (Ctrl+Shift+S)', onclick: async () => { if (await saveAsDialog(session, extras.title(), toast)) dialog.close(); } }, 'Save as…'),
+      h('button', { title: 'Named versions and automatic backups of this song', onclick: () => { dialog.close(); void versionsDialog(session, toast); } }, 'Versions…'),
+      extras.relink && (extras.missing?.() ?? 0) > 0
+        ? h('button.warn', { onclick: () => { dialog.close(); extras.relink!(); } }, `Relink ${extras.missing!()} missing sample${extras.missing!() > 1 ? 's' : ''}…`)
+        : null) : null,
     list,
     h('div.row.end', {},
       h('button', {

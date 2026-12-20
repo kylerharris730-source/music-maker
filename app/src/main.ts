@@ -18,7 +18,8 @@ import { KitPanel, StepGrid } from './ui/drums';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
 import { updatesButton, showWhatsNew } from './ui/updates';
-import { Session, songsDialog } from './ui/songs';
+import { Session, saveAsDialog, songsDialog } from './ui/songs';
+import { relinkDialog } from './ui/relink';
 import { icon } from './ui/icons';
 import { exportDialog, importMidiFile } from './ui/export';
 import { ClaudeBridge } from './claude/bridge';
@@ -52,6 +53,12 @@ async function boot() {
     const found = sounds.find(x => x.name === name);
     if (!found) throw new Error(`The demo needs the sound ${name}`);
     return soundOf(found);
+  });
+
+  const openSongs = () => songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound), {
+    title: () => state.song.title,
+    relink: () => relinkDialog(state),
+    missing: () => sampling.missing(state.song).length,
   });
 
   // --- Toasts -----------------------------------------------------------------
@@ -151,7 +158,7 @@ async function boot() {
 
   const topbar = new TopBar(state, {
     playStop, record, toStart,
-    songs: () => void songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound)),
+    songs: () => void openSongs(),
     exportSong: () => void exportDialog(state),
     toggleLibrary: () => setLibrary(!libraryShown),
   });
@@ -307,8 +314,9 @@ async function boot() {
       const k = e.code;
       if (k === 'KeyZ' && !e.shiftKey) { history.undo(); e.preventDefault(); return; }
       if ((k === 'KeyZ' && e.shiftKey) || k === 'KeyY') { history.redo(); e.preventDefault(); return; }
+      if (k === 'KeyS' && e.shiftKey) { e.preventDefault(); void saveAsDialog(session, state.song.title, state.toast); return; }
       if (k === 'KeyS') { e.preventDefault(); void session.flush().then(ok => { if (ok) state.toast('Saved. Songs save themselves as you work.'); }); return; }   // a failure already says why
-      if (k === 'KeyO') { e.preventDefault(); void songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound)); return; }
+      if (k === 'KeyO') { e.preventDefault(); void openSongs(); return; }
       if (k === 'KeyE') { e.preventDefault(); void exportDialog(state); return; }
       if (k === 'KeyF') { e.preventDefault(); setLibrary(true); browser.focusSearch(); return; }
       const handled = state.focus === 'roll' ? roll.keydown(e) : state.focus === 'arrange' ? arrange.keydown(e) : false;

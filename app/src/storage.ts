@@ -18,7 +18,15 @@ export interface SongFiles {
   readSample(id: string, file: string): Promise<Uint8Array>;
   readAudio(path: string): Promise<{ name: string; bytes: Uint8Array }>;   // any audio file on disk
   listAudio(dir: string): Promise<{ path: string; bytes: number }[]>;
+  saveVersion(id: string, name: string): Promise<void>;          // a named copy, kept until deleted by hand
+  versions(id: string): Promise<SongVersion[]>;                  // named versions and automatic backups, newest first
+  readVersion(id: string, file: string): Promise<string>;
+  copy(id: string, title: string, text: string): Promise<string>; // Save As: a new song with this text and the samples
+  chooseAudio(title?: string): Promise<{ name: string; bytes: Uint8Array } | null>;
+  chooseFolder(title?: string): Promise<string | null>;           // null where folders cannot be browsed
 }
+
+export interface SongVersion { file: string; kind: 'version' | 'backup'; name: string; time: number }
 
 declare global { interface Window { songFiles?: SongFiles } }
 
@@ -53,7 +61,7 @@ class BrowserFiles implements SongFiles {
     return id;
   }
   async rename(id: string) { return id; }
-  async backup() {}
+  async backup(id: string) { if (localStorage.getItem(this.key(id)) !== null) this.keep(id, 'backup', 'Automatic backup'); }
   async remove(id: string) { localStorage.removeItem(this.key(id)); localStorage.removeItem(`modified:${id}`); }
   async reveal() {}
   async openFolder() { return null; }
@@ -65,6 +73,46 @@ class BrowserFiles implements SongFiles {
     if (!b) throw new Error('Samples are kept only in the desktop app');
     return b;
   }
+  // Versions in a plain browser: a list per song in localStorage.
+  private versionKey = (id: string) => `versions:${id}`;
+  private versionList(id: string): (SongVersion & { text: string })[] {
+    try { return JSON.parse(localStorage.getItem(this.versionKey(id)) ?? '[]'); } catch { return []; }
+  }
+  private keep(id: string, kind: SongVersion['kind'], name: string) {
+    const text = localStorage.getItem(this.key(id));
+    if (text === null) throw new Error('The song has not been saved yet');
+    const time = Date.now();
+    let list = [{ file: `${kind}:${time}`, kind, name, time, text }, ...this.versionList(id)];
+    const backups = list.filter(v => v.kind === 'backup');
+    if (backups.length > 20) list = list.filter(v => v.kind !== 'backup' || backups.indexOf(v) < 20);
+    localStorage.setItem(this.versionKey(id), JSON.stringify(list));
+  }
+  async saveVersion(id: string, name: string) { this.keep(id, 'version', name); }
+  async versions(id: string) { return this.versionList(id).map(({ text: _t, ...v }) => v); }
+  async readVersion(id: string, file: string) {
+    const v = this.versionList(id).find(x => x.file === file);
+    if (!v) throw new Error('Version not found');
+    return v.text;
+  }
+  async copy(_id: string, title: string, text: string) {
+    const id = await this.create(title);
+    await this.write(id, text);
+    return id;
+  }
+  chooseAudio(): Promise<{ name: string; bytes: Uint8Array } | null> {
+    return new Promise(resolve => {
+      const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'audio/*', hidden: true });
+      document.body.append(input);
+      input.addEventListener('change', async () => {
+        const f = input.files?.[0];
+        input.remove();
+        resolve(f ? { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null);
+      });
+      input.addEventListener('cancel', () => { input.remove(); resolve(null); });
+      input.click();
+    });
+  }
+  async chooseFolder() { return null; }
   async readAudio(): Promise<{ name: string; bytes: Uint8Array }> { throw new Error('Reading files by path needs the desktop app'); }
   async listAudio(): Promise<{ path: string; bytes: number }[]> { throw new Error('Browsing folders needs the desktop app'); }
 }

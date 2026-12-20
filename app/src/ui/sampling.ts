@@ -4,7 +4,7 @@
 import { files } from '../storage';
 import { readSampleWav, sampleFileName, samples, tidyChannels, wavBytes, evenSlices, slicesAt, sampleRate, type SampleAudio } from '../audio/samples.ts';
 import { mainPitch, noteInName, onsets, strongest } from '../audio/sampletools.ts';
-import { audioSound, findTrack, padCount, samplerSound, secondsToBeats, type Song } from '../song/model.ts';
+import { audioSound, findTrack, padCount, samplerSound, secondsToBeats, type SampleInfo, type Song } from '../song/model.ts';
 import type { Command, SamplerValues } from '../song/commands.ts';
 import type { AppState } from './state';
 import type { Session } from './songs';
@@ -24,6 +24,7 @@ export class Sampling {
     const id = this.session.id;
     if (!id) return;
     const waits: Promise<void>[] = [];
+    let failed = 0;
     for (const s of song.samples) {
       if (samples.has(s.file)) continue;
       let p = this.loading.get(s.file);
@@ -33,8 +34,8 @@ export class Sampling {
             samples.set(s.file, readSampleWav(await files.readSample(id, s.file)));
           } catch (err) {
             samples.missing.add(s.file);
-            this.state.notify('song');
-            this.state.toast(`Could not read the sample “${s.name}”: ${(err as Error).message}`);
+            failed++;
+            console.warn(`Could not read the sample “${s.name}”`, err);
           } finally {
             this.loading.delete(s.file);
           }
@@ -44,6 +45,44 @@ export class Sampling {
       waits.push(p);
     }
     await Promise.all(waits);
+    if (failed) {
+      this.state.notify('song');
+      this.state.toast(`${failed} sample${failed > 1 ? 's are' : ' is'} missing from the song folder. Songs (Ctrl+O) ▸ Relink finds ${failed > 1 ? 'them' : 'it'}.`);
+    }
+  }
+
+  // ---- relinking samples whose files went missing --------------------------------
+  missing(song: Song): SampleInfo[] { return song.samples.filter(s => samples.missing.has(s.file)); }
+
+  // Puts this audio in place of a missing sample's file, under the same name, so
+  // every track using it plays it again. Returns a note when it may not fit.
+  async relink(info: SampleInfo, file: AudioFile): Promise<string> {
+    const id = this.session.id;
+    if (!id) throw new Error('No song is open');
+    const audio = await this.decode(file.bytes);
+    await files.writeSample(id, info.file, wavBytes(audio));
+    samples.set(info.file, audio);
+    this.state.notify('song');
+    const off = info.frames ? Math.abs(audio.frames - info.frames) / info.frames : 0;
+    return off > 0.01 ? `“${file.name}” is ${(audio.frames / sampleRate).toFixed(2)} s, the original was ${(info.frames / sampleRate).toFixed(2)} s, so chop points may not line up.` : '';
+  }
+
+  // Looks through a folder (and four levels below) for files named like the
+  // missing samples, and relinks each one found.
+  async relinkFromFolder(song: Song, dir: string): Promise<{ found: string[]; notes: string[] }> {
+    const key = (n: string) => baseName(n).toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const byKey = new Map<string, string>();
+    for (const f of await files.listAudio(dir)) { const k = key(f.path); if (!byKey.has(k)) byKey.set(k, f.path); }
+    const found: string[] = [], notes: string[] = [];
+    for (const info of this.missing(song)) {
+      const names = [info.source ?? '', info.name, info.file.replace(/-[a-z0-9]{6}\.wav$/i, '')].filter(Boolean).map(key);
+      const hit = names.map(k => byKey.get(k)).find(Boolean);
+      if (!hit) continue;
+      const note = await this.relink(info, await files.readAudio(hit));
+      found.push(info.name);
+      if (note) notes.push(note);
+    }
+    return { found, notes };
   }
 
   // Any format Chromium reads (WAV, MP3, OGG, FLAC, M4A...), at the engine's rate.
