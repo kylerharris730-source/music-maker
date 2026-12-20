@@ -15,6 +15,8 @@ export class Session {
   private writing: Promise<void> = Promise.resolve();
   private savedText = '';
   private savedTitle = '';
+  // Why the last write failed; null once the song on disk matches the song open.
+  private lastError: string | null = null;
   onStatus: (text: string) => void = () => {};
   onError: (text: string) => void = () => {};
 
@@ -35,8 +37,15 @@ export class Session {
     await this.create(firstSound);
   }
 
+  get saveError() { return this.lastError; }
+
+  // Before another song replaces this one: its changes must be on disk first.
+  private async mustSave() {
+    if (!await this.flush()) throw new Error(`The open song could not be saved (${this.lastError}), so it stays open. Try again, or copy your work somewhere safe.`);
+  }
+
   async open(id: string) {
-    await this.flush();
+    await this.mustSave();
     const text = await files.read(id);
     const song = parseSong(text);
     await files.backup(id);
@@ -52,7 +61,7 @@ export class Session {
 
   // Saves a ready-made song (the demo) as a new song and opens it.
   async createFrom(made: Song) {
-    await this.flush();
+    await this.mustSave();
     const existing = new Set((await files.list()).map(s => s.title));
     let name = made.title;
     for (let n = 2; existing.has(name); n++) name = `${made.title} ${n}`;
@@ -69,7 +78,7 @@ export class Session {
   }
 
   async create(firstSound: TrackSound, title?: string) {
-    await this.flush();
+    await this.mustSave();
     const existing = new Set((await files.list()).map(s => s.title));
     let name = title ?? 'Untitled';
     for (let n = 2; !title && existing.has(name); n++) name = `Untitled ${n}`;
@@ -106,11 +115,15 @@ export class Session {
     if (!id) return this.writing;
     const song = this.history.song;
     const text = serializeSong(song);
-    if (text === this.savedText && song.title === this.savedTitle) { this.onStatus('Saved'); return this.writing; }
+    if (text === this.savedText && song.title === this.savedTitle) {
+      // Nothing new to write, but a write still in flight decides the status.
+      return this.writing.then(() => { if (this.savedText === text) { this.lastError = null; this.onStatus('Saved'); } });
+    }
     this.writing = this.writing.then(async () => {
       try {
         await files.write(this.id!, text);
         this.savedText = text;
+        this.lastError = null;
         if (song.title !== this.savedTitle) {
           // The song is saved by now; only its folder name lags. The next change tries again.
           try {
@@ -124,21 +137,32 @@ export class Session {
         }
         this.onStatus('Saved');
       } catch (err) {
+        this.lastError = (err as Error).message || String(err);
         this.onStatus('Not saved');
-        this.onError(`Could not save: ${(err as Error).message}`);
+        this.onError(`Could not save: ${this.lastError}`);
       }
     });
     return this.writing;
+  }
+
+  // Drops the open song without saving it (after it was deleted).
+  forget() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.id = null;
+    this.lastError = null;
   }
 
   private moveTo(next: string) {
     if (next !== this.id) { this.id = next; localStorage.setItem('lastSong', next); }
   }
 
-  async flush() {
+  // Writes any pending change now. True once the song on disk matches the
+  // song open; false if the write failed (saveError says why).
+  async flush(): Promise<boolean> {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     await this.save();
     await this.writing;
+    return this.lastError === null;
   }
 }
 
@@ -168,8 +192,8 @@ export async function songsDialog(session: Session, firstSound: () => TrackSound
         },
       }, icon('folder'), 'Open folder…'),
       midi ? h('button', { title: 'Adds a MIDI file to this song as new tracks', onclick: async () => { if (await midi()) dialog.close(); } }, 'Import MIDI…') : null,
-      demo ? h('button', { title: 'A finished example with drums, effects and automation, saved as a new song', onclick: async () => { await session.createFrom(demo()); dialog.close(); } }, 'Open the demo') : null,
-      h('button.primary', { onclick: async () => { await session.create(firstSound()); dialog.close(); } }, icon('plus'), 'New song')));
+      demo ? h('button', { title: 'A finished example with drums, effects and automation, saved as a new song', onclick: async () => { try { await session.createFrom(demo()); dialog.close(); } catch (err) { toast((err as Error).message); } } }, 'Open the demo') : null,
+      h('button.primary', { onclick: async () => { try { await session.create(firstSound()); dialog.close(); } catch (err) { toast((err as Error).message); } } }, icon('plus'), 'New song')));
   const render = (songs: SongEntry[]) => {
     list.replaceChildren();
     if (!songs.length) list.append(h('p.muted-text', {}, 'No songs yet.'));
@@ -187,6 +211,7 @@ export async function songsDialog(session: Session, firstSound: () => TrackSound
         if (!await confirmDialog(`Move “${s.title}” to the Recycle Bin?`, 'Delete')) return;
         await files.remove(s.id);
         if (current) {
+          session.forget();     // its folder is in the Recycle Bin: nothing left to save
           const rest = (await files.list()).filter(x => x.id !== s.id);
           if (rest.length) await session.open(rest[0].id); else await session.create(firstSound());
         }

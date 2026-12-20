@@ -141,7 +141,7 @@ export function updatesDialog() {
   actButton.addEventListener('click', () => {
     const s = current;
     if (!u || !s) return;
-    if (s.status === 'ready') void u.restart();
+    if (s.status === 'ready') void u.restart().catch(err => console.warn('Update not installed:', err));   // cancelled when the song could not be saved
     else void u.download();
   });
 

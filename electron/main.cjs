@@ -1,6 +1,6 @@
 // The desktop window. It serves the built app from dist/ over an app:// scheme,
 // because audio worklets and WebAssembly need a secure origin and fetch().
-const { app, BrowserWindow, protocol, net, session, ipcMain } = require('electron');
+const { app, BrowserWindow, protocol, net, session, ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { registerSongFiles } = require('./songs.cjs');
@@ -19,15 +19,33 @@ const dist = path.join(__dirname, '..', 'dist');
 let mainWindow = null;
 let installing = false;      // set once the song is saved for an update's restart
 
-// Asks the page to write the song; gives up after 3 s.
+// Asks the page to write the song. Resolves { ok, error }; a page that does
+// not answer within 5 s counts as not saved.
 function flush(win) {
   return new Promise(resolve => {
-    if (!win || win.isDestroyed()) return resolve();
-    const done = () => { clearTimeout(timer); ipcMain.removeListener('app:flushed', done); resolve(); };
-    const timer = setTimeout(done, 3000);
-    ipcMain.once('app:flushed', done);
+    if (!win || win.isDestroyed()) return resolve({ ok: true, error: null });
+    const done = (_e, result) => {
+      clearTimeout(timer);
+      ipcMain.removeListener('app:flushed', done);
+      resolve(result && typeof result === 'object' ? { ok: !!result.ok, error: result.error || null } : { ok: true, error: null });
+    };
+    const timer = setTimeout(() => done(null, { ok: false, error: 'The song did not finish saving within 5 seconds.' }), 5000);
+    ipcMain.on('app:flushed', done);
     win.webContents.send('app:flush');
   });
+}
+
+// When the song could not be saved: true to go ahead anyway (losing the
+// changes since the last save), false to stay.
+async function goAheadUnsaved(win, error, action, keep) {
+  if (!win || win.isDestroyed()) return true;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning', title: 'Music Maker', noLink: true, defaultId: 0, cancelId: 0,
+    buttons: [keep, action],
+    message: 'Your latest changes could not be saved.',
+    detail: `${error || 'The save failed.'}\n\nIf you go on, the changes since the last save are lost.`,
+  });
+  return response === 1;
 }
 
 function createWindow() {
@@ -43,10 +61,17 @@ function createWindow() {
   win.loadURL(dev || 'app://music/index.html');
   // Let the page write the song before the window goes.
   let saved = false;
+  let closing = false;
   win.on('close', e => {
     if (saved || installing) return;
     e.preventDefault();
-    void flush(win).then(() => { saved = true; if (!win.isDestroyed()) win.close(); });
+    if (closing) return;     // already saving after an earlier click
+    closing = true;
+    void flush(win).then(async ({ ok, error }) => {
+      if (!ok && !await goAheadUnsaved(win, error, 'Close without saving', 'Keep Music Maker open')) { closing = false; return; }
+      saved = true;
+      if (!win.isDestroyed()) win.close();
+    });
   });
   if (process.env.MUSIC_MAKER_SMOKE) smokeTest(win, process.env.MUSIC_MAKER_SMOKE);
 }
@@ -160,7 +185,11 @@ app.whenReady().then(() => {
     midi(permission) || (permission === 'media' && micOnly(details)));
   registerSongFiles();
   registerGameFiles();
-  registerUpdates({ beforeInstall: async () => { await flush(mainWindow); installing = true; } });
+  registerUpdates({ beforeInstall: async () => {
+    const { ok, error } = await flush(mainWindow);
+    if (!ok && !await goAheadUnsaved(mainWindow, error, 'Install anyway', 'Cancel the update')) throw new Error('Update cancelled: the song could not be saved');
+    installing = true;
+  } });
   createWindow();
   startClaudeBridge(() => mainWindow);
 });

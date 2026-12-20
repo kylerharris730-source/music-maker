@@ -28,7 +28,7 @@ import { samples } from './audio/samples.ts';
 
 declare global {
   interface Window {
-    appEvents?: { onFlush(cb: () => Promise<void>): void };
+    appEvents?: { onFlush(cb: () => Promise<{ ok: boolean; error: string | null }>): void };
     claudeBridge?: { onCall(cb: (tool: string, args: Record<string, unknown>) => Promise<unknown>): void };
   }
 }
@@ -307,7 +307,7 @@ async function boot() {
       const k = e.code;
       if (k === 'KeyZ' && !e.shiftKey) { history.undo(); e.preventDefault(); return; }
       if ((k === 'KeyZ' && e.shiftKey) || k === 'KeyY') { history.redo(); e.preventDefault(); return; }
-      if (k === 'KeyS') { e.preventDefault(); void session.flush().then(() => state.toast('Saved. Songs save themselves as you work.')); return; }
+      if (k === 'KeyS') { e.preventDefault(); void session.flush().then(ok => { if (ok) state.toast('Saved. Songs save themselves as you work.'); }); return; }   // a failure already says why
       if (k === 'KeyO') { e.preventDefault(); void songsDialog(session, firstSound, state.toast, demo, () => importMidiFile(state, firstSound)); return; }
       if (k === 'KeyE') { e.preventDefault(); void exportDialog(state); return; }
       if (k === 'KeyF') { e.preventDefault(); setLibrary(true); browser.focusSearch(); return; }
@@ -362,7 +362,8 @@ async function boot() {
 
   // --- The song ---------------------------------------------------------------------
   await session.start(firstSound());
-  window.appEvents?.onFlush(() => session.flush());
+  // The window asks before it closes; it stays open if the song could not be saved.
+  window.appEvents?.onFlush(async () => ({ ok: await session.flush(), error: session.saveError }));
   window.addEventListener('beforeunload', () => { void session.flush(); });
 
   // Browsers start audio only after a click or key press.

@@ -43,7 +43,14 @@ contextBridge.exposeInMainWorld('appUpdates', {
 
 // The window asks the page to finish saving before it closes.
 contextBridge.exposeInMainWorld('appEvents', {
+  // Answers { ok, error }: whether the song on disk now matches the song open.
   onFlush: (cb) => ipcRenderer.on('app:flush', async () => {
-    try { await cb(); } finally { ipcRenderer.send('app:flushed'); }
+    let result = { ok: false, error: 'The page did not finish saving' };
+    try {
+      const r = await cb();
+      result = { ok: !!(r && r.ok), error: r && r.error ? String(r.error) : null };
+    } catch (err) {
+      result = { ok: false, error: (err && err.message) || String(err) };
+    } finally { ipcRenderer.send('app:flushed', result); }
   }),
 });
