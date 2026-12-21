@@ -3,6 +3,8 @@
 import { h } from '../dom';
 import { context2d, editInPlace, fitCanvas } from './inline';
 import { EdgeScroll } from './edgescroll';
+import { editorSwitch } from './editorswitch';
+import { canStep, stepRows } from '../audio/drums.ts';
 import { trackColors, type AppState } from './state';
 import type { Command } from '../song/commands.ts';
 import { quantized, type ControlKind, type Note, type Region, type Song } from '../song/model.ts';
@@ -52,7 +54,7 @@ export class PianoRoll {
   private drag: Drag | null = null;
   private scrollBeat = 0;
   private topPitch = 84;
-  private regionShown: number | null = null;
+  private regionShown: string | null = null;
   private lane: Lane = prefs.get('lane', 'velocity');
   private snapSetting: number = prefs.get('snap', 0.25);
   private rowHeight: number = rowHeights.includes(prefs.get('rowHeight', 13)) ? prefs.get('rowHeight', 13) : 13;
@@ -64,11 +66,13 @@ export class PianoRoll {
   private clipboard: Note[] = [];
   private redraw: () => void;
   private controls = {} as Record<string, HTMLElement>;
+  private switcher: { element: HTMLElement; update: () => void };
 
   constructor(state: AppState) {
     this.state = state;
     this.canvas = h('canvas.roll', { tabindex: '0', 'aria-label': 'Piano roll' }) as HTMLCanvasElement;
     this.toolbar = h('div.roll-toolbar');
+    this.switcher = editorSwitch(state, false);
     this.empty = h('div.roll-empty', {}, 'Double-click a region to edit its notes, or double-click an empty part of a track to make one.');
     this.element = h('div.roll-panel', {}, this.toolbar, h('div.roll-canvas-wrap', {}, this.canvas, this.empty));
     this.buildToolbar();
@@ -123,10 +127,13 @@ export class PianoRoll {
   // Where a note is drawn: after quantize, in song beats.
   private noteStart(r: Region, n: Note) { return r.start + quantized(n.start, r.quantize); }
 
-  private refresh() {
+  refresh() {
     const r = this.region;
-    if (r && r.id !== this.regionShown) {
-      this.regionShown = r.id;
+    // A new region, or one whose kit changed and with it its pitches. Not
+    // before the roll is on screen, when it has no height to centre them in.
+    const key = r && `${r.id}:${this.state.editingRegion!.track.kind}`;
+    if (r && key !== this.regionShown && this.canvas.clientHeight) {
+      this.regionShown = key;
       this.scrollBeat = Math.max(0, r.start - 0.5);
       const pitches = r.notes.map(n => n.pitch);
       const centre = pitches.length ? Math.round((Math.min(...pitches) + Math.max(...pitches)) / 2) : 62;
@@ -195,6 +202,7 @@ export class PianoRoll {
     });
     this.controls = { name, qGrid, qStrength, qValue, qSwing, qSwingValue };
     this.toolbar.append(
+      this.switcher.element,
       name,
       h('label.tool', {}, h('span.caption', {}, 'Quantize'), qGrid, qStrength, qValue),
       h('label.tool', { title: 'Plays every second 1/8 or 1/16 later: 50% is straight, 66% a triplet feel. Works with quantize on.' }, h('span.caption', {}, 'Swing'), qSwing, qSwingValue),
@@ -212,6 +220,7 @@ export class PianoRoll {
     const r = this.region;
     const c = this.controls as { name: HTMLElement; qGrid: HTMLSelectElement; qStrength: HTMLInputElement; qValue: HTMLElement; qSwing: HTMLInputElement; qSwingValue: HTMLElement };
     if (!r) return;
+    this.switcher.update();
     c.name.textContent = r.name || this.state.editingRegion!.track.name;
     const g = String(r.quantize.grid);
     if (c.qGrid.value !== g) c.qGrid.value = [...c.qGrid.options].some(o => o.value === g) ? g : '0';
@@ -339,6 +348,20 @@ export class PianoRoll {
         ctx.fillStyle = '#56544e';
         ctx.fillText(`C${p / 12 - 1}`, keysWidth - 22, y + this.rowHeight / 2);
       }
+    }
+    // A drum track's keys say which drum they play.
+    const e = this.state.editingRegion;
+    if (e && canStep(e.track) && this.rowHeight >= 9) {
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, keysWidth - 2, this.gridBottom); ctx.clip();
+      for (const row of stepRows(e.track, e.region.notes, this.state.song.samples)) {
+        const y = this.yOf(row.note);
+        ctx.fillStyle = '#17191e';
+        ctx.fillRect(0, y + 0.5, keysWidth - 1, this.rowHeight - 1);
+        ctx.fillStyle = '#d6d3cb';
+        ctx.fillText(row.name, 3, y + this.rowHeight / 2 + 0.5);
+      }
+      ctx.restore();
     }
     ctx.fillStyle = '#121317';
     ctx.fillRect(0, 0, keysWidth, rulerHeight);

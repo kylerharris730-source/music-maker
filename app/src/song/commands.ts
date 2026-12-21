@@ -5,7 +5,7 @@ import {
   maxTempo, maxTracks, minTempo, newSampler, padCount, samplerSamples, quantized, regionEnd, tidyFolders,
   type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
-  type Send, routingProblem,
+  type Send, routingProblem, drumSound, samplerSound,
 } from './model.ts';
 import { chainOf, classicChain, clampParam, instanceType, masterSpec, maxChain, maxSends, trackSpec } from '../audio/params.ts';
 
@@ -52,7 +52,10 @@ export type Command =
   | { type: 'addSample'; sample: Omit<SampleInfo, 'id'> }
   | { type: 'updateSample'; id: number; name: string }
   | { type: 'removeSample'; id: number }
-  | { type: 'setSampler'; id: number; values: SamplerValues };
+  | { type: 'setSampler'; id: number; values: SamplerValues }
+  // Between the 808 kit and a sampler, for changing a drum track's kit. Notes
+  // move to the pitches that play the same drums (old pitch -> new).
+  | { type: 'setTrackKind'; id: number; kind: 'drums' | 'sampler'; pitches?: Record<number, number> };
 
 export class CommandError extends Error {}
 
@@ -457,6 +460,17 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         if (t.kind !== 'sampler') throw new CommandError('Not a sampler track');
         return { ...t, sampler: cleanSampler(song, { ...(t.sampler ?? newSampler()), ...cmd.values }) };
       });
+    case 'setTrackKind':
+      return mapTrack(song, cmd.id, t => {
+        if (![t.kind, cmd.kind].every(k => k === 'drums' || k === 'sampler')) throw new CommandError('Only drum and sampler tracks can swap kits');
+        const { sampler, ...rest } = t;
+        const to = (p: number) => clamp(Math.round(finite(cmd.pitches?.[p] ?? p, 'pitch')), 0, 127);
+        return {
+          ...rest, kind: cmd.kind, sound: cmd.kind === 'drums' ? drumSound : samplerSound,
+          ...(cmd.kind === 'sampler' ? { sampler: sampler ?? newSampler() } : {}),
+          regions: t.regions.map(r => ({ ...r, notes: sortNotes(r.notes.map(n => ({ ...n, pitch: to(n.pitch) }))) })),
+        };
+      });
   }
 }
 
@@ -525,7 +539,9 @@ function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
       const max = own === undefined ? frames : sampleOf(song, own).frames;
       const start = pos(s.start, 'slice start', max), end = pos(s.end, 'slice end', max);
       const env = { attack: opt(s.attack, 'attack', 0, 10), decay: opt(s.decay, 'decay', 0.001, 20), sustain: opt(s.sustain, 'sustain', 0, 1), release: opt(s.release, 'release', 0.003, 20) };
+      const name = typeof s.name === 'string' ? s.name.trim().slice(0, 24) : '';
       return {
+        ...(name ? { name } : {}),
         start: Math.min(start, end), end: Math.max(start, end),
         ...(s.pitch ? { pitch: clamp(finite(s.pitch, 'pitch'), -48, 48) } : {}),
         ...(s.gainDb ? { gainDb: clamp(finite(s.gainDb, 'gain'), -60, 24) } : {}),

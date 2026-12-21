@@ -2,6 +2,7 @@
 // with the ruler (loop range, markers, playhead) above.
 import { h } from '../dom';
 import { icon } from './icons';
+import { kitItems, kitName, newKitTrack } from './kits';
 import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
 import { trackColors, soundOf, type AppState } from './state';
 import type { Recorder } from '../recorder';
@@ -77,6 +78,7 @@ export class Arrange {
       contextMenu(r.left, r.bottom + 4, [
         { label: 'Instrument track', hint: 'FM sound', action: () => this.addTrack() },
         { label: 'Drum track', hint: '808 kit', action: () => this.addDrumTrack() },
+        { label: 'Drum track with a kit…', hint: 'recorded, machine, 8-bit', action: () => void this.addKitTrack(r.left, r.bottom + 4) },
         { label: 'Sampler track', hint: 'chop or pitch a sample', action: () => this.addSamplerTrack() },
         { label: 'Audio track', hint: 'recordings, files', action: () => this.addAudioTrack() },
         { label: 'Bus track', hint: 'tracks play or send into it', action: () => this.addBusTrack() },
@@ -213,17 +215,15 @@ export class Arrange {
   }
 
   // A drum track starts with a one-bar, 16-step pattern open in the step grid.
-  addDrumTrack() {
+  addDrumTrack() { void newKitTrack(this.state, this.selectedIndex() + 1 || undefined); }
+
+  // The same with a kit picked first.
+  private async addKitTrack(x: number, y: number) {
     const s = this.state;
-    s.history.begin('New drum track');
-    const id = s.do({ type: 'addTrack', sound: drumSound, kind: 'drums', name: 'Drums', index: this.selectedIndex() + 1 || undefined });
-    if (id === undefined) { s.history.cancel(); return; }
-    const bar = s.barBeats;
-    const start = Math.floor(s.playhead / bar) * bar;
-    const region = s.do({ type: 'addRegion', trackId: id, region: { start, length: bar, name: 'Beat' } });
-    s.history.commit();
-    s.selectTrack(id);
-    if (region !== undefined) s.openEditor(region);
+    contextMenu(x, y, await kitItems(s, null, async (name, job) => {
+      try { await newKitTrack(s, this.selectedIndex() + 1 || undefined, job); }
+      catch (err) { s.toast(`Could not load ${name}: ${(err as Error).message}`); }
+    }));
   }
 
   addSamplerTrack() {
@@ -1290,7 +1290,8 @@ class TrackHeader {
     this.stripe.style.background = trackColors[t.id % trackColors.length];
     if (this.name.textContent !== t.name) this.name.textContent = t.name;
     const sample = t.sampler && this.state.song.samples.find(x => x.id === t.sampler!.sample);
-    const soundText = t.kind === 'sampler' ? `${t.sampler?.mode === 'classic' ? 'Sampler' : 'Chop'} · ${sample?.name ?? 'no sample'}`
+    const kit = t.kind === 'sampler' ? kitName(this.state.song, t) : null;
+    const soundText = kit ? `Kit · ${kit}` : t.kind === 'sampler' ? `${t.sampler?.mode === 'classic' ? 'Sampler' : 'Chop'} · ${sample?.name ?? (t.sampler?.slices.some(x => x.sample !== undefined) ? 'a sample per pad' : 'no sample')}`
       : t.kind === 'audio' ? `Audio · ${t.regions.length} clip${t.regions.length === 1 ? '' : 's'}`
       : t.kind === 'bus' ? busText(this.state.song, t)
       : t.sound.engine === 'clean' ? `${t.sound.name} · Clean` : t.sound.name;

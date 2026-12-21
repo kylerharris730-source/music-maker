@@ -156,5 +156,6 @@ export function describe(cmd: Command): string {
     case 'updateSample': return 'Rename sample';
     case 'removeSample': return 'Remove sample';
     case 'setSampler': return 'Sampler settings';
+    case 'setTrackKind': return 'Change kit';
   }
 }

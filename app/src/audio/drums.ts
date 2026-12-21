@@ -1,6 +1,8 @@
 // The 808 kit's drums and the notes that play them (General MIDI layout), as
 // the engine has them (engine/src/drums.cpp). A test checks the two agree.
 
+import { padCount, padNote, type Note, type SampleInfo, type SamplerSettings, type Track } from '../song/model.ts';
+
 export interface DrumPart { part: number; name: string; short: string; note: number; notes: number[] }
 
 // Engine order: kick, snare, three toms, rim, clap, cowbell, cymbal, open hat, closed hat.
@@ -25,6 +27,75 @@ export const drumRows = [0, 1, 6, 5, 10, 9, 8, 2, 3, 4, 7].map(i => drumParts[i]
 const byNote = new Map<number, DrumPart>();
 for (const d of drumParts) for (const n of d.notes) byNote.set(n, d);
 export function drumForNote(note: number): DrumPart | null { return byNote.get(note) ?? null; }
+
+// ---- step-grid rows -----------------------------------------------------------
+
+export interface StepRow { name: string; note: number; notes: number[]; pad?: number }
+
+// Names to pick from for a pad.
+export const drumNames = ['Kick', 'Snare', 'Clap', 'Rim', 'Closed hat', 'Open hat', 'Pedal hat', 'Crash', 'Ride', 'Low tom', 'Mid tom', 'High tom',
+  'Cowbell', 'Shaker', 'Tambourine', 'Conga', 'Bongo', 'Snap', 'Perc', 'Vocal', 'FX'];
+
+const hasSound = (s: SamplerSettings, i: number) => !!s.slices[i] && s.slices[i].end - s.slices[i].start >= 2;
+
+// What a pad is called: its own name, else its own sample's, else its number.
+export function padName(s: SamplerSettings | undefined, i: number, samples: SampleInfo[]): string {
+  const x = s?.slices[i];
+  const own = x?.sample !== undefined ? samples.find(y => y.id === x.sample)?.name : undefined;
+  return x?.name ?? own ?? `Pad ${i + 1}`;
+}
+
+// The 808 kit, and a sampler chopped onto pads, can be edited in steps.
+export const canStep = (t: Track | null | undefined): boolean => t?.kind === 'drums' || (t?.kind === 'sampler' && t.sampler?.mode === 'chop');
+
+// Whether a track's regions open in the step grid: as last chosen, else the
+// 808 kit and samplers with named pads (a kit) do, and other chops, which may
+// be melodies, open in the piano roll.
+export function usesSteps(t: Track | null | undefined, chosen: Record<number, boolean> | undefined): boolean {
+  if (!t || !canStep(t)) return false;
+  return chosen?.[t.id] ?? (t.kind === 'drums' || !!t.sampler?.slices.some(x => x.name));
+}
+
+// Top to bottom. A sampler shows the pads that have a sound, and any others
+// with notes in the region; while no pad has a sound, all of them (notes alone
+// must not narrow the grid to the rows they are on).
+export function stepRows(t: Track, notes: Note[], samples: SampleInfo[]): StepRow[] {
+  if (t.kind === 'drums') return drumRows.map(d => ({ name: d.name, note: d.note, notes: d.notes }));
+  const played = new Set(notes.map(n => n.pitch));
+  const all = Array.from({ length: padCount }, (_, i) => ({ name: padName(t.sampler, i, samples), note: padNote + i, notes: [padNote + i], pad: i }));
+  const sounds = (r: { pad: number }) => !!t.sampler && hasSound(t.sampler, r.pad);
+  return all.some(sounds) ? all.filter(r => sounds(r) || played.has(r.note)) : all;
+}
+
+// ---- swapping kits --------------------------------------------------------------
+
+// Every premade kit has its drums on the same pads: the 808's eleven in the
+// step grid's order, then five more. So a beat keeps its drums when its kit changes.
+export const kitPads = [...drumRows.map(d => d.name === 'Cymbal' ? 'Crash' : d.name), 'Kick 2', 'Snare 2', 'Ride', 'Shaker', 'Tambourine'];
+const extraPads = [0, 1, 8, 10, 6];        // on the 808: the part that plays pads 12-16
+
+const roles: [RegExp, number][] = [[/kick|bass drum|^bd/, 0], [/snare|^sd/, 1], [/clap|snap/, 2], [/rim|stick/, 3], [/open.*hat|^oh/, 5], [/hat|^hh|^ch\b/, 4],
+  [/crash|cymbal/, 6], [/low tom|floor/, 7], [/high tom/, 9], [/tom/, 8], [/cowbell/, 10], [/ride/, 13], [/shaker/, 14], [/tamb/, 15]];
+// The kit pad for a drum called this, if the name says.
+export function padForName(name: string): number | null {
+  const n = name.trim().toLowerCase();
+  const exact = kitPads.findIndex(k => k.toLowerCase() === n);
+  return exact >= 0 ? exact : roles.find(([re]) => re.test(n))?.[1] ?? null;
+}
+
+// Where a track's notes go when it takes a premade kit, or the 808: its pads
+// by their names if they have them, else by position.
+export function pitchesToKit(t: Track): Record<number, number> {
+  if (t.kind === 'drums') return Object.fromEntries(drumRows.flatMap((d, pad) => d.notes.map(n => [n, padNote + pad])));
+  return Object.fromEntries((t.sampler?.slices ?? []).map((x, i) => [padNote + i, padNote + ((x.name ? padForName(x.name) : null) ?? i)]));
+}
+export function pitchesTo808(t: Track): Record<number, number> {
+  const to = pitchesToKit(t);
+  return Object.fromEntries(Array.from({ length: padCount }, (_, i) => {
+    const pad = (to[padNote + i] ?? padNote + i) - padNote;
+    return [padNote + i, pad < drumRows.length ? drumRows[pad].note : drumParts[extraPads[pad - drumRows.length]].note];
+  }));
+}
 
 // A drum control as the engine describes it.
 export interface DrumParam { part: number; index: number; name: string; max: number; def: number; options: string[] | null }

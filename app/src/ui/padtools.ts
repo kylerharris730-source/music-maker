@@ -7,6 +7,7 @@ import { renderSong, stemSong } from '../audio/render.ts';
 import { readSampleWav, sampleRate, samples, wavBytes, type SampleAudio } from '../audio/samples.ts';
 import { exportRange } from './export';
 import { audioSound, beatsPerBar, findTrack, padCount, padNote, samplerSamples, samplerSound, secondsToBeats, type SamplerSettings, type Song } from '../song/model.ts';
+import { pitchesToKit } from '../audio/drums.ts';
 import type { Command } from '../song/commands.ts';
 import type { AppState } from './state';
 
@@ -179,6 +180,11 @@ export async function loadKit(st: AppState, samplerId: number, name: string) {
   const h = st.history;
   h.begin(`Load kit ${name}`);
   try {
+    const track = findTrack(h.song, samplerId);
+    if (track?.kind === 'drums') {
+      h.do({ type: 'setTrackKind', id: samplerId, kind: 'sampler', pitches: pitchesToKit(track) });
+      h.setView({ steps: { ...h.song.view.steps, [samplerId]: true } });
+    }
     const ids = adds.map(a => h.do(a)!);
     const k = json.sampler;
     const map = (i: number) => ids[i];

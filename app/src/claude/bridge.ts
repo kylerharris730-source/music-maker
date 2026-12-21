@@ -17,7 +17,9 @@ import { measureSong } from '../audio/measure.ts';
 import { listen } from './listen.ts';
 import { songEnd } from '../audio/render.ts';
 import { classicChain, effectPresets, fxTypes, masterParams, maxChain, maxSends, mixParams, trackParams } from '../audio/params.ts';
-import { drumParts, kickPresets, kitPart } from '../audio/drums.ts';
+import { kitPads, padName, drumParts, kickPresets, kitPart } from '../audio/drums.ts';
+import { drumKits } from '../audio/drumkits.ts';
+import { kitName, use808, useKit } from '../ui/kits';
 import { exportToGame } from '../ui/export';
 import type { Session } from '../ui/songs';
 import { files } from '../storage';
@@ -136,7 +138,7 @@ export class ClaudeBridge {
     return {
       mode: s.mode, sample: info ? `${info.id} “${info.name}”` : null,
       ...(s.mode === 'chop'
-        ? { pads: s.slices.map((x, i) => `${i + 1} (${pitchName(padNote + i)}): ${this.secs(x.start)}-${this.secs(x.end)}s${x.pitch ? ` ${x.pitch > 0 ? '+' : ''}${x.pitch}st` : ''}${x.gainDb ? ` ${x.gainDb}dB` : ''}${x.reverse ? ' rev' : ''}`), oneShot: s.oneShot, choke: s.choke }
+        ? { pads: s.slices.map((x, i) => `${i + 1} (${pitchName(padNote + i)})${x.name || x.sample !== undefined ? ` ${padName(s, i, this.song.samples)}` : ''}: ${this.secs(x.start)}-${this.secs(x.end)}s${x.pitch ? ` ${x.pitch > 0 ? '+' : ''}${x.pitch}st` : ''}${x.gainDb ? ` ${x.gainDb}dB` : ''}${x.reverse ? ' rev' : ''}`), oneShot: s.oneShot, choke: s.choke }
         : { start_s: this.secs(s.start), end_s: this.secs(s.end), root: pitchName(s.root), tune: s.tune, loop: s.loop ? `${this.secs(s.loopStart)}-${this.secs(s.loopEnd)}s` : false, reverse: s.reverse, choke: s.choke }),
       gainDb: s.gainDb, envelope: { attack: s.attack, decay: s.decay, sustain: s.sustain, release: s.release },
     };
@@ -157,6 +159,7 @@ export class ClaudeBridge {
         id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}),
         sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
         ...(t.chain ? { chain: t.chain } : {}), ...(t.output !== undefined ? { output: t.output } : {}), ...(t.sends ? { sends: t.sends } : {}),
+        ...(t.kind === 'sampler' && kitName(song, t) ? { kitName: kitName(song, t) } : {}),
         ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
         volumeDb: t.volumeDb, pan: t.pan, ...(t.mute ? { mute: true } : {}), ...(t.solo ? { solo: true } : {}),
         ...(Object.keys(t.fx).length ? { fx: t.fx } : {}), ...(t.kind === 'drums' && Object.keys(t.kit).length ? { kit: t.kit } : {}),
@@ -323,7 +326,7 @@ export class ClaudeBridge {
           + 'setControls{regionId,kind:sustain|bend|mod,from,to,points:[{beat,value}]}, setTrackParams{id,values:{key:value|null},reset?}, '
           + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation{id,param,points:[{beat,value}],on?}, removeAutomation{id,param}. '
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
-          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
+          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{name? (what the pad is, e.g. "Kick": shown in the step grid),start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
           + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. The samples tool reports a recording\'s tempo and key. '
           + '"$n" in a later command stands for the id command n created.',
@@ -416,6 +419,26 @@ export class ClaudeBridge {
           strongest16_s: top.map(h => Math.round(h.seconds * 1000) / 1000),
           note: 'Seconds are from the sample start. strength is relative to the strongest hit here (1).',
         };
+      }
+      if (action === 'kits') {
+        return { kits: [{ id: '808', name: '808 kit', about: 'the synth kit of a drum track' }, ...(await drumKits()).map(k => ({ id: k.id, name: k.name, about: k.hint }))],
+          pads: kitPads.map((n, i) => `${pitchName(padNote + i)} ${n}`) };
+      }
+      if (action === 'kit') {
+        const want = String(a.kit ?? '').toLowerCase();
+        const kit = (await drumKits()).find(k => k.id === want || k.name.toLowerCase() === want);
+        const is808 = want === '808' || want === '808 kit';
+        if (!kit && !is808) throw new Error(`No kit ${JSON.stringify(a.kit)}. List them with action "kits"`);
+        let id: number;
+        if (a.track !== undefined) id = this.track(a.track).id;
+        else id = this.step(`new drum track`, run => run({ type: 'addTrack', kind: 'drums', sound: drumSound, name: a.name ?? 'Drums' }))[0]!;
+        const kind = findTrack(this.song, id)!.kind;
+        if (kind !== 'drums' && kind !== 'sampler') throw new Error('A kit goes on a drum or sampler track');
+        if (kit) await useKit(st, id, kit, `Claude: kit ${kit.name}`); else use808(st, id, 'Claude: 808 kit');
+        const t = findTrack(this.song, id)!;
+        st.selectTrack(id);
+        return { track: { id, name: t.name, kind: t.kind }, ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
+          note: 'Notes already on the track moved to the same drums of the new kit. Read them again before editing them.', undo: st.history.undoLabel };
       }
       if (action === 'chop') {
         const t = this.track(a.track);

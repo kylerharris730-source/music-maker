@@ -346,8 +346,12 @@ dialog .row.end button, dialog .row button { display: inline-flex; align-items: 
 .kit-knobs { display: flex; flex-wrap: wrap; gap: 2px; max-width: 280px; }
 .kit-knobs .knob { width: 54px; }
 .grid-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
-.grid-wrap { min-height: 0; padding: 8px 10px; }
-.step-grid { width: 100%; height: 100%; display: block; cursor: pointer; }
+.grid-wrap { min-height: 0; margin: 6px 0 0 10px; overflow-x: scroll; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.grid-space { min-width: 100%; }
+.step-grid { position: sticky; left: 0; top: 0; display: block; cursor: pointer; touch-action: none; }
+.segmented[hidden] { display: none; }
+.grid-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kit-button { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps-input { width: 52px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
 
 /* Automation */
@@ -438,6 +442,8 @@ dialog.export h2 { margin: 0; font-size: 18px; }
 .pad.down { background: var(--pad); }
 .pad.down .pad-number { color: #0d0e10; }
 .pad-number { position: absolute; left: 6px; top: 4px; font-weight: 600; font-size: 13px; }
+.pad-name { position: absolute; left: 4px; right: 4px; top: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; text-align: center; }
+.pad-name-field { width: 120px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 .pad-key { position: absolute; right: 6px; bottom: 4px; font: 10px/1 ui-monospace, Consolas, monospace; color: var(--faint); }
 .mic-controls { display: inline-flex; align-items: center; gap: 6px; }
 .mic-input { max-width: 170px; }

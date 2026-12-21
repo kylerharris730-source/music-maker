@@ -95,11 +95,13 @@ export const tools = [
       + '"analyze": a sample\'s (or a stretch\'s, start_s/end_s) peak and RMS level, pitch, tempo, spectral balance and every hit (onset) with its strength. '
       + '"picture": an image you can look at: kind "spectrogram" (default) or "waveform" of a sample or stretch; track: a chop sampler track to draw its slice lines. '
       + '"chop": set a chop sampler track\'s 16 pads: how "hits" (default, the strongest hits) or "even" (count slices), or at_s: a list of start times in seconds; start_s/end_s limit it to a stretch. '
+      + '"kits": the premade drum kits. "kit": put one (kit: its id, or "808") on a drum or sampler track, or a new one if no track is given; the beat on it keeps its drums. '
       + 'Pads play from notes C4 (pad 1) to D#5 (pad 16): write them with write_part on the sampler track. Fine changes (pitch, gain, reverse per pad; classic root, loop, envelope) go through edit setSampler (see controls).',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { enum: ['list', 'browse', 'import', 'analyze', 'picture', 'chop'] },
+        action: { enum: ['list', 'browse', 'import', 'analyze', 'picture', 'chop', 'kits', 'kit'] },
+        kit: { type: 'string', description: 'A kit id from action "kits", or "808"' },
         sample: { type: ['string', 'integer'], description: 'Sample id or name' },
         path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } }, folder: { type: 'string' },
         to: { enum: ['audio', 'sampler', 'pool'] }, mode: { enum: ['chop', 'classic'] },

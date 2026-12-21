@@ -16,6 +16,7 @@ import { KeyboardPanel, SoundPanel } from './ui/panels';
 import { buildDemo } from './song/demo.ts';
 import { EffectsPanel, BusPanel, MixerPanel } from './ui/effects';
 import { KitPanel, StepGrid } from './ui/drums';
+import { usesSteps } from './audio/drums.ts';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
 import { updatesButton, showWhatsNew } from './ui/updates';
@@ -193,10 +194,7 @@ async function boot() {
   // Bottom panel with tabs. The editor and sound tabs show what suits the track:
   // piano roll or step grid, FM sound or drum kit.
   type Panel = Song['view']['panel'];
-  const drumsShown = () => {
-    const editing = state.editingRegion;
-    return (editing ? editing.track : state.selectedTrack)?.kind === 'drums';
-  };
+  const stepsShown = () => usesSteps(state.editingRegion?.track, state.song.view.steps);
   const soundPanelFor = () => {
     const kind = state.selectedTrack?.kind;
     if (kind === 'bus') { busPanel.update(); return busPanel.element; }
@@ -206,7 +204,7 @@ async function boot() {
     switch (key) {
       case 'editor': {
         const kind = state.editingRegion?.track.kind;
-        return kind === 'drums' ? grid.element : kind === 'audio' ? audioPanel.element : roll.element;
+        return stepsShown() ? grid.element : kind === 'audio' ? audioPanel.element : roll.element;
       }
       case 'keyboard': return keyboard.element;
       case 'sound': return soundPanelFor();
@@ -216,7 +214,7 @@ async function boot() {
     }
   };
   const tabNames: Record<Panel, () => string> = {
-    editor: () => drumsShown() && state.editingRegion ? 'Step grid' : state.editingRegion?.track.kind === 'audio' ? 'Clip' : 'Piano roll',
+    editor: () => stepsShown() ? 'Step grid' : state.editingRegion?.track.kind === 'audio' ? 'Clip' : 'Piano roll',
     keyboard: () => 'Keyboard',
     sound: () => ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound', bus: 'Bus' })[state.selectedTrack?.kind ?? 'instrument'],
     effects: () => 'Effects', mixer: () => 'Mixer', automation: () => 'Automation',
@@ -265,7 +263,7 @@ async function boot() {
     if (shownPanel !== el) {
       shownPanel = el;
       panelBody.replaceChildren(el);
-      if (el === roll.element) roll.draw();
+      if (el === roll.element) roll.refresh();
       if (el === grid.element) grid.update();
       if (el === kitPanel.element) kitPanel.update();
       if (el === automation.element) automation.update();
@@ -328,7 +326,7 @@ async function boot() {
         arrange.follow(beat);
         arrange.draw();
         const panel = state.song.view.panel;
-        if (panel === 'editor') { roll.draw(); grid.draw(); }
+        if (panel === 'editor') { if (stepsShown()) grid.tick(); else roll.draw(); }
         if (panel === 'effects') effectsPanel.tick();
         if (panel === 'mixer') mixer.tick();
         if (panel === 'automation') automation.tick();

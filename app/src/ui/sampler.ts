@@ -11,6 +11,8 @@ import { clipPart } from '../audio/warp.ts';
 import { WarpStrip, followTempo, recordingOf, setClipBpm } from './warp';
 import { chopToMidi, loadKit, padToOwnTrack, resampleIntoSampler, saveKit, sliceDragType } from './padtools';
 import { files } from '../storage';
+import { kitButton } from './kits';
+import { drumNames, padName } from '../audio/drums.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
 import { guessTempo, keyOf, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
 import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
@@ -174,7 +176,7 @@ export class SamplerPanel {
     if (!t) return;
     const s = this.settings;
     const pad = s.slices[this.selectedPad];
-    const padKey = pad ? `${pad.filter}:${pad.choke}:${pad.sample}:${pad.attack !== undefined || pad.decay !== undefined || pad.release !== undefined}:${pad.end - pad.start < 2}` : '';
+    const padKey = pad ? `${pad.filter}:${pad.choke}:${pad.sample}:${pad.attack !== undefined || pad.decay !== undefined || pad.release !== undefined}:${pad.end - pad.start < 2}:${pad.name}` : '';
     const key = `${t.id}:${s.mode}:${s.sample}:${this.selectedPad}:${this.view}:${this.state.song.samples.length}:${s.slices.length}:${s.oneShot}:${s.choke}:${s.loop}:${s.reverse}:${!!this.audio}:${padKey}:${JSON.stringify(s.zones ?? [])}`;
     if (key !== this.built) { this.built = key; this.build(); }
     else for (const c of this.controls) c.update();
@@ -243,17 +245,20 @@ export class SamplerPanel {
         { label: 'Load a kit…', action: () => void this.loadKit(more) },
       ]);
     });
+    const kits = kitButton(st, () => this.track);
+    kits.update();
     this.head.replaceChildren(
       h('div.row', {}, h('div.segmented', { role: 'group', 'aria-label': 'Sampler mode' }, ...modes),
-        sampleSelect, open, this.mic.element, more),
+        s.mode === 'chop' ? kits.element : null, sampleSelect, open, this.mic.element, more),
       h('div.row', {},
         info ? h('span.muted-text', {}, `${(info.frames / sampleRate).toFixed(2)} s · ${info.channels === 2 ? 'stereo' : 'mono'}${info.source ? ` · ${info.source}` : ''}`) : null,
         h('div.segmented', { role: 'group', 'aria-label': 'View' }, ...views),
         h('button.small.quiet', { title: 'Show the whole sample (Ctrl+wheel zooms)', onclick: () => { this.range = null; this.redraw(); } }, 'Fit')));
 
     const audio = this.audio;
+    const ownSamples = s.mode === 'chop' && s.slices.some(x => x.sample !== undefined);
     this.empty.replaceChildren(...(audio ? [] : [h('p', {}, s.sample === null
-      ? 'Open a file, drop one here, record, or choose a sample. Right-click a clip on the timeline to chop it.'
+      ? ownSamples ? 'Each pad plays a sample of its own: press one to hear it, and change it below. Open a file here to chop it across the pads instead.' : 'Open a file, drop one here, record, or choose a sample. Right-click a clip on the timeline to chop it.'
       : samples.missing.has(this.state.song.samples.find(x => x.id === s.sample)?.file ?? '') ? 'This sample’s file is missing from the song folder.' : 'Loading the sample…')]));
     this.empty.hidden = !!audio;
 
@@ -312,7 +317,7 @@ export class SamplerPanel {
       drag.addEventListener('dragstart', e => { e.dataTransfer?.setData(sliceDragType, JSON.stringify({ track: t.id, pad })); e.dataTransfer!.effectAllowed = 'copy'; });
       const padEnv = (k: 'attack' | 'decay' | 'release', sp: ParamSpec) => knob(sp, () => (slice()?.[k] ?? this.settings[k]) * 1000, v => putSlice({ [k]: v / 1000 }));
       groups.push(h('div.sampler-group', {},
-        h('div.caption', {}, `Pad ${pad + 1}${empty ? ' (empty)' : ''}`),
+        h('div.row', {}, h('span.caption', {}, `Pad ${pad + 1}${empty ? ' (empty)' : ''}`), empty ? null : this.nameField(pad)),
         h('div.knobs', {},
           knob(specs.padPitch, () => slice()?.pitch ?? 0, v => putSlice({ pitch: Math.round(v) })),
           knob(specs.padGain, () => slice()?.gainDb ?? 0, v => putSlice({ gainDb: v })),
@@ -351,7 +356,7 @@ export class SamplerPanel {
     this.pads.hidden = s.mode !== 'chop';
     this.pads.replaceChildren(...Array.from({ length: padCount }, (_, i) => {
       const b = h('button.pad', { dataset: { pad: String(i) }, title: `Pad ${i + 1}: note ${noteName(padNote + i)}, key ${padKeys[i]}` },
-        h('span.pad-number', {}, String(i + 1)), h('span.pad-key', {}, padKeys[i]));
+        h('span.pad-number', {}, String(i + 1)), h('span.pad-key', {}, padKeys[i]), h('span.pad-name'));
       b.style.setProperty('--pad', padColors[i]);
       b.addEventListener('pointerdown', e => {
         e.preventDefault();
@@ -365,17 +370,38 @@ export class SamplerPanel {
       b.addEventListener('contextmenu', e => {
         e.preventDefault();
         contextMenu(e.clientX, e.clientY, [
+          { label: 'Name this pad…', disabled: !this.settings.slices[i], action: () => {
+            editInPlace(b, this.settings.slices[i]?.name ?? '', name => { if (name !== null) this.namePad(i, name); });
+          } },
           { label: 'Load a file into this pad…', action: () => void this.loadIntoPad(i) },
           { label: 'Move to its own track', disabled: !this.settings.slices[i], action: () => padToOwnTrack(st, t.id, i) },
-          { label: 'Clear this pad', disabled: !this.settings.slices[i], action: () => {
-            const slices = [...this.settings.slices];
-            slices.splice(i, 1);
-            this.set({ slices }, 'Clear pad');
-          } },
+          { label: 'Clear this pad', disabled: !this.settings.slices[i], action: () => this.clearPad(i) },
         ]);
       });
       return b;
     }));
+  }
+
+  // The others stay on their pads, so the notes that play them still do.
+  private clearPad(pad: number) {
+    const slices = this.settings.slices.map((x, i) => i === pad ? { start: 0, end: 0 } : x);
+    while (slices.length && slices[slices.length - 1].end - slices[slices.length - 1].start < 2) slices.pop();
+    this.set({ slices }, 'Clear pad');
+  }
+
+  private namePad(pad: number, name: string) {
+    const old = this.settings.slices[pad];
+    if (!old || (old.name ?? '') === name.trim()) return;
+    this.set({ slices: this.settings.slices.map((x, i) => i === pad ? { ...x, name: name.trim() || undefined } : x) }, 'Name pad');
+  }
+
+  // Type a name, or pick a common one.
+  private nameField(pad: number): HTMLElement {
+    const input = h('input.pad-name-field', { type: 'text', maxlength: '24', list: 'drum-names', spellcheck: 'false', value: this.settings.slices[pad]?.name ?? '',
+      placeholder: padName(this.settings, pad, this.state.song.samples), 'aria-label': `Name of pad ${pad + 1}`, title: 'What this pad is: shown in the step grid and the piano roll' }) as HTMLInputElement;
+    input.addEventListener('change', () => this.namePad(pad, input.value));
+    input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') input.blur(); });
+    return h('span', {}, input, h('datalist', { id: 'drum-names' }, ...drumNames.map(n => h('option', { value: n }))));
   }
 
   // ---- several samples ------------------------------------------------------------
@@ -396,7 +422,7 @@ export class SamplerPanel {
       const id = h.do(add)!;
       const slices = [...(findTrack(st.song, t.id)?.sampler?.slices ?? [])];
       while (slices.length < pad) slices.push({ start: 0, end: 0 });
-      slices[pad] = { ...(slices[pad] ?? {}), start: 0, end: audio.frames, sample: id };
+      slices[pad] = { ...(slices[pad] ?? {}), name: undefined, start: 0, end: audio.frames, sample: id };
       h.do({ type: 'setSampler', id: t.id, values: { mode: 'chop', slices } });
       h.commit();
       this.selectPad(pad);
@@ -499,6 +525,8 @@ export class SamplerPanel {
     this.pads.querySelectorAll<HTMLElement>('.pad').forEach((b, i) => {
       b.classList.toggle('empty', !s.slices[i] || s.slices[i].end - s.slices[i].start < 2);
       b.classList.toggle('selected', i === this.selectedPad);
+      const name = s.slices[i]?.name ?? '', label = b.querySelector('.pad-name')!;
+      if (label.textContent !== name) label.textContent = name;
       b.classList.toggle('down', this.lit.has(padNote + i));
     });
   }
@@ -741,11 +769,14 @@ export class SamplerPanel {
       // Empty space: in chop mode a click starts a new slice there, if a pad is free.
       if (this.settings.mode === 'chop') {
         const s = this.settings;
-        if (s.slices.length >= padCount) { this.state.toast('All 16 pads are used: clear one first'); return; }
+        const empty = s.slices.findIndex(x => x.end - x.start < 2);
+        const pad = empty >= 0 ? empty : s.slices.length;
+        if (pad >= padCount) { this.state.toast('All 16 pads are used: clear one first'); return; }
         const f = this.zeroNear(this.frameOf(x, g.w, g.a, g.b), e.shiftKey);
-        const next = s.slices.map(x => x.start).filter(x => x > f).sort((p, q) => p - q)[0] ?? this.audio!.frames;
-        const slices = [...s.slices, { start: f, end: next }];
-        this.selectedPad = slices.length - 1;
+        const next = s.slices.filter(x => x.sample === undefined && x.end - x.start >= 2).map(x => x.start).filter(x => x > f).sort((p, q) => p - q)[0] ?? this.audio!.frames;
+        const slices = [...s.slices];
+        slices[pad] = { start: f, end: next };
+        this.selectedPad = pad;
         this.set({ slices }, 'Add slice');
       }
     });
@@ -805,9 +836,7 @@ export class SamplerPanel {
     }, { passive: false });
     c.addEventListener('keydown', e => {
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.settings.mode === 'chop' && this.settings.slices[this.selectedPad]) {
-        const slices = [...this.settings.slices];
-        slices.splice(this.selectedPad, 1);
-        this.set({ slices }, 'Clear pad');
+        this.clearPad(this.selectedPad);
         e.preventDefault();
         e.stopPropagation();
       }

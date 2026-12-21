@@ -92,11 +92,12 @@ export class Sampling {
     return { channels, frames: buf.length };
   }
 
-  // Writes the audio into the song folder; returns the command that adds it to the song.
-  async store(audio: SampleAudio, name: string, source?: string): Promise<Command> {
+  // Writes the audio into the song folder; returns the command that adds it to
+  // the song. A premade kit's file has a name of its own, the same in every song.
+  async store(audio: SampleAudio, name: string, source?: string, as?: string): Promise<Command> {
     const id = this.session.id;
     if (!id) throw new Error('No song is open');
-    const file = sampleFileName(name);
+    const file = as ?? sampleFileName(name);
     await files.writeSample(id, file, wavBytes(audio));
     samples.set(file, audio);
     return { type: 'addSample', sample: { name: name.slice(0, 60), file, frames: audio.frames, channels: audio.channels.length, ...(source ? { source } : {}) } };

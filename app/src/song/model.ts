@@ -121,6 +121,7 @@ export interface SampleInfo {
 
 // One of a chop sampler's 16 pads: a stretch of the sample, in frames.
 export interface Slice {
+  name?: string;       // what it is: "Kick"; absent: its own sample's name, or the pad's number
   start: number;
   end: number;
   pitch?: number;      // semitones
@@ -255,6 +256,7 @@ export interface SongView {
   folded: number[];          // folders shown closed
   rollZoom: number;          // pixels per beat in the piano roll
   rollPitch: number;         // the pitch at the piano roll's vertical centre
+  steps?: Record<number, boolean>;   // track id -> its regions open in the step grid (true) or the piano roll; absent: whichever suits it
 }
 
 export interface Song {
