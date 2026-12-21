@@ -1,0 +1,408 @@
+{
+ "kits": [
+  {
+   "id": "rock",
+   "name": "Rock room",
+   "hint": "big recorded kit",
+   "version": 1,
+   "gainDb": -4.7,
+   "hits": [
+    {
+     "pad": 0,
+     "file": "01.flac"
+    },
+    {
+     "pad": 1,
+     "file": "02.flac"
+    },
+    {
+     "pad": 2,
+     "name": "Rimshot",
+     "file": "03.flac"
+    },
+    {
+     "pad": 3,
+     "name": "Side stick",
+     "file": "04.flac"
+    },
+    {
+     "pad": 4,
+     "file": "05.flac"
+    },
+    {
+     "pad": 5,
+     "file": "06.flac"
+    },
+    {
+     "pad": 6,
+     "file": "07.flac"
+    },
+    {
+     "pad": 7,
+     "file": "08.flac"
+    },
+    {
+     "pad": 8,
+     "file": "09.flac"
+    },
+    {
+     "pad": 9,
+     "file": "10.flac"
+    },
+    {
+     "pad": 10,
+     "name": "Ride bell",
+     "file": "11.flac"
+    },
+    {
+     "pad": 11,
+     "file": "12.flac"
+    },
+    {
+     "pad": 12,
+     "file": "13.flac"
+    },
+    {
+     "pad": 13,
+     "file": "14.flac"
+    },
+    {
+     "pad": 14,
+     "name": "Half-open hat",
+     "file": "15.flac"
+    },
+    {
+     "pad": 15,
+     "name": "Hat splash",
+     "file": "16.flac"
+    }
+   ]
+  },
+  {
+   "id": "jazz",
+   "name": "Jazz club",
+   "hint": "recorded with sticks, natural",
+   "version": 1,
+   "gainDb": -9.5,
+   "hits": [
+    {
+     "pad": 0,
+     "file": "01.flac"
+    },
+    {
+     "pad": 1,
+     "file": "02.flac"
+    },
+    {
+     "pad": 2,
+     "name": "Rimshot",
+     "file": "03.flac"
+    },
+    {
+     "pad": 3,
+     "name": "Cross-stick",
+     "file": "04.flac"
+    },
+    {
+     "pad": 4,
+     "file": "05.flac"
+    },
+    {
+     "pad": 5,
+     "file": "06.flac"
+    },
+    {
+     "pad": 6,
+     "file": "07.flac"
+    },
+    {
+     "pad": 7,
+     "file": "08.flac"
+    },
+    {
+     "pad": 8,
+     "name": "Low tom rim",
+     "file": "09.flac"
+    },
+    {
+     "pad": 9,
+     "file": "10.flac"
+    },
+    {
+     "pad": 10,
+     "name": "Ride bell",
+     "file": "11.flac"
+    },
+    {
+     "pad": 11,
+     "file": "12.flac"
+    },
+    {
+     "pad": 12,
+     "name": "Snare flam",
+     "file": "13.flac"
+    },
+    {
+     "pad": 13,
+     "file": "14.flac"
+    },
+    {
+     "pad": 14,
+     "name": "Pedal hat",
+     "file": "15.flac"
+    },
+    {
+     "pad": 15,
+     "name": "Hat splash",
+     "file": "16.flac"
+    }
+   ]
+  },
+  {
+   "id": "vintage",
+   "name": "Old tape jazz",
+   "hint": "the same drums through a lo-fi mic",
+   "version": 1,
+   "gainDb": -7.9,
+   "hits": [
+    {
+     "pad": 0,
+     "file": "01.flac"
+    },
+    {
+     "pad": 1,
+     "file": "02.flac"
+    },
+    {
+     "pad": 2,
+     "name": "Rimshot",
+     "file": "03.flac"
+    },
+    {
+     "pad": 3,
+     "name": "Cross-stick",
+     "file": "04.flac"
+    },
+    {
+     "pad": 4,
+     "file": "05.flac"
+    },
+    {
+     "pad": 5,
+     "file": "06.flac"
+    },
+    {
+     "pad": 6,
+     "file": "07.flac"
+    },
+    {
+     "pad": 7,
+     "file": "08.flac"
+    },
+    {
+     "pad": 8,
+     "name": "Low tom rim",
+     "file": "09.flac"
+    },
+    {
+     "pad": 9,
+     "file": "10.flac"
+    },
+    {
+     "pad": 10,
+     "name": "Ride bell",
+     "file": "11.flac"
+    },
+    {
+     "pad": 11,
+     "file": "12.flac"
+    },
+    {
+     "pad": 12,
+     "name": "Snare flam",
+     "file": "13.flac"
+    },
+    {
+     "pad": 13,
+     "file": "14.flac"
+    },
+    {
+     "pad": 14,
+     "name": "Pedal hat",
+     "file": "15.flac"
+    },
+    {
+     "pad": 15,
+     "name": "Hat splash",
+     "file": "16.flac"
+    }
+   ]
+  },
+  {
+   "id": "garage",
+   "name": "Small garage",
+   "hint": "dry and close, a bit trashy",
+   "version": 1,
+   "gainDb": -4.9,
+   "hits": [
+    {
+     "pad": 0,
+     "file": "01.flac"
+    },
+    {
+     "pad": 1,
+     "file": "02.flac"
+    },
+    {
+     "pad": 2,
+     "name": "Snare edge",
+     "file": "03.flac"
+    },
+    {
+     "pad": 3,
+     "name": "Foot hat",
+     "file": "04.flac"
+    },
+    {
+     "pad": 4,
+     "file": "05.flac"
+    },
+    {
+     "pad": 5,
+     "file": "06.flac"
+    },
+    {
+     "pad": 6,
+     "file": "07.flac"
+    },
+    {
+     "pad": 7,
+     "file": "08.flac"
+    },
+    {
+     "pad": 8,
+     "file": "09.flac"
+    },
+    {
+     "pad": 9,
+     "file": "10.flac"
+    },
+    {
+     "pad": 10,
+     "file": "11.flac"
+    },
+    {
+     "pad": 11,
+     "name": "Buzzy kick",
+     "file": "12.flac"
+    },
+    {
+     "pad": 12,
+     "name": "Cajon",
+     "file": "13.flac"
+    },
+    {
+     "pad": 13,
+     "file": "14.flac"
+    },
+    {
+     "pad": 14,
+     "name": "Broken crash",
+     "file": "15.flac"
+    },
+    {
+     "pad": 15,
+     "name": "Splash",
+     "file": "16.flac"
+    }
+   ]
+  },
+  {
+   "id": "hands",
+   "name": "Hand drums",
+   "hint": "djembe, congas, bongos, shakers",
+   "version": 1,
+   "gainDb": -6.5,
+   "hits": [
+    {
+     "pad": 0,
+     "name": "Cajon low",
+     "file": "01.flac"
+    },
+    {
+     "pad": 1,
+     "name": "Djembe",
+     "file": "02.flac"
+    },
+    {
+     "pad": 2,
+     "name": "Darbouka",
+     "file": "03.flac"
+    },
+    {
+     "pad": 3,
+     "name": "Claves",
+     "file": "04.flac"
+    },
+    {
+     "pad": 4,
+     "name": "Shaker",
+     "file": "05.flac"
+    },
+    {
+     "pad": 5,
+     "name": "Shaker back",
+     "file": "06.flac"
+    },
+    {
+     "pad": 6,
+     "name": "Triangle",
+     "file": "07.flac"
+    },
+    {
+     "pad": 7,
+     "name": "Tumba",
+     "file": "08.flac"
+    },
+    {
+     "pad": 8,
+     "name": "Low conga",
+     "file": "09.flac"
+    },
+    {
+     "pad": 9,
+     "name": "High conga",
+     "file": "10.flac"
+    },
+    {
+     "pad": 10,
+     "file": "11.flac"
+    },
+    {
+     "pad": 11,
+     "name": "Low bongo",
+     "file": "12.flac"
+    },
+    {
+     "pad": 12,
+     "name": "High bongo",
+     "file": "13.flac"
+    },
+    {
+     "pad": 13,
+     "name": "Agogo",
+     "file": "14.flac"
+    },
+    {
+     "pad": 14,
+     "name": "Cabasa",
+     "file": "15.flac"
+    },
+    {
+     "pad": 15,
+     "file": "16.flac"
+    }
+   ]
+  }
+ ]
+}

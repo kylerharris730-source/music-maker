@@ -451,6 +451,27 @@ searchable command palette.
   adds delay yet), the other new effects (multiband, de-esser, gate…) and
   reference-track comparison.
 
+### Drums, after 0.4
+
+- Done: the step grid has square steps, zooms (Ctrl+wheel, or Fit) and
+  scrolls both ways, up to 1024 steps, with the song's bar numbers on top and
+  the drums' names always in view. It turns the page while playing.
+- Done: a sampler in chop mode can use the step grid too. Steps / Piano roll
+  switches either way for any drum track, and each track remembers it.
+- Done: pads have names, shown in the grid, on the piano roll's keys and on
+  the pads. Clearing a pad leaves the others where they are.
+- Done: kits. A drum track can swap between the 808, four kits made in code
+  (House machine, Trap, Dusty sampler, 8-bit) and kits you saved; the beat
+  moves to the same drums of the new kit.
+- Done: five recorded kits (Rock room, Jazz club, Old tape jazz, Small
+  garage, Hand drums) from CC0 libraries: Virtuosity Drums, Big Rusty Drums
+  and Swirly Drums. scripts/build-kits.mjs makes them (4.8 MB, committed);
+  credits are in app/public/kits/CREDITS.md. Every kit is level with the 808.
+  The vintage drum machine samples found online carry no clear licence, so
+  none is used.
+- Later, perhaps: several velocities and takes per drum in a kit, and
+  hearing a kit before choosing it.
+
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
 fades, crossfades and automation that follows regions.

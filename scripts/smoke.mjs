@@ -58,6 +58,13 @@ async function claudeRun() {
   check(after.tracks.length === 6 && !after.tracks.some(t => t.name === 'Claude part'), 'one undo removes all of it');
   const bad = await callApp('write_part', { track: 'Nobody', notes: [] }).then(() => null, e => e.message);
   check(/No track/.test(bad ?? ''), `a bad call gets a readable error: ${bad}`);
+  // A recorded kit is read from the app's own files and written into the song.
+  const kit = await callApp('samples', { action: 'kit', kit: 'rock', track: 'Drums' });
+  const kitted = await callApp('analyze', { start_bar: 5, end_bar: 8 });
+  check(kit.track.kind === 'sampler' && kit.sampler.pads.length === 16 && kitted.audio.integratedLufs > -30, `the drums take a recorded kit (${kit.undo}, ${kitted.audio.integratedLufs} LUFS)`);
+  await callApp('undo', {});
+  const back = await callApp('song', {});
+  check(back.tracks.find(t => t.name === 'Drums').kind === 'drums' && !back.samples, 'and undo brings the 808 back');
   const measured = await callApp('analyze', { start_bar: 5, end_bar: 12 });
   check(measured.audio.integratedLufs > -30 && measured.audio.clippedSamples === 0, `analyze measures it: ${measured.audio.integratedLufs} LUFS, ${measured.clashes.count} clashes`);
   const exported = await callApp('export_game', { track: 'boss', start_bar: 1, end_bar: 4 });
