@@ -3,6 +3,16 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.4.0
+
+- Effects in any order: drag an effect by its title to move it, add more with + Effect, and use the same effect twice on a track. Older songs sound the same.
+- Bus tracks: play several tracks into one bus with its own effects and fader. Make one from + Track, a track's Output menu, or a folder's menu.
+- Sends: up to four per track, before or after the fader. A new return with a reverb takes one click.
+- Sidechain: a compressor can duck a track under another, such as the bass under the kick. The mixer shows how much each track is being turned down.
+- Parametric EQ: six bands on a curve you drag, with the track's live sound behind it.
+- New effects: a Reverb for any track, and a Utility with gain, stereo width, phase invert and mono bass.
+- Stems include the effects of the buses their tracks play into.
+
 ## 0.3.0
 
 - Audio clips follow the song tempo: tick Follow tempo in the Audio panel. Beats mode keeps drums and loops tight; Tones mode keeps held notes and vocals at their pitch.
