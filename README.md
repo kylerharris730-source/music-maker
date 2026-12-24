@@ -82,6 +82,18 @@ diff or back up. Every time a song is opened, its previous file is copied to
 - **Recording:** R records on the selected track, with a one-bar count-in and
   metronome if they are on. With the loop on, each pass layers into the same
   region. Notes are timed by what you heard, so audio delay does not make them late.
+  **Capture** (Shift+R) gets back what you just played without recording.
+- **The ruler:** drag the top strip for the loop. Right-click for tempo changes,
+  time signatures, markers and empty bars. The bottom strip holds sections:
+  double-click to name one, drag it to move everything in it (Alt: a copy).
+- **Linked copies:** Ctrl+Alt+drag. A change to one changes them all.
+- **Piano roll tools:** humanize, strum, legato, arpeggiate, chords and
+  grooves are under **Tools**; **Ghosts** shows other tracks' notes. Right-click
+  a note for its chance of playing and quick repeats. Regions selected
+  together in the timeline are edited together.
+- **Automation:** right-click any knob to automate it, or press the Write
+  button and move it while the song plays. Drag the dot in the middle of a
+  line to bend it. The Song tab has the tempo and the master.
 
 ## Drums
 
@@ -198,10 +210,13 @@ the call (`app/src/claude/bridge.ts`).
 | Tab (hold) | Sustain pedal |
 | Space | Play / stop |
 | R | Record / stop |
+| Shift+R | Capture what was just played |
 | Enter | Back to the start (or the loop start) |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Delete | Delete selected regions or notes |
 | Ctrl+C, X, V, D | Copy, cut, paste at the playhead, duplicate |
+| Ctrl+Shift+D | Linked copy of the selected regions |
+| Ctrl+J | Merge the selected regions, or write out a looped one |
 | Ctrl+T | Split regions at the playhead |
 | Ctrl+A | Select all (regions or notes, whichever panel you clicked last) |
 | Arrows (piano roll) | Transpose (Shift: octave), move by the snap (Shift: bar) |
@@ -216,7 +231,8 @@ Letters always play notes, as in GarageBand's Musical Typing, so shortcuts
 use the keys the piano does not.
 
 MIDI keyboards are picked up when plugged in: notes, sustain, mod wheel, pitch
-bend and program change.
+bend and program change. Right-click a knob on screen to set a hardware knob for
+it; a track's ⋯ menu has a MIDI output for playing an external synth.
 
 **Engine** (in the Sound tab) switches a track's arithmetic. *FM-1* follows
 the FM-1's published synth, 14-bit, with a little grit. *Clean* is Google

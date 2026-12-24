@@ -3,6 +3,20 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.5.0
+
+- Sections: name stretches of the song on the ruler, then drag them to reorder, copy or delete them with everything in them. Insert or cut empty bars across the whole song.
+- Tempo and time-signature changes anywhere in a song, as jumps or smooth glides. Right-click the ruler, or draw the tempo in the Automation panel's Song tab.
+- Automation: several lanes at once, curved lines, and lanes for the master and for instrument settings. Press the Write button and move a knob while the song plays to record it. Lanes can follow regions when they move.
+- Linked copies (Ctrl+Shift+D, or Ctrl+Alt-drag): change one and they all change. Merge regions with Ctrl+J.
+- An overview of the whole song above the timeline, a snap setting of its own, colours for tracks, regions and sections, and a height for each track.
+- Piano roll: other tracks' notes as ghosts behind yours, several regions edited together, chord names along the top, and a Tools menu with humanize, strum, legato, an arpeggiator, chords, chord progressions and grooves.
+- Notes can have a chance of playing and quick repeats: right-click a note or a step, or draw the Chance lane.
+- Grooves: a set of built-in ones, or take the feel of any part or recording and use it on another.
+- Capture (Shift+R): puts what you just played into the song, even though you were not recording.
+- Right-click a knob to set a hardware MIDI knob for it. A track can play an external synth through a MIDI output.
+- Drums: the step grid has square steps, zooms and scrolls, and works for chopped samplers too. Pads have names. Nine new drum kits, five of them recorded.
+
 ## 0.4.0
 
 - Effects in any order: drag an effect by its title to move it, add more with + Effect, and use the same effect twice on a track. Older songs sound the same.

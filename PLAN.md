@@ -472,6 +472,35 @@ searchable command palette.
 - Later, perhaps: several velocities and takes per drum in a kit, and
   hearing a kit before choosing it.
 
+### 0.5 progress
+
+- Done: a tempo map and time-signature changes. Tempos jump or glide; bars,
+  the metronome, exports, audio clips and stretching all follow them. Edit
+  them on the ruler (right-click) or draw them in Automation, Song.
+- Done: sections. A strip under the bar numbers names stretches of the song.
+  Moving, copying or deleting one takes its regions, automation, tempo and
+  markers along. Empty bars can be inserted, and the loop range cut out.
+- Done: automation. Lanes stack, lines bend, and the master and instrument
+  settings (FM voice, 808 kit, sampler envelope, glide) have lanes too. FM
+  voice lanes are heard from the next note on. The Write button records any
+  knob or fader moved while playing, and lets go when you do. "Follow regions"
+  takes the automation under a region along when it moves or is copied.
+- Done: linked copies, merging, writing out loops, colours, heights per
+  track, the overview strip, and snap apart from zoom.
+- Done: piano roll. Ghost notes, editing the selected regions together, chord
+  names per bar and for the chosen notes, and a Tools menu: humanize, strum,
+  legato, arpeggiate, chords on notes, chord progressions. Its settings are
+  seen and heard as they move, and are one undo step.
+- Done: note chance and repeats, in the piano roll and the step grid. Exports
+  always draw the same luck, so two exports of a song are the same file.
+- Done: grooves, built in or taken from a region's notes or a recording's
+  hits. Saved ones are kept on this computer; a song keeps the ones it uses.
+- Done: capture, MIDI learn and MIDI outputs. Learnt knobs are kept with the
+  song. MIDI in and out were tested without hardware: the events and bytes
+  are checked, but no real controller or synth has been connected yet.
+- Later, perhaps: MIDI clock to external synths, and humanize and arpeggio as
+  effects that leave the notes alone.
+
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
 fades, crossfades and automation that follows regions.
