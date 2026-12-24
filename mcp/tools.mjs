@@ -8,6 +8,8 @@ const note = {
     start: { type: 'number', description: 'Beats from the region start (a beat is a quarter note)' },
     length: { type: 'number', description: 'Beats' },
     velocity: { type: 'integer', description: '1-127, default 96' },
+    chance: { type: 'number', description: '0..1: how often it plays each time round (default: always)' },
+    ratchet: { type: 'integer', description: '2-8: plays as that many quick repeats' },
   },
   required: ['pitch', 'start', 'length'],
 };
@@ -15,7 +17,7 @@ const note = {
 export const tools = [
   {
     name: 'song',
-    description: 'Read the song open in Music Maker: tempo, time signature, key, markers, every track (sound, mixer, effects, regions with note counts and ranges), and the chord heard in each bar. Start here. Times are beats (quarter notes) from the song start; bar 1 starts at beat 0.',
+    description: 'Read the song open in Music Maker: tempo and time signature (and their changes), sections, key, markers, every track (sound, mixer, effects, regions with note counts and ranges), and the chord heard in each bar. Start here. Times are beats (quarter notes) from the song start; bar 1 starts at beat 0.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -42,7 +44,7 @@ export const tools = [
         loop_length: { type: 'number', description: 'Repeat the notes every this many beats across the region' },
         name: { type: 'string', description: 'Region name' },
         notes: { type: 'array', items: note },
-        quantize: { type: 'object', properties: { grid: { type: 'number' }, strength: { type: 'number' }, swing: { type: 'number' } } },
+        quantize: { type: 'object', properties: { grid: { type: 'number' }, strength: { type: 'number' }, swing: { type: 'number' }, groove: { type: 'object', description: 'See controls, grooves' }, grooveAmount: { type: 'number' } } },
         replace: { type: 'boolean' },
         label: { type: 'string', description: 'What this step does, shown in Undo ("Claude: …")' },
       },
@@ -68,7 +70,7 @@ export const tools = [
   },
   {
     name: 'controls',
-    description: 'Every setting you can change: track mixer and effect keys with ranges (for setTrackParams and setAutomation), effect presets, master settings (reverb, limiter, gain), the 808 drum notes, drum settings and kick presets (for setDrum), and the list of edit commands.',
+    description: 'Every setting you can change: track mixer and effect keys with ranges (for setTrackParams and setAutomation), effect presets, master settings (reverb, limiter, gain), automation of any setting including the instruments\' and the master\'s, tempo and time-signature changes, sections, grooves, the 808 drum notes, drum settings and kick presets (for setDrum), and the list of edit commands.',
     inputSchema: { type: 'object', properties: {} },
   },
   {

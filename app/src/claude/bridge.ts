@@ -8,8 +8,10 @@
 import type { AppState } from '../ui/state';
 import { soundOf } from '../ui/state';
 import type { Sound } from '../library';
-import type { Command } from '../song/commands.ts';
-import { audioSound, beatsPerBar, drumSound, findRegion, findTrack, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
+import type { Command, NoteInput } from '../song/commands.ts';
+import { barAt, barCeil, barNumber, barStart, signatureAt, tempoAt } from '../song/tempo.ts';
+import { builtInGrooves } from '../song/tools.ts';
+import { audioSound, drumSound, findRegion, findTrack, linkedWith, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
 import { balance, keyOf, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
 import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, pitchName } from '../song/analysis.ts';
@@ -48,13 +50,19 @@ export class ClaudeBridge {
 
   // ---- helpers ------------------------------------------------------------------------
 
-  private bar() { return beatsPerBar(this.song); }
-  private where(beat: number) {
-    const bar = this.bar();
-    const b = Math.floor(beat / bar + 1e-9);
-    const within = Math.round((beat - b * bar) * 1000) / 1000;
-    return within ? `bar ${b + 1} + ${within} beats` : `bar ${b + 1}`;
+  // The beat a bar starts on: 1-based, parts of a bar allowed, any time signatures on the way.
+  private beatOfBar(bar: unknown): number {
+    const n = Number(bar) - 1;
+    if (!Number.isFinite(n)) throw new Error(`${JSON.stringify(bar)} is not a bar number`);
+    return barStart(this.song, Math.max(0, n));
   }
+  private where(beat: number) {
+    const b = barAt(this.song, beat);
+    const within = Math.round((beat - b.start) * 1000) / 1000;
+    return within ? `bar ${b.index + 1} + ${within} beats` : `bar ${b.index + 1}`;
+  }
+  // From a beat to a beat, as "1-8": its first and last bar.
+  private bars(from: number, to: number) { return `${+(barNumber(this.song, from) + 1).toFixed(3)}-${+barNumber(this.song, to).toFixed(3)}`; }
 
   private track(ref: unknown): Track {
     const song = this.song;
@@ -80,7 +88,7 @@ export class ClaudeBridge {
   // Start of a part: start (beats) or bar (1-based), plus beat within the bar.
   private startOf(a: Args): number {
     if (a.start !== undefined) return Number(a.start);
-    if (a.bar !== undefined) return (Number(a.bar) - 1) * this.bar() + Number(a.beat ?? 0);
+    if (a.bar !== undefined) return this.beatOfBar(a.bar) + Number(a.beat ?? 0);
     return 0;
   }
 
@@ -100,14 +108,17 @@ export class ClaudeBridge {
     return created;
   }
 
-  private notesIn(list: Args[]): { pitch: number; start: number; length: number; velocity: number }[] {
+  private notesIn(list: Args[]): NoteInput[] {
     if (!Array.isArray(list)) throw new Error('notes must be a list of { pitch, start, length, velocity? }');
     return list.map((n, i) => {
       const start = Number(n.start), length = Number(n.length ?? n.len ?? n.duration);
       if (!Number.isFinite(start) || start < 0) throw new Error(`Note ${i}: start must be a number of beats from the region's start`);
       if (!Number.isFinite(length) || length <= 0) throw new Error(`Note ${i}: length must be a positive number of beats`);
       const velocity = n.velocity === undefined ? 96 : Math.round(Number(n.velocity));
-      return { pitch: parsePitch(n.pitch ?? n.note), start, length, velocity: Math.max(1, Math.min(127, velocity)) };
+      return {
+        pitch: parsePitch(n.pitch ?? n.note), start, length, velocity: Math.max(1, Math.min(127, velocity)),
+        ...(n.chance !== undefined ? { chance: Number(n.chance) } : {}), ...(n.ratchet !== undefined ? { ratchet: Number(n.ratchet) } : {}),
+      };
     });
   }
 
@@ -145,18 +156,21 @@ export class ClaudeBridge {
   }
 
   private summary(song: Song) {
-    const bar = beatsPerBar(song);
     const notes = heardNotes(song);
     const key = detectKey(notes);
     const chords = chordsByBar(song, notes);
     return {
-      title: song.title, tempo: song.tempo, timeSignature: song.timeSignature.join('/'), beatsPerBar: bar,
-      lengthBars: songEnd(song) / bar, key: key?.name ?? null,
-      loop: song.loop.on ? { bars: `${+(song.loop.start / bar + 1).toFixed(3)}-${+(song.loop.end / bar).toFixed(3)}`, start: song.loop.start, end: song.loop.end } : 'off',
+      title: song.title, tempo: song.tempo, timeSignature: song.timeSignature.join('/'), beatsPerBar: barAt(song, 0).length,
+      ...(song.tempoMap?.length ? { tempoChanges: song.tempoMap.map(p => ({ ...p, at: this.where(p.beat) })) } : {}),
+      ...(song.signatures?.length ? { timeSignatureChanges: song.signatures.map(p => ({ beat: p.beat, timeSignature: p.timeSignature.join('/'), at: this.where(p.beat) })) } : {}),
+      ...(song.sections?.length ? { sections: song.sections.map(s => ({ ...s, bars: this.bars(s.start, s.start + s.length) })) } : {}),
+      lengthBars: +barNumber(song, songEnd(song)).toFixed(3), key: key?.name ?? null,
+      loop: song.loop.on ? { bars: this.bars(song.loop.start, song.loop.end), start: song.loop.start, end: song.loop.end } : 'off',
       markers: song.markers.map(m => ({ id: m.id, name: m.name, beat: m.beat, at: this.where(m.beat) })),
       master: song.master,
+      ...(song.automation?.length ? { masterAutomation: song.automation.map(l => `${l.param} (${l.points.length} points${l.on ? '' : ', off'})`) } : {}),
       tracks: song.tracks.map(t => ({
-        id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}),
+        id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}), ...(t.color ? { color: t.color } : {}), ...(t.midiOut ? { midiOut: t.midiOut } : {}),
         sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
         ...(t.chain ? { chain: t.chain } : {}), ...(t.output !== undefined ? { output: t.output } : {}), ...(t.sends ? { sends: t.sends } : {}),
         ...(t.kind === 'sampler' && kitName(song, t) ? { kitName: kitName(song, t) } : {}),
@@ -168,8 +182,8 @@ export class ClaudeBridge {
           const pitches = r.notes.map(n => n.pitch);
           return {
             id: r.id, name: r.name || undefined, start: r.start, length: r.length, ...(r.loopLength < r.length ? { loopLength: r.loopLength } : {}),
-            bars: `${+(r.start / bar + 1).toFixed(3)}-${+(regionEnd(r) / bar).toFixed(3)}`,
-            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), ...(r.audio.bpm !== undefined ? { bpm: r.audio.bpm, stretch: r.audio.stretch ?? 'beats', ...(r.audio.warp?.length ? { warp: r.audio.warp } : {}) } : {}), ...(r.audio.pitch ? { pitch: r.audio.pitch } : {}), seconds: Math.round(clipSourceTime(song, r.audio, r.length) * 1000 - r.audio.offset * 1000) / 1000 } } : { notes: r.notes.length }),
+            bars: this.bars(r.start, regionEnd(r)), ...(r.link !== undefined ? { link: r.link } : {}), ...(r.color ? { color: r.color } : {}),
+            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), ...(r.audio.bpm !== undefined ? { bpm: r.audio.bpm, stretch: r.audio.stretch ?? 'beats', ...(r.audio.warp?.length ? { warp: r.audio.warp } : {}) } : {}), ...(r.audio.pitch ? { pitch: r.audio.pitch } : {}), seconds: Math.round(clipSourceTime(song, r.audio, r.length, r.start) * 1000 - r.audio.offset * 1000) / 1000 } } : { notes: r.notes.length }),
             ...(pitches.length ? { range: `${pitchName(Math.min(...pitches))}-${pitchName(Math.max(...pitches))}` } : {}),
           };
         }),
@@ -195,18 +209,19 @@ export class ClaudeBridge {
       const r = found.region;
       return {
         region: r.id, track: found.track.name, start: r.start, length: r.length, loopLength: r.loopLength, quantize: r.quantize,
-        notes: r.notes.map(n => ({ id: n.id, pitch: pitchName(n.pitch), start: n.start, length: n.length, velocity: n.velocity })),
+        notes: r.notes.map(n => ({ id: n.id, pitch: pitchName(n.pitch), start: n.start, length: n.length, velocity: n.velocity, ...(n.chance !== undefined ? { chance: n.chance } : {}), ...(n.ratchet ? { ratchet: n.ratchet } : {}) })),
+        ...(r.link !== undefined ? { linkedWith: linkedWith(this.song, r).filter(x => x !== r).map(x => x.id), link: 'These regions share these notes: a change here changes them all. unlinkRegions gives this one its own.' } : {}),
         ...(r.controls.length ? { controls: r.controls } : {}),
         units: 'note start is in beats from the region start',
       };
     },
 
     write_part(this: ClaudeBridge, a: Args) {
-      const bar = this.bar();
       const notes = this.notesIn(a.notes ?? []);
       const start = this.startOf(a);
+      const bar = barAt(this.song, start).length;
       const last = Math.max(0, ...notes.map(n => n.start + n.length));
-      const length = a.length !== undefined ? Number(a.length) : a.bars !== undefined ? Number(a.bars) * bar : Math.max(bar, Math.ceil(last / bar - 1e-9) * bar);
+      const length = a.length !== undefined ? Number(a.length) : a.bars !== undefined ? this.beatOfBar(barNumber(this.song, start) + 1 + Number(a.bars)) - start : Math.max(bar, barCeil(this.song, start + last - 1e-9) - start);
       if (!(length > 0)) throw new Error('length must be positive');
       let trackId: number | undefined;
       const label = a.label ?? '';
@@ -317,14 +332,23 @@ export class ClaudeBridge {
           })),
           kickPresets: kickPresets.map(p => ({ name: p.name, hint: p.hint, kit: Object.fromEntries(p.values.map((v, i) => [`0.${i}`, v])) })),
         },
+        automation: 'setAutomation{id,param,points:[{beat,value,curve?}],on?} moves a setting over the song: any track setting above by its key, volume, pan, send<n>, and settings of the instrument: '
+          + 'voice.<field> on FM tracks (voice.op1.level … voice.op6.level, voice.feedback, voice.lfoSpeed and so on; heard from the next note on), "kit.<part>.<n>" on 808 tracks, sampler.attack|decay|sustain|release (ms, sustain 0..1) on samplers, and glide. '
+          + 'id null with master.gain, reverb.* or limiter.* moves the master\'s. curve bends the line from that point to the next: 0 straight, above 0 most of the move comes late, below 0 early (-1..1). Points on one beat make a jump.',
+        songStructure: 'setTempoMap{points:[{beat,bpm,glide?}]} gives every tempo change after the start (setSong tempo is the one at the start); glide:true moves evenly to that tempo from the change before, for an accelerando or a ritardando. An empty list clears them. '
+          + 'setSignature{beat,timeSignature:[n,d]|null} changes the time signature from a bar line on (null: takes that change out). '
+          + 'addSection{start,length,name,color?} names a stretch of the song; updateSection{id,props:{name,color,start,length}}; moveSection{id,to} moves everything in it and closes the gap; copySection{id,to?,linked?}; removeSection{id,contents?} (contents:true cuts its music out as well). '
+          + 'insertTime{at,length} opens empty time in every track, removeTime{from,to} cuts it out: notes, automation, tempo, markers and the loop all move along.',
+        grooves: { about: 'quantize.groove on a region: {name, step (beats), timing:[beats early (-) or late (+) for each step], velocity:[times louder, each step]}, with quantize.grooveAmount 0..1; groove:null takes it off. The built-in ones:', list: builtInGrooves },
         commands: 'edit takes a list of these: setSong{tempo,timeSignature,title}, setLoop{on,start,end}, addMarker{beat,name}, updateMarker, removeMarker{id}, '
-          + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index,folder?}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange,folder (id, or null to take it out)}}, '
+          + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index,folder?}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange,folder (id, or null to take it out),color ("#rrggbb" or null),midiOut ({port,channel 1-16,local?} to play an external synth, or null)}}, '
           + 'addFolder{name,trackIds} (groups tracks; they gather where the first is), updateFolder{id,name}, removeFolder{id} (ungroups, keeps the tracks), '
-          + 'setTrackSound{id,soundName}, addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing}}}, '
-          + 'updateRegion{id,props:{name,start,length,loopLength,quantize,trackId}}, removeRegions{ids}, splitRegion{id,beat}, '
-          + 'addNotes{regionId,notes}, updateNotes{regionId,changes:[{id,pitch?,start?,length?,velocity?}]}, removeNotes{regionId,ids}, '
+          + 'setTrackSound{id,soundName}, addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing,groove?,grooveAmount?}}}, '
+          + 'updateRegion{id,props:{name,start,length,loopLength,quantize,trackId,color}}, removeRegions{ids}, splitRegion{id,beat}, '
+          + 'moveRegions{moves:[{id,start,trackId?}],automation?} and copyRegions{copies:[{id,start,trackId?}],linked?,automation?} (automation:true takes the lanes under them along; linked:true copies share their notes, so a later change to one changes them all; copies get ids in a row from the one created), unlinkRegions{ids}, mergeRegions{ids} (regions of one track into one; a looped region alone: its repeats written out), '
+          + 'addNotes{regionId,notes}, updateNotes{regionId,changes:[{id,pitch?,start?,length?,velocity?,chance?,ratchet?}]} (chance 0..1: how often the note plays each time round; ratchet 2-8: it plays as that many quick repeats), removeNotes{regionId,ids}, '
           + 'setControls{regionId,kind:sustain|bend|mod,from,to,points:[{beat,value}]}, setTrackParams{id,values:{key:value|null},reset?}, '
-          + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation{id,param,points:[{beat,value}],on?}, removeAutomation{id,param}. '
+          + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation (see automation), removeAutomation{id,param}, and those under songStructure. '
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
           + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{name? (what the pad is, e.g. "Kick": shown in the step grid),start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
@@ -340,13 +364,12 @@ export class ClaudeBridge {
 
     async analyze(this: ClaudeBridge, a: Args) {
       const song = this.song;
-      const bar = beatsPerBar(song);
-      const start = a.start_bar !== undefined ? (Number(a.start_bar) - 1) * bar : 0;
-      const end = a.end_bar !== undefined ? Number(a.end_bar) * bar : songEnd(song);
+      const start = a.start_bar !== undefined ? this.beatOfBar(a.start_bar) : 0;
+      const end = a.end_bar !== undefined ? this.beatOfBar(Number(a.end_bar) + 1) : songEnd(song);
       const notes = heardNotes(song).filter(n => n.end > start && n.start < end);
       const key = detectKey(notes);
       const out: Record<string, unknown> = {
-        range: `bars ${start / bar + 1}-${end / bar}`,
+        range: `bars ${this.bars(start, end)}`,
         key: key ? { name: key.name, confidence: key.confidence } : null,
         outOfKey: key ? outOfKey(song, key, notes) : [],
         clashes: findClashes(song, notes, Number(a.clashes ?? 20)),
@@ -471,13 +494,13 @@ export class ClaudeBridge {
     },
 
     transport(this: ClaudeBridge, a: Args) {
-      const s = this.state, bar = this.bar();
+      const s = this.state;
       if (a.loop === false) s.do({ type: 'setLoop', on: false }, 'Loop off');
-      else if (a.loop) s.do({ type: 'setLoop', on: true, start: (Number(a.loop.start_bar) - 1) * bar, end: Number(a.loop.end_bar) * bar }, 'Loop range');
-      if (a.bar !== undefined || a.beat !== undefined) s.setPlayhead(a.bar !== undefined ? (Number(a.bar) - 1) * bar : Number(a.beat));
+      else if (a.loop) s.do({ type: 'setLoop', on: true, start: this.beatOfBar(a.loop.start_bar), end: this.beatOfBar(Number(a.loop.end_bar) + 1) }, 'Loop range');
+      if (a.bar !== undefined || a.beat !== undefined) s.setPlayhead(a.bar !== undefined ? this.beatOfBar(a.bar) + Number(a.beat ?? 0) : Number(a.beat));
       if (a.action === 'play' && !s.engine.playing) s.play();
       if (a.action === 'stop' && s.engine.playing) s.stop();
-      return { playing: s.engine.playing, at: this.where(s.playhead), loop: s.song.loop };
+      return { playing: s.engine.playing, at: this.where(s.playhead), tempo: +tempoAt(s.song, s.playhead).toFixed(2), timeSignature: signatureAt(s.song, s.playhead).join('/'), loop: s.song.loop };
     },
 
     undo(this: ClaudeBridge, a: Args) {
@@ -509,12 +532,12 @@ export class ClaudeBridge {
     },
 
     async export_game(this: ClaudeBridge, a: Args) {
-      const song = this.song, bar = beatsPerBar(song);
+      const song = this.song;
       const range = a.start_bar !== undefined
-        ? { start: (Number(a.start_bar) - 1) * bar, end: Number(a.end_bar) * bar }
+        ? { start: this.beatOfBar(a.start_bar), end: this.beatOfBar(Number(a.end_bar) + 1) }
         : song.loop.on && song.loop.end > song.loop.start ? { start: song.loop.start, end: song.loop.end } : { start: 0, end: songEnd(song) };
       const out = await exportToGame(this.state, String(a.track ?? 'boss'), range);
-      return { ...out, range: `bars ${range.start / bar + 1}-${range.end / bar}`, note: out.replaced ? 'Written.' : out.written.length ? '' : 'The person declined to replace the track.' };
+      return { ...out, range: `bars ${this.bars(range.start, range.end)}`, note: out.replaced ? 'Written.' : out.written.length ? '' : 'The person declined to replace the track.' };
     },
   };
 }
