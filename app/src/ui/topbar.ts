@@ -4,11 +4,13 @@ import { icon } from './icons';
 import { editInPlace } from './inline';
 import type { AppState } from './state';
 import type { Meter } from '../engine';
+import { barAt, secondsAt, signatureAt, tempoAt } from '../song/tempo.ts';
 
 export interface TopBarActions {
   playStop(): void;
   record(): void;
   toStart(): void;
+  capture(): void;
   songs(): void;
   exportSong(): void;
   toggleLibrary(): void;
@@ -28,6 +30,7 @@ export class TopBar {
   private loop: HTMLButtonElement;
   private metronome: HTMLButtonElement;
   private countIn: HTMLButtonElement;
+  private write: HTMLButtonElement;
   private bars: HTMLElement;
   private time: HTMLElement;
   private tempo: HTMLInputElement;
@@ -74,12 +77,21 @@ export class TopBar {
     this.countIn = h('button.toggle.count-in', { title: 'Count in one bar before recording' }, '1 bar') as HTMLButtonElement;
     this.countIn.addEventListener('click', () => state.do({ type: 'setSong', countIn: !state.song.countIn }, 'Count-in'));
 
+    this.write = h('button.icon-button.toggle-icon', { title: 'Write automation: while the song plays, moving a knob or fader records it', 'aria-label': 'Write automation' }, icon('write')) as HTMLButtonElement;
+    this.write.addEventListener('click', () => { state.writing = !state.writing; if (!state.writing) state.writer.finish(); state.notify('transport'); });
+    const capture = h('button.icon-button', { title: 'Capture: put what you just played in the song, though you were not recording (Shift+R)', 'aria-label': 'Capture what was just played' }, icon('capture'));
+    capture.addEventListener('click', () => actions.capture());
+
     this.bars = h('span.lcd-bars');
     this.time = h('span.lcd-time');
     this.tempo = h('input.tempo', { type: 'number', min: '30', max: '300', step: '1', 'aria-label': 'Tempo in beats per minute' }) as HTMLInputElement;
     const setTempo = () => {
       const v = Number(this.tempo.value);
-      if (Number.isFinite(v) && v > 0) state.do({ type: 'setSong', tempo: v }, 'Tempo', 'tempo');
+      if (!Number.isFinite(v) || v <= 0) return;
+      // With tempo changes, the one that rules at the playhead.
+      const map = state.song.tempoMap ?? [], k = map.findLastIndex(p => p.beat <= Math.max(0, state.playhead) + 1e-6);
+      if (k < 0) state.do({ type: 'setSong', tempo: v }, 'Tempo', 'tempo');
+      else state.do({ type: 'setTempoMap', points: map.map((p, i) => i === k ? { ...p, bpm: v } : p) }, 'Tempo', 'tempo');
     };
     this.tempo.addEventListener('change', setTempo);
     this.tempo.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { setTempo(); this.tempo.blur(); } });
@@ -88,7 +100,9 @@ export class TopBar {
       ...signatures.map(([a, b]) => h('option', { value: `${a}/${b}` }, `${a}/${b}`))) as HTMLSelectElement;
     this.signature.addEventListener('change', () => {
       const [a, b] = this.signature.value.split('/').map(Number);
-      state.do({ type: 'setSong', timeSignature: [a, b] }, 'Time signature');
+      const at = state.song.signatures?.findLast(p => p.beat <= Math.max(0, state.playhead) + 1e-6);
+      if (at) state.do({ type: 'setSignature', beat: at.beat, timeSignature: [a, b] });
+      else state.do({ type: 'setSong', timeSignature: [a, b] }, 'Time signature');
     });
 
     this.library = h('button.library-button', { title: 'Show or hide the sound library (Ctrl+F searches it)' }, icon('library'), h('span.label', {}, 'Sounds')) as HTMLButtonElement;
@@ -122,7 +136,7 @@ export class TopBar {
       h('div.song-box', {}, songs, exportButton, h('div.song-name', {}, this.title, this.saveText)),
       this.library,
       h('div.group.undo-group', {}, this.undo, this.redo),
-      h('div.group.transport', {}, toStart, this.play, this.rec, this.loop, this.metronome, this.countIn),
+      h('div.group.transport', {}, toStart, this.play, this.rec, capture, this.write, this.loop, this.metronome, this.countIn),
       h('div.lcd', {}, h('div.lcd-pos', {}, this.bars, this.time),
         h('label.lcd-tempo', {}, this.tempo, h('span', {}, 'BPM')), this.signature),
       h('div.grow'),
@@ -152,25 +166,32 @@ export class TopBar {
     this.loop.setAttribute('aria-pressed', String(song.loop.on));
     this.metronome.setAttribute('aria-pressed', String(song.metronome));
     this.countIn.setAttribute('aria-pressed', String(song.countIn));
-    if (document.activeElement !== this.tempo) this.tempo.value = String(Math.round(song.tempo * 100) / 100);
-    this.signature.value = song.timeSignature.join('/');
+    this.write.setAttribute('aria-pressed', String(s.writing));
+    this.write.classList.toggle('on', s.writing);
+    const changes = !!song.tempoMap?.length;
+    this.tempo.title = changes ? 'The tempo at the playhead. The song’s tempo changes: see Automation, Song' : 'The song’s tempo';
+    this.signature.title = song.signatures?.length ? 'The time signature at the playhead' : 'The song’s time signature';
     this.tick();
   }
 
   // The position readout: bar.beat and minutes:seconds.
   tick() {
     const s = this.state;
-    const beat = s.playhead;
-    const bar = s.barBeats;
-    const unit = 4 / s.song.timeSignature[1];
-    const b = beat < 0 ? beat : beat + 1e-6;
-    const barNo = Math.floor(b / bar) + 1;
-    const beatNo = Math.floor((b - (barNo - 1) * bar) / unit) + 1;
-    const text = `${barNo}.${beatNo}`;
+    const beat = s.playhead, song = s.song;
+    const bar = barAt(song, beat);
+    const text = `${bar.index + 1}.${Math.floor((beat - bar.start) / bar.count + 1e-6) + 1}`;
     if (this.bars.textContent !== text) this.bars.textContent = text;
-    const secs = Math.max(0, beat) * 60 / s.song.tempo;
+    const secs = secondsAt(song, Math.max(0, beat));
     const t = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
     if (this.time.textContent !== t) this.time.textContent = t;
+    const bpm = String(Math.round(tempoAt(song, Math.max(0, beat)) * (song.tempoMap?.length ? 10 : 100)) / (song.tempoMap?.length ? 10 : 100));
+    if (document.activeElement !== this.tempo && this.tempo.value !== bpm) this.tempo.value = bpm;
+    const signature = signatureAt(song, Math.max(0, beat)).join('/');
+    if (this.signature.value !== signature) {
+      // One the list does not have, from a MIDI file or Claude.
+      if (![...this.signature.options].some(o => o.value === signature)) this.signature.append(h('option', { value: signature }, signature));
+      this.signature.value = signature;
+    }
   }
 
   meter(m: Meter, dropouts: number | null = null) {

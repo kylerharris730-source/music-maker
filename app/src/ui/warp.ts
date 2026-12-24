@@ -11,15 +11,16 @@ import { context2d, contextMenu, fitCanvas } from './inline';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { guessTempo, onsets } from '../audio/sampletools.ts';
 import { heardAudio, warps } from '../audio/warp.ts';
-import { beatsPerBar, clipBeatsAt, clipSourceTime, clipTimeToBeat, isStretched, type AudioClip, type Region, type Song, type WarpMarker } from '../song/model.ts';
+import { barsBetween, secondsBetween, tempoAt } from '../song/tempo.ts';
+import { clipBeatsAt, clipSourceTime, clipTimeToBeat, isStretched, type AudioClip, type Region, type Song, type WarpMarker } from '../song/model.ts';
 import type { AppState } from './state';
 
 // The clip with new timing, and the length that keeps it ending at the same point of the recording.
 function retimed(song: Song, r: Region, audio: Partial<AudioClip>): { length: number; audio: Partial<AudioClip> } {
   const old = r.audio!;
-  const end = clipSourceTime(song, old, r.length);
+  const end = clipSourceTime(song, old, r.length, r.start);
   const next: AudioClip = { ...old, ...audio };
-  const length = Math.max(1 / 16, clipBeatsAt(song, next, end));
+  const length = Math.max(1 / 16, clipBeatsAt(song, next, end, r.start));
   return { length, audio };
 }
 
@@ -36,8 +37,8 @@ export function followTempo(st: AppState, r: Region, on: boolean) {
   if (on) {
     const rec = recordingOf(st.song, r);
     const from = Math.round(r.audio.offset * sampleRate);
-    const to = rec?.audio ? Math.min(rec.audio.frames, from + Math.round(r.length * 60 / st.song.tempo * sampleRate)) : 0;
-    const bpm = (rec?.audio && to - from > sampleRate ? guessTempo(rec.audio, from, to) : null) ?? st.song.tempo;
+    const to = rec?.audio ? Math.min(rec.audio.frames, from + Math.round(secondsBetween(st.song, r.start, r.start + r.length) * sampleRate)) : 0;
+    const bpm = (rec?.audio && to - from > sampleRate ? guessTempo(rec.audio, from, to) : null) ?? tempoAt(st.song, r.start);
     const t = retimed(st.song, r, { bpm, warp: undefined });
     st.do({ type: 'updateRegion', id: r.id, props: { length: t.length, audio: t.audio } }, 'Follow tempo');
   } else {
@@ -72,13 +73,13 @@ export function lineUpHits(st: AppState, r: Region) {
   const rec = recordingOf(st.song, r);
   if (!r.audio || !rec?.audio) return;
   let audio = r.audio;
-  if (!isStretched(audio)) audio = { ...audio, bpm: st.song.tempo };
-  const end = clipSourceTime(st.song, audio, r.length);
+  if (!isStretched(audio)) audio = { ...audio, bpm: tempoAt(st.song, r.start) };
+  const end = clipSourceTime(st.song, audio, r.length, r.start);
   const startBeat = clipTimeToBeat(audio, audio.offset);
   const markers: WarpMarker[] = [{ time: audio.offset, beat: startBeat }];
   for (const t of hitsOf(rec.info.file)) {
     if (t <= audio.offset + 0.01 || t >= end) continue;
-    const songBeat = r.start + clipBeatsAt(st.song, audio, t);
+    const songBeat = r.start + clipBeatsAt(st.song, audio, t, r.start);
     const beat = Math.round(songBeat * 4) / 4 - r.start + startBeat;
     const last = markers[markers.length - 1];
     if (beat > last.beat + 1e-6 && t > last.time) markers.push({ time: t, beat });
@@ -168,9 +169,9 @@ export class WarpStrip {
     const i = this.markerAt(e.offsetX);
     if (i >= 0) { this.remove(r, i); return; }
     let c = r.audio;
-    if (!isStretched(c)) c = { ...c, bpm: st.song.tempo };
+    if (!isStretched(c)) c = { ...c, bpm: tempoAt(st.song, r.start) };
     const beats = this.beatsAt(e.offsetX, r);
-    const time = clipSourceTime(st.song, c, beats);
+    const time = clipSourceTime(st.song, c, beats, r.start);
     const startBeat = clipTimeToBeat(c, c.offset);
     const list = [...(c.warp ?? [])];
     if (!list.length) list.push({ time: c.offset, beat: startBeat });
@@ -207,28 +208,32 @@ export class WarpStrip {
     if (!r?.audio || r.length <= 0) return;
     const song = this.state.song;
     const c = r.audio;
-    const bar = beatsPerBar(song);
     // Beat grid: bars brighter, 16ths when there is room.
     const pxPerBeat = (w - 2 * this.pad) / r.length;
-    const step = pxPerBeat > 60 ? 0.25 : pxPerBeat > 14 ? 1 : bar;
-    for (let b = Math.ceil(r.start / step) * step; b <= r.start + r.length + 1e-9; b += step) {
-      const x = Math.round(this.xOf(b - r.start, r)) + 0.5;
-      const onBar = Math.abs(b / bar - Math.round(b / bar)) < 1e-6, onBeat = Math.abs(b - Math.round(b)) < 1e-6;
-      ctx.fillStyle = onBar ? 'rgba(255,255,255,0.22)' : onBeat ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)';
-      ctx.fillRect(x, 0, 1, hgt);
+    for (const bar of barsBetween(song, r.start, r.start + r.length + 1e-9)) {
+      const step = pxPerBeat > 60 ? 0.25 : pxPerBeat > 14 ? 1 : bar.length;
+      for (let at = 0; at < bar.length - 1e-9; at += step) {
+        const b = bar.start + at - r.start;
+        if (b < -1e-9 || b > r.length + 1e-9) continue;
+        ctx.fillStyle = !at ? 'rgba(255,255,255,0.22)' : Math.abs(at - Math.round(at)) < 1e-6 ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)';
+        ctx.fillRect(Math.round(this.xOf(b, r)) + 0.5, 0, 1, hgt);
+      }
     }
     // The clip as it plays.
-    const heard = heardAudio(song, c);
+    const heard = heardAudio(song, c, r);
     const mid = hgt / 2 + 4, span = hgt - 18;
     if (heard && samples.has(heard.file)) {
-      const framesPerPx = 60 / song.tempo * sampleRate / pxPerBeat;
+      // Through a tempo change the recording takes up more or less room from one pixel to the next.
+      const uneven = !!song.tempoMap?.length;
+      const frameAt = (px: number) => heard.from + secondsBetween(song, r.start, r.start + Math.max(0, px - this.pad) / pxPerBeat) * sampleRate;
+      const framesPerPx = Math.max(1e-6, (frameAt(w - this.pad) - heard.from) / (w - 2 * this.pad));
       const bucket = samples.bucketSize(framesPerPx);
       const peaks = samples.peaks(heard.file, framesPerPx)!;
       const gain = 10 ** (c.gainDb / 20);
       ctx.fillStyle = heard.pending ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.75)';
       for (let px = Math.floor(this.pad); px < w - this.pad; px++) {
-        const f0 = heard.from + (px - this.pad) * framesPerPx;
-        const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((f0 + framesPerPx) / bucket));
+        const f0 = uneven ? frameAt(px) : heard.from + (px - this.pad) * framesPerPx;
+        const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((uneven ? frameAt(px + 1) : f0 + framesPerPx) / bucket));
         if (b0 < 0) continue;
         if (b0 * 2 >= peaks.length) break;
         let lo = 0, hi = 0;
@@ -242,7 +247,7 @@ export class WarpStrip {
     if (rec?.audio) {
       ctx.fillStyle = 'rgba(120, 200, 255, 0.7)';
       for (const t of hitsOf(rec.info.file)) {
-        const b = clipBeatsAt(song, c, t);
+        const b = clipBeatsAt(song, c, t, r.start);
         if (b < 0 || b > r.length) continue;
         ctx.fillRect(Math.round(this.xOf(b, r)), 0, 1, 5);
       }

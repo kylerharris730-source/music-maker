@@ -15,10 +15,12 @@ import { kitButton } from './kits';
 import { drumNames, padName } from '../audio/drums.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
 import { guessTempo, keyOf, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
-import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, secondsToBeats, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
+import { beatsFor, secondsBetween } from '../song/tempo.ts';
+import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
+import { settingControl } from './moving';
 import type { AppState } from './state';
 
 // The typing keys that play pads 1-16 at the keyboard's home octave (A = C4).
@@ -184,6 +186,9 @@ export class SamplerPanel {
     this.redraw();
   }
 
+  // While the song plays, for an envelope with automation.
+  tick() { if (this.track?.automation.some(l => l.param.startsWith('sampler.'))) for (const c of this.controls) c.update(); }
+
   // ---- layout ---------------------------------------------------------------------
   private build() {
     const t = this.track!;
@@ -272,8 +277,14 @@ export class SamplerPanel {
       this.controls.push(c);
       return c.element;
     };
-    const envKnob = (k: 'attack' | 'decay' | 'sustain' | 'release') =>
-      knob(specs[k], () => inMs.has(k) ? this.settings[k] * 1000 : this.settings[k], v => ({ [k]: inMs.has(k) ? v / 1000 : v }));
+    const envKnob = (k: 'attack' | 'decay' | 'sustain' | 'release') => {
+      const c = settingControl(st, t.id, `sampler.${k}`, {
+        spec: specs[k], size: 40,
+        store: (v, gesture) => { gestureSeen = gesture; this.set({ [k]: inMs.has(k) ? v / 1000 : v }, specs[k].name, `sampler:${t.id}:${k}:${gesture}`); },
+      });
+      this.controls.push(c);
+      return c.element;
+    };
     const toggle = (label: string, on: boolean, title: string, put: SamplerValues) => {
       const b = h('button.toggle.small', { 'aria-pressed': String(on), title }, label);
       b.addEventListener('click', () => this.set(put, label));
@@ -958,7 +969,7 @@ export class AudioPanel {
     const box = this.body.querySelector('.clip-info');
     if (!box || !r?.audio) return;
     const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
-    const len = r.length * 60 / this.state.song.tempo;
+    const len = secondsBetween(this.state.song, r.start, r.start + r.length);
     box.textContent = `${info?.name ?? 'missing sample'} · from ${r.audio.offset.toFixed(2)} s · ${len.toFixed(2)} s long`;
     const stretched = isStretched(r.audio);
     const follow = this.body.querySelector('.follow-tempo') as HTMLInputElement | null;
@@ -976,7 +987,7 @@ export class AudioPanel {
     const rec = recordingOf(this.state.song, r);
     if (!rec?.audio || !r.audio) return '';
     const from = Math.round(r.audio.offset * sampleRate);
-    const to = Math.min(rec.audio.frames, from + Math.round(r.length * 60 / this.state.song.tempo * sampleRate));
+    const to = Math.min(rec.audio.frames, from + Math.round(secondsBetween(this.state.song, r.start, r.start + r.length) * sampleRate));
     const key = `${rec.info.file}:${from}:${to}`;
     let text = this.detected.get(key);
     if (text === undefined) {
@@ -993,7 +1004,7 @@ export class AudioPanel {
     const st = this.state;
     const r = this.clip;
     const info = r?.audio && st.song.samples.find(s => s.id === r.audio!.sample);
-    const part = r?.audio && clipPart(st.song, r.audio, r.length);
+    const part = r?.audio && clipPart(st.song, r.audio, r);
     if (!r) return;
     if (!info || !part) { st.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     const id = await st.sampling.useInSampler(part, r.name || info.name, info.source, null, mode);
@@ -1022,7 +1033,7 @@ export class AudioPanel {
         let audio = take.audio;
         if (beat < 0) {
           // Count-in before the song's start: drop it.
-          const cut = Math.min(audio.frames - 1, Math.round(-beat * 60 / st.song.tempo * sampleRate));
+          const cut = Math.min(audio.frames - 1, Math.round(secondsBetween(st.song, beat, 0) * sampleRate));
           audio = { channels: audio.channels.map(c => c.slice(cut)), frames: audio.frames - cut };
           beat = 0;
         }
@@ -1031,7 +1042,7 @@ export class AudioPanel {
         const h = st.history;
         h.begin('Record audio');
         const sample = h.do(add)!;
-        const id = h.do({ type: 'addRegion', trackId: takeInfo.trackId, region: { name: `Take ${n}`, start: beat, length: secondsToBeats(st.song, audio.frames / sampleRate), audio: { sample, offset: 0 } } });
+        const id = h.do({ type: 'addRegion', trackId: takeInfo.trackId, region: { name: `Take ${n}`, start: beat, length: beatsFor(st.song, audio.frames / sampleRate, beat), audio: { sample, offset: 0 } } });
         h.commit();
         if (id !== undefined) { st.selectedRegions = new Set([id]); st.notify('selection'); }
         return;

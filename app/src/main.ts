@@ -5,7 +5,8 @@ import { loadLibrary, type Sound } from './library';
 import { SampleBrowser } from './ui/samplebrowser';
 import { Notes } from './notes';
 import { SoundBrowser } from './browser';
-import { connectMidi } from './midi';
+import { Midi } from './midi';
+import { AutomationWriter, MidiLearner } from './ui/moving';
 import { Recorder } from './recorder';
 import { History } from './song/history.ts';
 import { findTrack, newSong, serializeSong, type Song } from './song/model.ts';
@@ -47,6 +48,14 @@ async function boot() {
   const session = new Session(history);
   const sampling = new Sampling(state, session);
   state.sampling = sampling;
+  state.writer = new AutomationWriter(state);
+  state.learner = new MidiLearner(state);
+  const midi = new Midi();
+  state.midi = midi;
+  engine.onOutput = (trackId, event, a, b, time) => {
+    const out = findTrack(state.song, trackId)?.midiOut;
+    if (out) midi.send(out, event, a, b, time);
+  };
   const notes = new Notes(engine, () => state.selectedTrack?.id ?? null);
   const recorder = new Recorder(state, notes);
   const patchToSound = new Map<string, Sound>();
@@ -134,7 +143,9 @@ async function boot() {
     notes.releaseAll();
     keyboard.piano.releaseTyped();
     keyboard.setSustain(false);
+    state.writer.finish();
     engine.panic();
+    midi.silence();
     state.history.setView({ playhead: state.playhead });
     state.notify('transport');
   };
@@ -182,7 +193,7 @@ async function boot() {
   };
 
   const topbar = new TopBar(state, {
-    playStop, record, toStart,
+    playStop, record, toStart, capture: () => recorder.recall(),
     songs: () => void openSongs(),
     exportSong: () => void exportDialog(state),
     toggleLibrary: () => setLibrary(!libraryShown),
@@ -291,6 +302,8 @@ async function boot() {
       state.selectedNotes.clear();
       state.playhead = song.view.playhead;
       if (engine.playing) engine.stop();
+      state.writer.drop();
+      recorder.capture.clear();
       engine.locate(song.view.playhead);
     }
     session.changed();
@@ -319,17 +332,21 @@ async function boot() {
     if (ms !== null) topbar.delayText.textContent = `Key to sound: ${Math.round(ms)} ms`;
   };
   const frame = () => {
+    state.writer.tick();
     if (engine.playing) {
       const beat = engine.beatAt(performance.now());
       if (beat !== null) {
         state.playhead = beat;
         arrange.follow(beat);
         arrange.draw();
+        arrange.tick();
         const panel = state.song.view.panel;
         if (panel === 'editor') { if (stepsShown()) grid.tick(); else roll.draw(); }
         if (panel === 'effects') effectsPanel.tick();
         if (panel === 'mixer') mixer.tick();
         if (panel === 'automation') automation.tick();
+        if (panel === 'keyboard') keyboard.tick();
+        if (panel === 'sound') { soundPanel.tick(); kitPanel.tick(); samplerPanel.tick(); }
         topbar.tick();
       }
     }
@@ -364,7 +381,7 @@ async function boot() {
     if (state.focus === 'arrange' && arrange.keydown(e)) { e.preventDefault(); return; }
     switch (e.code) {
       case 'Space': if (!e.repeat) playStop(); break;
-      case 'KeyR': if (!e.repeat) record(); break;
+      case 'KeyR': if (e.repeat) break; if (e.shiftKey) recorder.recall(); else record(); break;
       case 'Enter': case 'NumpadEnter': case 'Home': toStart(); break;
       case 'KeyZ': keyboard.shiftOctave(-1); break;
       case 'KeyX': keyboard.shiftOctave(1); break;
@@ -386,9 +403,10 @@ async function boot() {
   window.addEventListener('blur', () => { keyboard.piano.releaseTyped(); keyboard.setSustain(false); });
 
   // --- MIDI -------------------------------------------------------------------------
-  const midiProblem = await connectMidi({
+  await midi.connect({
     noteOn: (n, v, t) => notes.press(n, v, t),
     noteOff: (n, t) => notes.release(n, t),
+    control: (channel, cc, value) => state.learner.message(channel, cc, value),
     sustain: (down, t) => keyboard.setSustain(down, t),
     modWheel: (v, t) => { keyboard.mod.value = String(v); notes.control('mod', v, t); },
     pitchBend: (v, t) => { keyboard.bend.value = String(v); notes.control('bend', v, t); },
@@ -397,9 +415,9 @@ async function boot() {
       topbar.midiText.textContent = names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: no keyboard connected';
     },
   });
-  if (midiProblem) {
+  if (midi.problem) {
     topbar.midiText.textContent = 'MIDI: not available';
-    topbar.midiText.title = midiProblem;
+    topbar.midiText.title = midi.problem;
   }
 
   // --- The song ---------------------------------------------------------------------
@@ -418,7 +436,7 @@ async function boot() {
   const claude = new ClaudeBridge({ state, session, firstSound, openEditor: id => state.openEditor(id) });
   window.claudeBridge?.onCall((tool, args) => claude.call(tool, args));
 
-  (window as unknown as { musicMaker: object }).musicMaker = { claude, demo, engine, notes, browser, sounds, state, session, recorder, arrange, roll, grid, keyboard, mixer, effectsPanel, automation, kitPanel, serialize: serializeSong };
+  (window as unknown as { musicMaker: object }).musicMaker = { midi, claude, demo, engine, notes, browser, sounds, state, session, recorder, arrange, roll, grid, keyboard, mixer, effectsPanel, automation, kitPanel, serialize: serializeSong };
 }
 
 boot().catch(err => {

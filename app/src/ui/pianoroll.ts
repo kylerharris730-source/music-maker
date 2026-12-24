@@ -1,16 +1,20 @@
 // The piano roll: edit the notes of one region, with a lane below for
 // velocity, mod wheel, pitch bend or sustain pedal.
 import { h } from '../dom';
-import { context2d, editInPlace, fitCanvas } from './inline';
+import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
 import { EdgeScroll } from './edgescroll';
 import { editorSwitch } from './editorswitch';
 import { canStep, stepRows } from '../audio/drums.ts';
-import { trackColors, type AppState } from './state';
-import type { Command } from '../song/commands.ts';
-import { quantized, type ControlKind, type Note, type Region, type Song } from '../song/model.ts';
+import { editable, noteMenu, toolsMenu, type Picked } from './notetools';
+import { regionColor, trackColor, type AppState } from './state';
+import { regionNotesInSong, type Command, type NoteInput } from '../song/commands.ts';
+import { chordsByBar, nameChord } from '../song/analysis.ts';
+import { findRegion, quantized, type ControlKind, type Note, type Region, type Song, type Track } from '../song/model.ts';
+import { barAt, barsBetween } from '../song/tempo.ts';
 
 const keysWidth = 54;
-const rulerHeight = 22;
+const barStrip = 22;
+const rulerHeight = barStrip + 15;     // bar numbers, and the song's chords under them
 const laneHeight = 78;
 const rowHeights = [7, 9, 11, 13, 16, 20, 25];   // vertical zoom steps, px per semitone
 const noteNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
@@ -30,12 +34,14 @@ const grids: [string, number][] = [
   ['Bar', -1], ['1/2', 2], ['1/4', 1], ['1/8', 0.5], ['1/16', 0.25], ['1/32', 0.125], ['1/8 triplet', 1 / 3], ['1/16 triplet', 1 / 6],
 ];
 
-type Lane = 'velocity' | ControlKind;
+type NoteLane = 'velocity' | 'chance';
+type Lane = NoteLane | ControlKind;
+const laneNames: Record<Lane, string> = { velocity: 'Velocity', chance: 'Chance', mod: 'Vibrato', bend: 'Bend', sustain: 'Pedal' };
 type Drag =
   | { kind: 'move'; ids: number[]; x0: number; y0: number; anchor: number; copy: boolean; moved: boolean; lastPitch: number }
   | { kind: 'resize'; ids: number[]; x0: number; anchor: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: Set<number> }
-  | { kind: 'velocity'; changes: Map<number, number> }
+  | { kind: 'velocity'; lane: NoteLane; changes: Map<number, number> }
   | { kind: 'draw'; lane: ControlKind; points: Map<number, number>; lastX: number; lastY: number }
   | { kind: 'key'; pitch: number }
   | { kind: 'playhead' };
@@ -63,7 +69,9 @@ export class PianoRoll {
   private scaleLock: boolean = prefs.get('scaleLock', false);
   private lastLength = 1;
   private lastVelocity = 100;
-  private clipboard: Note[] = [];
+  private clipboard: NoteInput[] = [];      // starts in song beats
+  private ghostNotes = new WeakMap<Region, { start: number; end: number; pitch: number }[]>();
+  private chords: { tracks: Song['tracks']; signatures: unknown; names: string[] } | null = null;
   private redraw: () => void;
   private controls = {} as Record<string, HTMLElement>;
   private switcher: { element: HTMLElement; update: () => void };
@@ -88,6 +96,8 @@ export class PianoRoll {
 
   // ---- data ------------------------------------------------------------------
   private get region(): Region | null { return this.state.editingRegion?.region ?? null; }
+  // Every region edited here: the open one first, then those selected along with it.
+  private get regions(): Region[] { return editable(this.state); }
   private get zoom() { return this.state.song.view.rollZoom; }
   private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - laneHeight) / this.rowHeight); }
   private xOf(beat: number) { return keysWidth + (beat - this.scrollBeat) * this.zoom; }
@@ -98,14 +108,16 @@ export class PianoRoll {
   private get gridBottom() { return this.canvas.clientHeight - laneHeight; }
 
   private snapStep(): number {
-    if (this.snapSetting === -1) return this.state.barBeats;
+    if (this.snapSetting === -1) return barAt(this.state.song, this.region?.start ?? 0).length;
     return this.snapSetting;
   }
-  // Region-relative beat to the grid.
-  private snap(beat: number, free = false, floor = false) {
+  // A beat of region r to the lines of the grid, which start again at every bar.
+  private snap(r: Region, beat: number, free = false, floor = false) {
     if (free) return beat;
-    const g = this.snapStep();
-    return (floor ? Math.floor(beat / g + 1e-9) : Math.round(beat / g)) * g;
+    const at = r.start + beat, bar = barAt(this.state.song, Math.max(0, at));
+    const g = this.snapSetting === -1 ? bar.length : this.snapSetting, x = (at - bar.start) / g;
+    const to = (floor ? Math.floor(x + 1e-9) : Math.round(x)) * g;
+    return bar.start + Math.min(bar.length, to) - r.start;
   }
   // With the scale locked, new and moved notes land on its nearest note,
   // leaning the way they were moving (dir) on a tie.
@@ -163,18 +175,17 @@ export class PianoRoll {
     const qStrength = h('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': 'Quantize strength' }) as HTMLInputElement;
     const qValue = h('output.value');
     const setQ = () => {
-      const r = this.region;
-      if (!r) return;
-      s.do({ type: 'updateRegion', id: r.id, props: { quantize: { grid: Number(qGrid.value), strength: Number(qStrength.value) / 100 } } },
-        'Quantize', `quantize:${r.id}`);
+      const all = this.regions;
+      for (const r of all) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { grid: Number(qGrid.value), strength: Number(qStrength.value) / 100 } } },
+        'Quantize', `quantize:${all[0].id}`);
     };
     qGrid.addEventListener('change', setQ);
     qStrength.addEventListener('input', setQ);
     const qSwing = h('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': 'Swing' }) as HTMLInputElement;
     const qSwingValue = h('output.value');
     qSwing.addEventListener('input', () => {
-      const r = this.region;
-      if (r) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { swing: Number(qSwing.value) / 100 } } }, 'Swing', `swing:${r.id}`);
+      const all = this.regions;
+      for (const r of all) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { swing: Number(qSwing.value) / 100 } } }, 'Swing', `swing:${all[0].id}`);
     });
     const snap = h('select', { 'aria-label': 'Snap' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
     snap.value = String(this.snapSetting);
@@ -190,8 +201,15 @@ export class PianoRoll {
     const lock = h('button.small.toggle', { 'aria-pressed': String(this.scaleLock), title: 'Lock to scale: new and moved notes land on the scale’s notes' }, 'Lock') as HTMLButtonElement;
     lock.disabled = this.scaleName === 'Off';
     lock.addEventListener('click', () => { this.scaleLock = !this.scaleLock; prefs.set('scaleLock', this.scaleLock); lock.setAttribute('aria-pressed', String(this.scaleLock)); });
-    const laneButtons = (['velocity', 'mod', 'bend', 'sustain'] as Lane[]).map(l => {
-      const b = h('button', { 'aria-pressed': String(l === this.lane) }, l === 'velocity' ? 'Velocity' : l === 'mod' ? 'Vibrato' : l === 'bend' ? 'Bend' : 'Pedal');
+    const tools = h('button.small', { title: 'Humanize, strum, legato, arpeggiate, chords and grooves, for the chosen notes or all of them' }, 'Tools ▾');
+    tools.addEventListener('click', () => {
+      if (!this.region) return;
+      toolsMenu({ state: s, anchor: tools, picked: () => this.pickedOrAll(), region: this.region, scale: scales[this.scaleName] ? { root: this.scaleRoot, steps: scales[this.scaleName] } : null });
+    });
+    const ghosts = h('button.small.toggle', { title: 'Show other tracks’ notes faintly behind these' }, 'Ghosts ▾');
+    ghosts.addEventListener('click', () => this.ghostMenu(ghosts));
+    const laneButtons = (['velocity', 'chance', 'mod', 'bend', 'sustain'] as Lane[]).map(l => {
+      const b = h('button', { 'aria-pressed': String(l === this.lane) }, laneNames[l]);
       b.addEventListener('click', () => {
         this.lane = l;
         prefs.set('lane', l);
@@ -200,10 +218,11 @@ export class PianoRoll {
       });
       return b;
     });
-    this.controls = { name, qGrid, qStrength, qValue, qSwing, qSwingValue };
+    this.controls = { name, qGrid, qStrength, qValue, qSwing, qSwingValue, ghosts };
     this.toolbar.append(
       this.switcher.element,
       name,
+      h('div.tool', {}, tools, ghosts),
       h('label.tool', {}, h('span.caption', {}, 'Quantize'), qGrid, qStrength, qValue),
       h('label.tool', { title: 'Plays every second 1/8 or 1/16 later: 50% is straight, 66% a triplet feel. Works with quantize on.' }, h('span.caption', {}, 'Swing'), qSwing, qSwingValue),
       h('label.tool', {}, h('span.caption', {}, 'Snap'), snap),
@@ -216,12 +235,32 @@ export class PianoRoll {
     );
   }
 
+  // Which other tracks' notes show behind these.
+  private ghostMenu(anchor: HTMLElement) {
+    const s = this.state, now = s.song.view.ghosts, b = anchor.getBoundingClientRect();
+    const others = s.song.tracks.filter(t => t.id !== s.editingRegion?.track.id && t.kind !== 'audio' && t.kind !== 'bus');
+    const on = (t: Track) => now === 'all' ? !canStep(t) : !!now?.includes(t.id);
+    const set = (ghosts: 'all' | number[] | undefined) => s.history.setView({ ghosts });
+    contextMenu(b.left, b.bottom + 2, [
+      { label: 'None', hint: now === undefined || (now !== 'all' && !now.length) ? '✓' : undefined, action: () => set(undefined) },
+      { label: 'Every other track but the drums', hint: now === 'all' ? '✓' : undefined, action: () => set('all') },
+      null,
+      ...others.map(t => ({ label: t.name, hint: on(t) ? '✓' : undefined, action: () => {
+        const ids = others.filter(on).map(x => x.id);
+        set(on(t) ? ids.filter(x => x !== t.id) : [...ids, t.id]);
+      } })),
+    ]);
+  }
+
   private updateToolbar() {
     const r = this.region;
     const c = this.controls as { name: HTMLElement; qGrid: HTMLSelectElement; qStrength: HTMLInputElement; qValue: HTMLElement; qSwing: HTMLInputElement; qSwingValue: HTMLElement };
     if (!r) return;
     this.switcher.update();
-    c.name.textContent = r.name || this.state.editingRegion!.track.name;
+    const more = this.regions.length - 1, ghosts = this.state.song.view.ghosts;
+    c.name.textContent = (r.name || this.state.editingRegion!.track.name) + (more ? ` +${more}` : '');
+    c.name.title = more ? `Rename region. ${more} more selected in the timeline ${more === 1 ? 'is' : 'are'} edited along with it` : 'Rename region';
+    this.controls.ghosts.setAttribute('aria-pressed', String(ghosts === 'all' || !!ghosts?.length));
     const g = String(r.quantize.grid);
     if (c.qGrid.value !== g) c.qGrid.value = [...c.qGrid.options].some(o => o.value === g) ? g : '0';
     if (document.activeElement !== c.qStrength) c.qStrength.value = String(Math.round(r.quantize.strength * 100));
@@ -242,7 +281,7 @@ export class PianoRoll {
     const s = this.state;
     const song = s.song;
     const track = s.editingRegion!.track;
-    const color = trackColors[track.id % trackColors.length];
+    const color = trackColor(track);
     const top = this.gridTop, bottom = this.gridBottom;
 
     // Rows.
@@ -255,27 +294,28 @@ export class PianoRoll {
       if (p % 12 === 0) { ctx.fillStyle = '#2a2c33'; ctx.fillRect(keysWidth, y + this.rowHeight - 1, w - keysWidth, 1); }
     }
     // Vertical grid.
-    const bar = s.barBeats, step = this.snapStep();
-    const startBeat = Math.floor(this.scrollBeat / bar) * bar;
-    if (step * this.zoom >= 6) for (let b = Math.floor(this.scrollBeat / step) * step; this.xOf(b) < w; b += step) {
-      ctx.fillStyle = '#1e2025';
-      ctx.fillRect(Math.round(this.xOf(b)), top, 1, bottom - top);
-    }
-    for (let b = startBeat; this.xOf(b) < w; b += 1) {
-      const isBar = Math.abs(b / bar - Math.round(b / bar)) < 1e-9;
-      ctx.fillStyle = isBar ? '#33363e' : '#25272d';
-      ctx.fillRect(Math.round(this.xOf(b)), top, 1, bottom - top);
+    const step = this.snapSetting;
+    for (const bar of barsBetween(song, this.scrollBeat, this.beatOf(w))) {
+      const lines = (every: number, color: string) => {
+        ctx.fillStyle = color;
+        for (let b = every; b < bar.length - 1e-6; b += every) ctx.fillRect(Math.round(this.xOf(bar.start + b)), top, 1, bottom - top);
+      };
+      if (step > 0 && step * this.zoom >= 6) lines(step, '#1e2025');
+      lines(bar.count, '#25272d');
+      ctx.fillStyle = '#33363e';
+      ctx.fillRect(Math.round(this.xOf(bar.start)), top, 1, bottom - top);
     }
     // Outside the region.
     ctx.fillStyle = 'rgba(0,0,0,0.38)';
     const rx0 = this.xOf(r.start), rx1 = this.xOf(r.start + r.length);
     if (rx0 > keysWidth) ctx.fillRect(keysWidth, top, rx0 - keysWidth, bottom - top);
     if (rx1 < w) ctx.fillRect(Math.max(keysWidth, rx1), top, w - rx1, bottom - top);
-    // Repeats of a looped region, dimmed.
     ctx.save();
     ctx.beginPath();
     ctx.rect(keysWidth, top, w - keysWidth, bottom - top);
     ctx.clip();
+    this.drawGhosts(ctx, w, track.id);
+    // Repeats of a looped region, dimmed.
     for (let at = r.loopLength; at < r.length; at += r.loopLength) {
       ctx.fillStyle = 'rgba(0,0,0,0.22)';
       ctx.fillRect(this.xOf(r.start + at), top, Math.min(r.loopLength, r.length - at) * this.zoom, bottom - top);
@@ -288,29 +328,8 @@ export class PianoRoll {
         ctx.fillRect(x, this.yOf(n.pitch) + 1, Math.max(2, len * this.zoom - 1), this.rowHeight - 2);
       }
     }
-    // Notes.
-    for (const n of r.notes) {
-      const x = this.xOf(this.noteStart(r, n));
-      const nw = Math.max(3, n.length * this.zoom - 1);
-      if (x > w || x + nw < keysWidth) continue;
-      const y = this.yOf(n.pitch);
-      if (y > bottom || y + this.rowHeight < top) continue;
-      const selected = s.selectedNotes.has(n.id);
-      const hidden = n.start < 0 || n.start >= r.loopLength;
-      ctx.fillStyle = withAlpha(selected ? '#ffd9bf' : color, hidden ? 0.2 : 0.45 + 0.55 * n.velocity / 127);
-      ctx.beginPath();
-      ctx.roundRect(x, y + 1, nw, this.rowHeight - 2, 3);
-      ctx.fill();
-      ctx.strokeStyle = selected ? '#ffffff' : 'rgba(0,0,0,0.45)';
-      ctx.lineWidth = selected ? 1.5 : 1;
-      ctx.stroke();
-      if (nw > 26 && this.rowHeight >= 12) {
-        ctx.fillStyle = 'rgba(0,0,0,0.65)';
-        ctx.font = '600 9px "Segoe UI", sans-serif';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(noteNames[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), x + 3, y + this.rowHeight / 2);
-      }
-    }
+    // Notes: the other regions' first, so the open one's lie on top.
+    for (const region of [...this.regions].reverse()) this.drawNotes(ctx, w, region, region === r ? color : regionColor(findRegion(song, region.id)!.track, region));
     // Marquee.
     const d = this.drag;
     if (d?.kind === 'marquee') {
@@ -330,6 +349,52 @@ export class PianoRoll {
     if (px >= keysWidth) {
       ctx.fillStyle = s.recording ? '#ff5f56' : '#ff8a3d';
       ctx.fillRect(Math.round(px), 0, 1.5, height);
+    }
+  }
+
+  // Other tracks' notes behind this one's, as they are heard.
+  private drawGhosts(ctx: CanvasRenderingContext2D, w: number, own: number) {
+    const ghosts = this.state.song.view.ghosts;
+    if (!ghosts) return;
+    const from = this.scrollBeat, to = this.beatOf(w);
+    for (const t of this.state.song.tracks) {
+      if (t.id === own || (ghosts === 'all' ? canStep(t) : !ghosts.includes(t.id))) continue;
+      ctx.fillStyle = withAlpha(trackColor(t), 0.28);
+      for (const r of t.regions) {
+        if (r.start > to || r.start + r.length < from) continue;
+        let notes = this.ghostNotes.get(r);
+        if (!notes) this.ghostNotes.set(r, notes = regionNotesInSong(r).map(x => ({ start: x.start, end: x.end, pitch: x.note.pitch })));
+        for (const n of notes) if (n.start < to && n.end > from) ctx.fillRect(this.xOf(n.start), this.yOf(n.pitch) + 2, Math.max(2, (n.end - n.start) * this.zoom - 1), this.rowHeight - 4);
+      }
+    }
+  }
+
+  private drawNotes(ctx: CanvasRenderingContext2D, w: number, r: Region, color: string) {
+    const top = this.gridTop, bottom = this.gridBottom;
+    for (const n of r.notes) {
+      const x = this.xOf(this.noteStart(r, n));
+      const nw = Math.max(3, n.length * this.zoom - 1);
+      if (x > w || x + nw < keysWidth) continue;
+      const y = this.yOf(n.pitch);
+      if (y > bottom || y + this.rowHeight < top) continue;
+      const selected = this.state.selectedNotes.has(n.id);
+      const hidden = n.start < 0 || n.start >= r.loopLength;
+      ctx.fillStyle = withAlpha(selected ? '#ffd9bf' : color, hidden ? 0.2 : 0.45 + 0.55 * n.velocity / 127);
+      ctx.beginPath();
+      ctx.roundRect(x, y + 1, nw, this.rowHeight - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = selected ? '#ffffff' : 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = selected ? 1.5 : 1;
+      ctx.stroke();
+      // How often it plays, as a line along its foot; its repeats, as cuts.
+      if (n.chance !== undefined) { ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x + 1, y + this.rowHeight - 4, nw - 2, 2); ctx.fillStyle = '#ffffff'; ctx.fillRect(x + 1, y + this.rowHeight - 4, (nw - 2) * n.chance, 2); }
+      if (n.ratchet) { ctx.fillStyle = 'rgba(0,0,0,0.6)'; for (let k = 1; k < n.ratchet; k++) ctx.fillRect(x + nw * k / n.ratchet, y + 1, 1.5, this.rowHeight - 2); }
+      if (nw > 26 && !n.ratchet && this.rowHeight >= 12) {
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.font = '600 9px "Segoe UI", sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(noteNames[n.pitch % 12] + (Math.floor(n.pitch / 12) - 1), x + 3, y + this.rowHeight / 2);
+      }
     }
   }
 
@@ -366,23 +431,40 @@ export class PianoRoll {
     ctx.fillStyle = '#121317';
     ctx.fillRect(0, 0, keysWidth, rulerHeight);
     ctx.fillRect(0, this.gridBottom, keysWidth, laneHeight);
+    // The chosen notes, read as a chord.
+    const chosen = this.chosen().flatMap(p => p.notes);
+    if (new Set(chosen.map(n => n.pitch % 12)).size > 2) {
+      const weight = new Array(12).fill(0);
+      for (const n of chosen) weight[n.pitch % 12] += n.length;
+      ctx.font = '600 11px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#ffd9bf';
+      ctx.fillText(nameChord(weight, Math.min(...chosen.map(n => n.pitch)) % 12), 5, barStrip / 2, keysWidth - 8);
+    }
+    ctx.font = '10px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#6b6e76';
+    ctx.fillText('Chords', 5, barStrip + 6);
   }
 
   private drawRuler(ctx: CanvasRenderingContext2D, w: number, song: Song) {
-    const bar = this.state.barBeats;
     ctx.fillStyle = '#17191e';
     ctx.fillRect(keysWidth, 0, w - keysWidth, rulerHeight);
     ctx.font = '10px "Segoe UI", sans-serif';
     ctx.textBaseline = 'middle';
-    const first = Math.floor(this.scrollBeat / bar) * bar;
-    for (let b = first; this.xOf(b) < w; b += bar) {
-      const x = Math.round(this.xOf(b));
-      if (x < keysWidth) continue;
+    // Each bar's chord, from all the song's pitched tracks. A drag waits until it is let go.
+    if (!this.chords || (!this.state.history.inGesture && (this.chords.tracks !== song.tracks || this.chords.signatures !== song.signatures)))
+      this.chords = { tracks: song.tracks, signatures: song.signatures, names: chordsByBar(song) };
+    ctx.save();
+    ctx.beginPath(); ctx.rect(keysWidth, 0, w - keysWidth, rulerHeight); ctx.clip();
+    for (const bar of barsBetween(song, this.scrollBeat, this.beatOf(w))) {
+      const x = Math.round(this.xOf(bar.start)), wide = bar.length * this.zoom;
       ctx.fillStyle = '#4a4e58';
-      ctx.fillRect(x, rulerHeight - 8, 1, 8);
-      ctx.fillStyle = '#9b9ea6';
-      ctx.fillText(String(Math.round(b / bar) + 1), x + 3, rulerHeight / 2 - 1);
+      ctx.fillRect(x, barStrip - 8, 1, rulerHeight - barStrip + 8);
+      if (wide >= 18 || bar.index % 4 === 0) { ctx.fillStyle = '#9b9ea6'; ctx.fillText(String(bar.index + 1), x + 3, barStrip / 2 - 1); }
+      const names = (this.chords.names[bar.index] ?? '').split(' ').filter(Boolean);
+      ctx.fillStyle = '#cfd3dc';
+      names.forEach((name, k) => { const room = wide / names.length; if (room >= 24) ctx.fillText(name, x + 4 + room * k, barStrip + 6, room - 6); });
     }
+    ctx.restore();
     if (song.loop.on) {
       ctx.fillStyle = 'rgba(255,186,73,0.5)';
       const x0 = Math.max(keysWidth, this.xOf(song.loop.start));
@@ -399,18 +481,18 @@ export class PianoRoll {
     ctx.fillStyle = '#6b6e76';
     ctx.font = '10px "Segoe UI", sans-serif';
     ctx.textBaseline = 'top';
-    ctx.fillText({ velocity: 'Velocity', mod: 'Vibrato', bend: 'Bend', sustain: 'Pedal' }[this.lane], 6, top + 6);
+    ctx.fillText(laneNames[this.lane], 6, top + 6);
     ctx.save();
     ctx.beginPath();
     ctx.rect(keysWidth, top, w - keysWidth, laneHeight);
     ctx.clip();
-    if (this.lane === 'velocity') {
-      for (const n of r.notes) {
-        const x = this.xOf(this.noteStart(r, n));
+    if (this.lane === 'velocity' || this.lane === 'chance') {
+      for (const region of this.regions) for (const n of region.notes) {
+        const x = this.xOf(this.noteStart(region, n));
         if (x < keysWidth - 4 || x > w) continue;
-        const y = laneBottom - n.velocity / 127 * span;
+        const y = laneBottom - (this.lane === 'chance' ? n.chance ?? 1 : n.velocity / 127) * span;
         const sel = this.state.selectedNotes.has(n.id);
-        ctx.fillStyle = sel ? '#ffd9bf' : color;
+        ctx.fillStyle = sel ? '#ffd9bf' : region === r ? color : withAlpha(regionColor(findRegion(this.state.song, region.id)!.track, region), 0.6);
         ctx.fillRect(x, y, 2, laneBottom - y);
         ctx.beginPath();
         ctx.arc(x + 1, y, 3, 0, Math.PI * 2);
@@ -443,14 +525,13 @@ export class PianoRoll {
   }
 
   // ---- interaction -----------------------------------------------------------
-  private noteAt(x: number, y: number): { note: Note; part: 'body' | 'end' } | null {
-    const r = this.region;
-    if (!r || y < this.gridTop || y > this.gridBottom) return null;
-    for (const n of [...r.notes].reverse()) {
+  private noteAt(x: number, y: number): { region: Region; note: Note; part: 'body' | 'end' } | null {
+    if (y < this.gridTop || y > this.gridBottom || x < keysWidth) return null;
+    for (const r of this.regions) for (const n of [...r.notes].reverse()) {
       const nx = this.xOf(this.noteStart(r, n)), nw = Math.max(3, n.length * this.zoom);
       const ny = this.yOf(n.pitch);
       if (x >= nx && x <= nx + nw && y >= ny && y < ny + this.rowHeight)
-        return { note: n, part: x > nx + nw - Math.min(8, nw / 3) ? 'end' : 'body' };
+        return { region: r, note: n, part: x > nx + nw - Math.min(8, nw / 3) ? 'end' : 'body' };
     }
     return null;
   }
@@ -485,9 +566,9 @@ export class PianoRoll {
         return;
       }
       if (y > this.gridBottom) {
-        if (this.lane === 'velocity') {
-          this.drag = { kind: 'velocity', changes: new Map() };
-          s.history.begin('Velocity');
+        if (this.lane === 'velocity' || this.lane === 'chance') {
+          this.drag = { kind: 'velocity', lane: this.lane, changes: new Map() };
+          s.history.begin(this.lane === 'chance' ? 'Note chance' : 'Velocity');
           this.paintVelocity(x, y);
         } else {
           this.drag = { kind: 'draw', lane: this.lane, points: new Map(), lastX: x, lastY: y };
@@ -510,7 +591,7 @@ export class PianoRoll {
       } else if (!s.selectedNotes.has(hit.note.id)) s.selectedNotes = new Set([hit.note.id]);
       this.lastLength = hit.note.length;
       this.lastVelocity = hit.note.velocity;
-      const ids = [...s.selectedNotes].filter(id => r.notes.some(n => n.id === id));
+      const ids = this.chosen().flatMap(p => p.notes.map(n => n.id));
       if (hit.part === 'end') {
         this.drag = { kind: 'resize', ids, x0: x, anchor: hit.note.id };
         s.history.begin('Note length');
@@ -569,12 +650,22 @@ export class PianoRoll {
     };
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
+    c.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      const { x, y } = pos(e), s = this.state, hit = this.noteAt(x, y);
+      if (!hit) return;
+      if (!s.selectedNotes.has(hit.note.id)) { s.selectedNotes = new Set([hit.note.id]); this.draw(); }
+      // The one under the pointer first: the ticks in the menu are about it.
+      const picked = this.chosen().map(p => p.region === hit.region ? { ...p, notes: [hit.note, ...p.notes.filter(n => n !== hit.note)] } : p)
+        .sort((a, b) => Number(b.region === hit.region) - Number(a.region === hit.region));
+      noteMenu(s, picked, e.clientX, e.clientY, [{ label: 'Delete', hint: 'Del', danger: true, action: () => this.deleteChosen() }, null]);
+    });
     c.addEventListener('dblclick', e => {
       const { x, y } = pos(e);
       if (y < this.gridTop || y > this.gridBottom || x < keysWidth) return;
       const hit = this.noteAt(x, y);
       if (hit) {
-        this.state.do({ type: 'removeNotes', regionId: this.region!.id, ids: [hit.note.id] });
+        this.state.do({ type: 'removeNotes', regionId: hit.region.id, ids: [hit.note.id] });
         this.state.selectedNotes.delete(hit.note.id);
       } else this.createNote(x, y);
     });
@@ -630,10 +721,12 @@ export class PianoRoll {
   }
 
   private createNote(x: number, y: number, pointerId?: number) {
-    const r = this.region!;
     const s = this.state;
+    // The open region, unless the place is only in another one being edited along with it.
+    const at = this.beatOf(x), all = this.regions;
+    const r = all.find(q => at >= q.start && at < q.start + q.loopLength) ?? all[0];
     const pitch = this.toScale(Math.max(0, Math.min(127, this.pitchAt(y))));
-    const start = Math.max(0, this.snap(this.beatOf(x) - r.start, false, true));
+    const start = Math.max(0, this.snap(r, at - r.start, false, true));
     if (start >= r.loopLength) return;
     const length = Math.min(this.lastLength, r.loopLength - start);
     s.history.begin('Add note');
@@ -651,10 +744,9 @@ export class PianoRoll {
   }
 
   private marquee(d: Extract<Drag, { kind: 'marquee' }>) {
-    const r = this.region!;
     const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1), y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1);
     const picked = new Set(d.base);
-    for (const n of r.notes) {
+    for (const r of this.regions) for (const n of r.notes) {
       const nx = this.xOf(this.noteStart(r, n)), nw = n.length * this.zoom, ny = this.yOf(n.pitch);
       if (nx < x1 && nx + nw > x0 && ny < y1 && ny + this.rowHeight > y0) picked.add(n.id);
     }
@@ -666,44 +758,37 @@ export class PianoRoll {
     if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < 3) return;
     d.moved = true;
     const s = this.state;
-    const base = s.history.gestureBase;
-    const r = findIn(base, this.region!.id);
-    const anchor = r.notes.find(n => n.id === d.anchor)!;
+    const picked = this.inBase(d.ids);
+    const home = picked.find(p => p.notes.some(n => n.id === d.anchor))!;
+    const anchor = home.notes.find(n => n.id === d.anchor)!;
     const raw = anchor.start + (x - d.x0) / this.zoom;
-    const dBeat = this.snap(raw, free) - anchor.start;
+    const dBeat = this.snap(home.region, raw, free) - anchor.start;
     const dPitch = Math.round(-(y - d.y0) / this.rowHeight);
-    const notes = r.notes.filter(n => d.ids.includes(n.id));
+    const notes = picked.flatMap(p => p.notes);
     const lo = Math.min(...notes.map(n => n.pitch)), hi = Math.max(...notes.map(n => n.pitch));
     const dp = Math.max(-lo, Math.min(127 - hi, dPitch));
     // Locked to a scale, each note lands on the scale near where it would go.
     const moved = (n: Note) => dp ? this.toScale(n.pitch + dp, dp) : n.pitch;
     const pitch = moved(anchor);
     if (pitch !== d.lastPitch) { this.preview(d.lastPitch, false); this.preview(pitch, true); d.lastPitch = pitch; }
-    const cmd: Command = d.copy
-      ? { type: 'addNotes', regionId: r.id, notes: notes.map(n => ({ pitch: moved(n), start: n.start + dBeat, length: n.length, velocity: n.velocity })) }
-      : { type: 'updateNotes', regionId: r.id, changes: notes.map(n => ({ id: n.id, pitch: moved(n), start: n.start + dBeat })) };
-    s.history.preview([cmd]);
-    if (d.copy) {
-      // Select the copies: they are the notes added last.
-      const now = findIn(s.song, r.id);
-      const before = new Set(r.notes.map(n => n.id));
-      s.selectedNotes = new Set(now.notes.filter(n => !before.has(n.id)).map(n => n.id));
-    }
+    s.history.preview(picked.map((p): Command => d.copy
+      ? { type: 'addNotes', regionId: p.region.id, notes: p.notes.map(n => ({ ...fresh(n), pitch: moved(n), start: n.start + dBeat })) }
+      : { type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, pitch: moved(n), start: n.start + dBeat })) }));
+    if (d.copy) this.selectNew(picked.map(p => p.region));
   }
 
   private resizeNotes(d: Extract<Drag, { kind: 'resize' }>, x: number, free: boolean) {
     const s = this.state;
-    const base = s.history.gestureBase;
-    const r = findIn(base, this.region!.id);
-    const anchor = r.notes.find(n => n.id === d.anchor);
     const dx = (x - d.x0) / this.zoom;
-    const changes = r.notes.filter(n => d.ids.includes(n.id)).map(n => {
-      const end = n.start + n.length + dx;
-      const snapped = free ? end : this.snap(end);
-      return { id: n.id, length: Math.max(free ? 1 / 64 : this.snapStep() / 2, snapped - n.start) };
-    });
-    if (anchor) this.lastLength = changes.find(c => c.id === anchor.id)?.length ?? this.lastLength;
-    s.history.preview([{ type: 'updateNotes', regionId: r.id, changes }]);
+    s.history.preview(this.inBase(d.ids).map(({ region, notes }): Command => {
+      const changes = notes.map(n => {
+        const end = n.start + n.length + dx;
+        const snapped = free ? end : this.snap(region, end);
+        return { id: n.id, length: Math.max(free ? 1 / 64 : this.snapStep() / 2, snapped - n.start) };
+      });
+      this.lastLength = changes.find(c => c.id === d.anchor)?.length ?? this.lastLength;
+      return { type: 'updateNotes', regionId: region.id, changes };
+    }));
   }
 
   private laneValue(y: number, kind: Lane) {
@@ -717,17 +802,18 @@ export class PianoRoll {
   private paintVelocity(x: number, y: number) {
     const d = this.drag as Extract<Drag, { kind: 'velocity' }>;
     const s = this.state;
-    const r = findIn(s.history.gestureBase, this.region!.id);
-    const v = Math.max(1, this.laneValue(y, 'velocity'));
-    for (const n of r.notes) {
+    const v = this.laneValue(y, 'velocity');
+    const all = this.regions.map(r => findIn(s.history.gestureBase, r.id));
+    for (const r of all) for (const n of r.notes) {
       const nx = this.xOf(this.noteStart(r, n));
       if (Math.abs(x - nx) < 5 || (x >= nx && x <= nx + n.length * this.zoom && !d.changes.size)) d.changes.set(n.id, v);
     }
-    // Several selected notes under the pointer move together.
-    if (d.changes.size) {
-      this.lastVelocity = v;
-      s.history.preview([{ type: 'updateNotes', regionId: r.id, changes: [...d.changes].map(([id, velocity]) => ({ id, velocity })) }]);
-    }
+    if (!d.changes.size) return;
+    if (d.lane === 'velocity') this.lastVelocity = Math.max(1, v);
+    s.history.preview(all.map((r): Command => ({ type: 'updateNotes', regionId: r.id, changes: r.notes.filter(n => d.changes.has(n.id)).map(n => {
+      const to = d.changes.get(n.id)!;
+      return d.lane === 'chance' ? { id: n.id, chance: Math.round(to / 127 * 20) / 20 } : { id: n.id, velocity: Math.max(1, to) };
+    }) })));
   }
 
   private paintControl(x: number, y: number) {
@@ -763,17 +849,43 @@ export class PianoRoll {
   }
 
   // ---- commands on the selection ---------------------------------------------
-  private selected(): Note[] {
-    const r = this.region;
-    return r ? r.notes.filter(n => this.state.selectedNotes.has(n.id)) : [];
+  // The selected notes, by region.
+  private chosen(): Picked[] {
+    const ids = this.state.selectedNotes;
+    return ids.size ? this.regions.map(region => ({ region, notes: region.notes.filter(n => ids.has(n.id)) })).filter(p => p.notes.length) : [];
+  }
+  private pickedOrAll(): Picked[] {
+    const chosen = this.chosen();
+    return chosen.length ? chosen : this.regions.map(region => ({ region, notes: region.notes })).filter(p => p.notes.length);
+  }
+  // Those notes as they were when the drag began.
+  private inBase(ids: number[]): Picked[] {
+    const want = new Set(ids);
+    return this.regions.map(r => findIn(this.state.history.gestureBase, r.id)).map(region => ({ region, notes: region.notes.filter(n => want.has(n.id)) })).filter(p => p.notes.length);
+  }
+  // Selects the notes these regions did not have before.
+  private selectNew(before: Region[]) {
+    this.state.selectedNotes = new Set(before.flatMap(r => {
+      const had = new Set(r.notes.map(n => n.id));
+      return findIn(this.state.song, r.id).notes.filter(n => !had.has(n.id)).map(n => n.id);
+    }));
+  }
+  // One command for each region, as one step.
+  private each(picked: Picked[], label: string, cmd: (p: Picked) => Command, merge?: string) {
+    if (merge) { for (const p of picked) this.state.do(cmd(p), label, merge); return; }
+    this.state.history.begin(label);
+    for (const p of picked) this.state.do(cmd(p));
+    this.state.history.commit();
+  }
+  private deleteChosen(label = 'Delete notes') {
+    this.each(this.chosen(), label, p => ({ type: 'removeNotes', regionId: p.region.id, ids: p.notes.map(n => n.id) }));
+    this.state.selectedNotes.clear();
+    this.draw();
   }
 
   transpose(by: number) {
-    const r = this.region;
-    if (!r) return;
-    const notes = this.selected().length ? this.selected() : r.notes;
-    if (!notes.length) return;
-    this.state.do({ type: 'updateNotes', regionId: r.id, changes: notes.map(n => ({ id: n.id, pitch: Math.max(0, Math.min(127, n.pitch + by)) })) }, 'Transpose');
+    const picked = this.pickedOrAll();
+    if (picked.length) this.each(picked, 'Transpose', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, pitch: Math.max(0, Math.min(127, n.pitch + by)) })) }));
   }
 
   keydown(e: KeyboardEvent): boolean {
@@ -781,50 +893,50 @@ export class PianoRoll {
     if (!r) return false;
     const s = this.state;
     const ctrl = e.ctrlKey || e.metaKey;
-    const sel = this.selected();
+    const chosen = this.chosen();
     if (e.key === 'Delete' || e.key === 'Backspace') {
-      if (sel.length) s.do({ type: 'removeNotes', regionId: r.id, ids: sel.map(n => n.id) });
-      s.selectedNotes.clear();
+      if (chosen.length) this.deleteChosen();
       return true;
     }
-    if (ctrl && e.code === 'KeyA') { s.selectedNotes = new Set(r.notes.map(n => n.id)); this.draw(); return true; }
+    if (ctrl && e.code === 'KeyA') { s.selectedNotes = new Set(this.regions.flatMap(q => q.notes.map(n => n.id))); this.draw(); return true; }
     if (ctrl && (e.code === 'KeyC' || e.code === 'KeyX')) {
-      this.clipboard = sel.map(n => ({ ...n }));
-      if (e.code === 'KeyX' && sel.length) s.do({ type: 'removeNotes', regionId: r.id, ids: sel.map(n => n.id) }, 'Cut notes');
+      this.clipboard = chosen.flatMap(p => p.notes.map(n => ({ ...fresh(n), start: p.region.start + n.start })));
+      if (e.code === 'KeyX' && chosen.length) this.deleteChosen('Cut notes');
       return true;
     }
     if (ctrl && e.code === 'KeyV' && this.clipboard.length) {
       const first = Math.min(...this.clipboard.map(n => n.start));
-      const at = Math.max(0, this.snap(s.playhead - r.start, false, true));
-      s.history.begin('Paste notes');
-      const before = new Set(findIn(s.song, r.id).notes.map(n => n.id));
-      s.history.do({ type: 'addNotes', regionId: r.id, notes: this.clipboard.map(n => ({ pitch: n.pitch, start: at + n.start - first, length: n.length, velocity: n.velocity })) });
-      s.history.commit();
-      s.selectedNotes = new Set(findIn(s.song, r.id).notes.filter(n => !before.has(n.id)).map(n => n.id));
+      const at = Math.max(0, this.snap(r, s.playhead - r.start, false, true));
+      s.do({ type: 'addNotes', regionId: r.id, notes: this.clipboard.map(n => ({ ...n, start: at + n.start - first })) }, 'Paste notes');
+      this.selectNew([r]);
+      this.draw();
       return true;
     }
-    if (ctrl && e.code === 'KeyD' && sel.length) {
-      const start = Math.min(...sel.map(n => n.start)), end = Math.max(...sel.map(n => n.start + n.length));
+    if (ctrl && e.code === 'KeyD' && chosen.length) {
+      const spans = chosen.flatMap(p => p.notes.map(n => ({ start: p.region.start + n.start, length: n.length })));
+      const start = Math.min(...spans.map(n => n.start)), end = Math.max(...spans.map(n => n.start + n.length));
       const shift = Math.max(this.snapStep(), Math.ceil((end - start) / this.snapStep() - 1e-9) * this.snapStep());
-      const before = new Set(r.notes.map(n => n.id));
-      s.do({ type: 'addNotes', regionId: r.id, notes: sel.map(n => ({ pitch: n.pitch, start: n.start + shift, length: n.length, velocity: n.velocity })) }, 'Duplicate notes');
-      s.selectedNotes = new Set(findIn(s.song, r.id).notes.filter(n => !before.has(n.id)).map(n => n.id));
+      this.each(chosen, 'Duplicate notes', p => ({ type: 'addNotes', regionId: p.region.id, notes: p.notes.map(n => ({ ...fresh(n), start: n.start + shift })) }));
+      this.selectNew(chosen.map(p => p.region));
+      this.draw();
       return true;
     }
-    if (!sel.length) return false;
+    if (!chosen.length) return false;
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       this.transpose((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
       return true;
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const by = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? s.barBeats : this.snapStep());
-      s.do({ type: 'updateNotes', regionId: r.id, changes: sel.map(n => ({ id: n.id, start: n.start + by })) }, 'Move notes', `nudge:${r.id}`);
+      const by = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? barAt(s.song, r.start).length : this.snapStep());
+      this.each(chosen, 'Move notes', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, start: n.start + by })) }), `nudge:${r.id}`);
       return true;
     }
     if (e.key === 'Escape') { s.selectedNotes.clear(); this.draw(); return true; }
     return false;
   }
 }
+
+function fresh({ id: _, ...note }: Note): NoteInput { return note; }
 
 function findIn(song: Song, id: number): Region {
   for (const t of song.tracks) for (const r of t.regions) if (r.id === id) return r;

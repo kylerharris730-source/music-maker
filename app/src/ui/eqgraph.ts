@@ -3,7 +3,8 @@
 // it on or off. Behind the curve, the track's sound after its effects.
 import { h } from '../dom';
 import { context2d, contextMenu, css, fitCanvas } from './inline';
-import { bandTypes, trackSpec, trackValue } from '../audio/params.ts';
+import { bandTypes, trackSpec } from '../audio/params.ts';
+import { liveSetting, moveSettings } from './moving';
 import { FFT } from '../audio/stretch.ts';
 import { findTrack } from '../song/model.ts';
 import type { AppState } from './state';
@@ -74,13 +75,14 @@ export class EqGraph {
   private key(band: number, name: string) { return `${this.inst}.b${band + 1}${name}`; }
   private value(band: number, name: string) {
     const t = findTrack(this.state.song, this.trackId);
-    return t ? trackValue(t, this.key(band, name)) : trackSpec(this.key(band, name)).def;
+    return t ? liveSetting(this.state, t.id, this.key(band, name)) : trackSpec(this.key(band, name)).def;
   }
   private band(b: number) {
     return { on: this.value(b, 'On') > 0.5, type: this.value(b, 'Type'), freq: this.value(b, 'Freq'), gain: this.value(b, 'Gain'), q: this.value(b, 'Q') };
   }
   private set(values: Record<string, number>, label: string, gesture?: number) {
-    this.state.do({ type: 'setTrackParams', id: this.trackId, values }, label, gesture === undefined ? undefined : `eq:${this.trackId}:${this.inst}:${gesture}`);
+    moveSettings(this.state, this.trackId, values, gesture ?? performance.now(), rest =>
+      this.state.do({ type: 'setTrackParams', id: this.trackId, values: rest }, label, gesture === undefined ? undefined : `eq:${this.trackId}:${this.inst}:${gesture}`));
   }
 
   private xOf(f: number, w: number) { return Math.log(f / lo) / Math.log(hi / lo) * w; }

@@ -6,10 +6,13 @@ import { context2d, css, editInPlace, fitCanvas } from './inline';
 import { EdgeScroll } from './edgescroll';
 import { editorSwitch } from './editorswitch';
 import { kitButton } from './kits';
-import { trackColors, type AppState } from './state';
+import { settingControl } from './moving';
+import { noteMenu } from './notetools';
+import { trackColor, type AppState } from './state';
 import { drumForNote, drumParts, kickPresets, kitPart, matchingPreset, presetSettings, stepRows, type DrumPreset, type StepRow } from '../audio/drums.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { Note, Region, Track } from '../song/model.ts';
+import { barsBetween } from '../song/tempo.ts';
 
 const nameWidth = 112;
 const rulerHeight = 18;
@@ -189,8 +192,7 @@ export class StepGrid {
     const g = this.geometry(), rows = this.rows();
     const sx = this.wrap.scrollLeft, sy = this.wrap.scrollTop;
     const ember = css('--ember'), line = css('--line'), muted = css('--muted'), panel2 = css('--panel-2'), text = css('--text'), back = css('--bg') || '#121317';
-    const perBeat = Math.max(1, Math.round(1 / this.step)), perBar = Math.max(1, Math.round(this.state.barBeats / this.step));
-    const firstBar = r.start / this.state.barBeats;
+    const perBeat = Math.max(1, Math.round(1 / this.step));
     const xOf = (s: number) => nameWidth + s * g.cell - sx;
     const yOf = (i: number) => rulerHeight + i * g.cell - sy;
     const from = Math.max(0, Math.floor(sx / g.cell)), to = Math.min(g.steps, Math.ceil((sx + w - nameWidth) / g.cell));
@@ -222,6 +224,10 @@ export class StepGrid {
       ctx.globalAlpha = 0.35 + 0.65 * n.velocity / 127;
       ctx.fillStyle = ember;
       ctx.beginPath(); ctx.roundRect(xOf(s) + 2, yOf(i) + 2, g.cell - 4, g.cell - 4, 2); ctx.fill();
+      // How often it plays, as a line along its foot; its repeats, as cuts.
+      ctx.globalAlpha = 1;
+      if (n.chance !== undefined) { ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(xOf(s) + 3, yOf(i) + g.cell - 6, g.cell - 6, 3); ctx.fillStyle = '#ffffff'; ctx.fillRect(xOf(s) + 3, yOf(i) + g.cell - 6, (g.cell - 6) * n.chance, 3); }
+      if (n.ratchet) { ctx.fillStyle = back; for (let k = 1; k < n.ratchet; k++) ctx.fillRect(xOf(s) + 2 + (g.cell - 4) * k / n.ratchet - 0.5, yOf(i) + 2, 1, g.cell - 4); }
     }
     ctx.globalAlpha = 1;
     ctx.restore();
@@ -244,14 +250,16 @@ export class StepGrid {
     ctx.save();
     ctx.beginPath(); ctx.rect(nameWidth, 0, w - nameWidth, height); ctx.clip();
     ctx.font = '10px "Segoe UI", system-ui, sans-serif';
-    for (let s = Math.floor(from / perBeat) * perBeat; s <= to; s += perBeat) {
-      const bar = s % perBar === 0, x = Math.round(xOf(s));
-      ctx.fillStyle = bar ? '#565b66' : line;
-      ctx.fillRect(x, bar ? 4 : rulerHeight - 5, 1, g.laneTop - laneGap - (bar ? 4 : rulerHeight - 5));
-      if (s >= g.steps) continue;
-      const beat = (s % perBar) / perBeat;
-      if (bar) { ctx.fillStyle = text; ctx.fillText(String(+(firstBar + s / perBar + 1).toFixed(2)), x + 4, 9); }
-      else if (perBeat * g.cell >= 34) { ctx.fillStyle = muted; ctx.fillText(`${Math.floor(firstBar + s / perBar + 1e-6) + 1}.${beat + 1}`, x + 4, 9); }
+    for (const bar of barsBetween(this.state.song, r.start + from * this.step, r.start + to * this.step + 1e-6)) {
+      for (let b = 0; b < bar.length - 1e-6; b += bar.count) {
+        const s = (bar.start + b - r.start) / this.step, first = b === 0, x = Math.round(xOf(s));
+        if (s < -1e-6 || s > to + 1e-6) continue;
+        ctx.fillStyle = first ? '#565b66' : line;
+        ctx.fillRect(x, first ? 4 : rulerHeight - 5, 1, g.laneTop - laneGap - (first ? 4 : rulerHeight - 5));
+        if (s >= g.steps - 1e-6) continue;
+        if (first) { ctx.fillStyle = text; ctx.fillText(String(bar.index + 1), x + 4, 9); }
+        else if (bar.count / this.step * g.cell >= 34) { ctx.fillStyle = muted; ctx.fillText(`${bar.index + 1}.${Math.round(b / bar.count) + 1}`, x + 4, 9); }
+      }
     }
     ctx.restore();
 
@@ -261,7 +269,7 @@ export class StepGrid {
     ctx.save();
     ctx.beginPath(); ctx.rect(0, rulerHeight, nameWidth - 8, Math.max(0, g.laneTop - laneGap - rulerHeight)); ctx.clip();
     ctx.font = `${g.cell < 16 ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
-    const stripe = trackColors[t.id % trackColors.length];
+    const stripe = trackColor(t);
     rows.forEach((row, i) => {
       const y = yOf(i), on = i === current;
       if (on) { ctx.fillStyle = 'rgba(255,138,61,0.14)'; ctx.fillRect(0, y, nameWidth - 8, g.cell); ctx.fillStyle = stripe; ctx.fillRect(0, y + 1, 3, g.cell - 2); }
@@ -377,6 +385,13 @@ export class StepGrid {
     });
     c.addEventListener('pointerup', finish);
     c.addEventListener('pointercancel', finish);
+    c.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      const p = this.at(e), r = this.region(), row = this.rows()[p.row];
+      const hit = p.kind === 'cell' && r && row ? this.hitAt(r, row, p.step) : null;
+      if (!r || !hit) return;
+      noteMenu(s, [{ region: r, notes: [hit] }], e.clientX, e.clientY);
+    });
     c.addEventListener('dblclick', e => {
       const p = this.at(e), t = this.track(), row = this.rows()[p.row];
       if (p.kind !== 'name' || t?.kind !== 'sampler' || row?.pad === undefined) return;
@@ -447,18 +462,13 @@ export class KitPanel {
           key, name: d.name === 'Rev' ? 'Reverb' : d.name, min: 0, max: d.max, def: d.def, unit: '',
           integer: true, ...(d.options ? { options: d.options } : {}),
         };
-        const c = control({
+        const c = settingControl(s, t.id, `kit.${key}`, {
           spec, size: 32,
-          get: () => { const now = s.song.tracks.find(x => x.id === t.id); return now ? info.drumValue(now.kit, p.part, d.index) : d.def; },
-          set: (value, gesture) => {
-            if (d === sw) {
-              // A different sound starts from its own settings.
-              const values: Record<string, number | null> = { [key]: value };
-              for (const other of info.drumParams[p.part]) if (other !== sw) values[`${p.part}.${other.index}`] = null;
-              s.do({ type: 'setDrum', id: t.id, values }, `${p.name}: ${d.options?.[value] ?? value}`);
-            } else {
-              s.do({ type: 'setDrum', id: t.id, values: { [key]: value } }, `${p.name} ${spec.name}`, `drum:${t.id}:${key}:${gesture}`);
-            }
+          store: d !== sw ? undefined : value => {
+            // A different sound starts from its own settings.
+            const values: Record<string, number | null> = { [key]: value };
+            for (const other of info.drumParams[p.part]) if (other !== sw) values[`${p.part}.${other.index}`] = null;
+            s.do({ type: 'setDrum', id: t.id, values }, `${p.name}: ${d.options?.[value] ?? value}`);
           },
         });
         this.controls.push(c);
@@ -509,6 +519,7 @@ export class KitPanel {
     for (const c of this.controls) c.update();
     for (const p of this.presetPickers) p();
   }
+  tick() { if (this.state.selectedTrack?.automation.some(l => l.param.startsWith('kit.'))) for (const c of this.controls) c.update(); }
 }
 
 export { drumForNote };

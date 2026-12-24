@@ -8,7 +8,8 @@ import { boostedForGame, gameBoost, gameBoostDb, renderSong, renderStems, songEn
 import { encodeWav, halveRate } from '../audio/wav.ts';
 import { encodeM4a } from '../audio/m4a.ts';
 import { addMidi, exportMidi, importMidi } from '../song/midi.ts';
-import { beatsPerBar, drumSound, type Song, type TrackSound } from '../song/model.ts';
+import { barNumber } from '../song/tempo.ts';
+import { drumSound, type Song, type TrackSound } from '../song/model.ts';
 
 export interface GameTrackInfo { name: string; wav: { seconds: number; modified: number } | null; m4a: boolean }
 export interface GameFolder { folder: string; tracks: GameTrackInfo[] }
@@ -38,8 +39,7 @@ export const trackName = (title: string) => (title.toLowerCase().normalize('NFKD
 
 // The beats to export: the loop range when it is on, else the whole song.
 export function exportRange(song: Song): { start: number; end: number; what: string } {
-  const bar = beatsPerBar(song);
-  const bars = (a: number, b: number) => `bars ${Math.floor(a / bar) + 1}–${Math.ceil(b / bar)}`;
+  const bars = (a: number, b: number) => `bars ${Math.floor(barNumber(song, a) + 1e-6) + 1}–${Math.ceil(barNumber(song, b) - 1e-6)}`;
   if (song.loop.on && song.loop.end > song.loop.start) return { start: song.loop.start, end: song.loop.end, what: `the loop range, ${bars(song.loop.start, song.loop.end)}` };
   const end = songEnd(song);
   return { start: 0, end, what: `the whole song, ${bars(0, end)}` };

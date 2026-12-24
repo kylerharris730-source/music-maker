@@ -3,12 +3,15 @@
 import { h } from '../dom';
 import { icon } from './icons';
 import { kitItems, kitName, newKitTrack } from './kits';
-import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
-import { trackColors, soundOf, type AppState } from './state';
+import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog, type MenuItem } from './inline';
+import { regionColor, soundOf, trackColor, type AppState } from './state';
+import { colorMenu } from './colors';
+import { Overview } from './overview';
 import type { Recorder } from '../recorder';
-import { duplicateTrack, regionNotesInSong } from '../song/commands.ts';
-import type { Command } from '../song/commands.ts';
-import { audioSound, clipBeatsAt, clipSourceTime, drumSound, findRegion, findTrack, folderTracks, isBus, samplerSound, type Folder, type Region, type Song, type Track } from '../song/model.ts';
+import { apply, duplicateTrack, regionNotesInSong, type Command, type RegionPlace } from '../song/commands.ts';
+import { barAt, barCeil, barRound, barsBetween, barStart, secondsBetween, signatureAt } from '../song/tempo.ts';
+import { lanePoints, laneValue } from '../song/curve.ts';
+import { audioSound, clipBeatsAt, clipSourceTime, findRegion, findTrack, folderTracks, isBus, linkedWith, maxTempo, minTempo, samplerSound, type Folder, type Region, type Section, type Song, type Track } from '../song/model.ts';
 import { clipPart, heardAudio } from '../audio/warp.ts';
 import { dragType as sampleDragType } from './samplebrowser';
 import { resampleToTrack, sliceDragType, sliceToTimeline } from './padtools';
@@ -16,22 +19,30 @@ import { newBusFor, outputMenu } from './effects';
 import { samples, sampleRate } from '../audio/samples.ts';
 import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
-import { liveValue } from './effects';
+import { isMoving, liveSetting, moveSetting, settingMenu } from './moving';
 import { EdgeScroll } from './edgescroll';
 
-const trackHeight = 62;
-const rulerHeight = 38;
-const loopStrip = 13;
+const trackHeight = 62;    // unless you set another
+const minHeight = 26, maxHeight = 260;
+const loopStrip = 13;      // the ruler: the loop on top, then bars and markers, then the sections
+const sectionStrip = 16;
 const edge = 7;            // px of a region's edge that resizes
 
 type Drag =
-  | { kind: 'move'; ids: number[]; anchor: number; x0: number; y0: number; copy: boolean; moved: boolean; dt?: number }
+  | { kind: 'move'; ids: number[]; anchor: number; x0: number; y0: number; copy: boolean; linked: boolean; moved: boolean; dt?: number }
   | { kind: 'resize'; id: number; side: 'right' | 'loop' | 'left'; x0: number }
   | { kind: 'fade'; id: number; side: 'fadeIn' | 'fadeOut' }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: Set<number> }
   | { kind: 'playhead' }
   | { kind: 'loop'; mode: 'new' | 'start' | 'end' | 'move'; x0: number; start: number; end: number; moved: boolean }
-  | { kind: 'marker'; id: number; x0: number; beat: number };
+  | { kind: 'marker'; id: number; x0: number; beat: number }
+  | { kind: 'section'; id: number; mode: 'move' | 'start' | 'end'; x0: number; copy: boolean; moved: boolean; to: number };
+
+const snaps: [string, string][] = [
+  ['', 'By the zoom'], ['-1', 'Bar'], ['2', '1/2'], ['1', '1/4'], ['0.5', '1/8'], ['0.25', '1/16'], ['0.125', '1/32'],
+  [String(2 / 3), '1/4 triplet'], [String(1 / 3), '1/8 triplet'], [String(1 / 6), '1/16 triplet'], ['0', 'Off'],
+];
+const signatures = ['2/4', '3/4', '4/4', '5/4', '6/8', '7/8', '9/8', '12/8'];
 
 // The timeline's rows, top to bottom: a folder's header row, then its tracks unless it is folded.
 type Row = { kind: 'track'; track: Track; index: number; folder?: Folder } | { kind: 'folder'; folder: Folder; tracks: Track[]; folded: boolean };
@@ -56,14 +67,15 @@ export class Arrange {
   private headers: HTMLElement;
   private headerRows = new Map<number, TrackHeader>();
   private folderRows = new Map<number, FolderHeader>();
-  private rowCache: { song: Song; rows: Row[] } | null = null;
+  private rowCache: { song: Song; rows: Row[]; tops: number[] } | null = null;
+  private overview: Overview;
+  private snapSelect: HTMLSelectElement;
+  private overviewButton: HTMLButtonElement;
   private headerDrop: HTMLElement;
   private headerDrag: { id: number; y0: number; moving: boolean; target: { index: number; folder: number | null } | { into: number } | null } | null = null;
   private scrollY = 0;
   private drag: Drag | null = null;
-  private clipboard: { trackOffset: number; region: Region }[] = [];
-  private redrawRuler: () => void;
-  private redrawLanes: () => void;
+  private clipboard: { trackOffset: number; region: Region; from: Region }[] = [];
 
   constructor(state: AppState, recorder: Recorder) {
     this.state = state;
@@ -89,15 +101,22 @@ export class Arrange {
       const n = this.state.song.markers.length + 1;
       this.state.do({ type: 'addMarker', beat: this.snap(this.state.playhead), name: `Marker ${n}` });
     });
+    this.snapSelect = h('select.small', { title: 'The grid that regions, sections and points jump to while you drag them. Hold Shift to go free of it.' },
+      ...snaps.map(([value, name]) => h('option', { value }, name))) as HTMLSelectElement;
+    this.snapSelect.addEventListener('change', () => { state.history.setView({ snap: this.snapSelect.value === '' ? undefined : Number(this.snapSelect.value) }); this.snapSelect.blur(); });
+    this.overviewButton = h('button.small.toggle', { title: 'Show the whole song in a strip above the timeline' }, 'Overview') as HTMLButtonElement;
+    this.overviewButton.addEventListener('click', () => state.history.setView({ overview: state.song.view.overview === false }));
+    this.overview = new Overview(state, () => this.lanes.clientWidth / this.zoom);
     const empty = h('div.empty-arrange', {}, h('p', {}, 'No tracks yet.'), h('p', {}, 'Pick a sound in the library, or press ', h('strong', {}, '+ Track'), '.'));
     this.element = h('section.arrange', {},
-      h('div.arrange-corner', {}, addTrack, addMarker),
+      h('div.arrange-corner', {}, h('div.row', {}, addTrack, addMarker, this.overviewButton), h('label.row.snap-row', {}, h('span.caption', {}, 'Snap'), this.snapSelect)),
+      this.overview.canvas,
       this.ruler,
       h('div.track-headers-clip', {}, this.headers, this.headerDrop),
       h('div.lanes-wrap', {}, this.lanes, empty));
 
-    this.redrawRuler = fitCanvas(this.ruler, () => this.drawRuler());
-    this.redrawLanes = fitCanvas(this.lanes, () => this.drawLanes());
+    fitCanvas(this.ruler, () => this.drawRuler());
+    fitCanvas(this.lanes, () => this.drawLanes());
     this.bindRuler();
     this.bindLanes();
     this.bindHeaderDrag();
@@ -115,25 +134,43 @@ export class Arrange {
   private get scrollBeat() { return this.state.song.view.scrollBeat; }
   private xOf(beat: number) { return (beat - this.scrollBeat) * this.zoom; }
   private beatOf(x: number) { return x / this.zoom + this.scrollBeat; }
-  private grid() {
-    const z = this.zoom, bar = this.state.barBeats;
-    return z >= 70 ? 0.25 : z >= 22 ? 1 : bar;
-  }
-  private snap(beat: number, fine = false) {
-    const g = fine ? Math.min(0.25, this.grid()) : this.grid();
-    return Math.max(0, Math.round(beat / g) * g);
-  }
-  private get rows(): Row[] {
+  private snap(beat: number, fine = false) { return this.state.snapBeat(beat, fine); }
+  private get layout() {
     const song = this.state.song;
-    if (this.rowCache?.song !== song) this.rowCache = { song, rows: rowsOf(song) };
-    return this.rowCache.rows;
+    if (this.rowCache?.song !== song) {
+      const rows = rowsOf(song), tops = [0];
+      for (const row of rows) tops.push(tops[tops.length - 1] + (row.kind === 'track' ? this.heightOf(row.track.id) : trackHeight));
+      this.rowCache = { song, rows, tops };
+    }
+    return this.rowCache!;
   }
-  private rowAt(y: number): number { return Math.floor((y + this.scrollY) / trackHeight); }
+  private heightOf(track: number) { return Math.min(maxHeight, Math.max(minHeight, this.state.song.view.heights?.[track] ?? trackHeight)); }
+  private get rows(): Row[] { return this.layout.rows; }
+  // A row's top edge on screen, and its height.
+  private rowTop(i: number) { return this.layout.tops[i] - this.scrollY; }
+  private rowHeight(i: number) { return this.layout.tops[i + 1] - this.layout.tops[i]; }
+  // The row at height y; past the last one, how many there are.
+  private rowAt(y: number): number {
+    const at = y + this.scrollY, below = this.layout.tops.findIndex(t => t > at);
+    return below < 0 ? this.rows.length : below - 1;
+  }
+  // The gap between rows nearest y.
+  private gapAt(y: number): number {
+    const i = Math.max(0, this.rowAt(y));
+    return i >= this.rows.length ? i : y > this.rowTop(i) + this.rowHeight(i) / 2 ? i + 1 : i;
+  }
   // The track at height y, as its index in the song, or -1 on a folder row or below the last row.
   private trackAt(y: number): number { const row = this.rows[this.rowAt(y)]; return row?.kind === 'track' ? row.index : -1; }
   // The row a track is shown on, or -1 while its folder is folded.
   private rowOfTrack(id: number): number { return this.rows.findIndex(r => r.kind === 'track' && r.track.id === id); }
-  private get contentHeight() { return this.rows.length * trackHeight; }
+  private get contentHeight() { return this.layout.tops[this.rows.length]; }
+
+  setHeight(track: number | 'all', px: number | null) {
+    const v = this.state.song.view, heights = { ...(track === 'all' ? {} : v.heights) };
+    const h = px === null ? trackHeight : Math.round(Math.min(maxHeight, Math.max(minHeight, px)));
+    for (const id of track === 'all' ? this.state.song.tracks.map(t => t.id) : [track]) { if (h === trackHeight) delete heights[id]; else heights[id] = h; }
+    this.state.history.setView({ heights });
+  }
 
   // Scrolls the timeline about (dx, dy) px and says how far it went, for edge scrolling.
   private scrollPx(dx: number, dy: number) {
@@ -157,6 +194,7 @@ export class Arrange {
   }
 
   draw() {
+    this.overview.draw();
     this.drawRuler();
     this.drawLanes();
   }
@@ -173,15 +211,20 @@ export class Arrange {
     const song = this.state.song;
     const rows = this.rows;
     const want: HTMLElement[] = [];
+    this.element.classList.toggle('no-overview', song.view.overview === false);
+    this.overviewButton.setAttribute('aria-pressed', String(song.view.overview !== false));
+    const snap = song.view.snap === undefined ? '' : String(song.view.snap);
+    if (![...this.snapSelect.options].some(o => o.value === snap)) this.snapSelect.append(h('option', { value: snap }, `${+Number(snap).toFixed(3)} beats`));
+    if (document.activeElement !== this.snapSelect) this.snapSelect.value = snap;
     for (const row of rows) {
       if (row.kind === 'track') {
         const t = row.track;
         let header = this.headerRows.get(t.id);
         if (!header) {
-          header = new TrackHeader(this.state, t.id, () => this.trackMenu(t.id));
+          header = new TrackHeader(this.state, t.id, () => this.trackMenu(t.id), (px, all) => this.setHeight(all ? 'all' : t.id, px));
           this.headerRows.set(t.id, header);
         }
-        header.update(t, row.index, t.id === this.state.selectedTrack?.id, row.folder !== undefined);
+        header.update(t, this.heightOf(t.id), t.id === this.state.selectedTrack?.id, row.folder !== undefined);
         want.push(header.element);
       } else {
         const id = row.folder.id;
@@ -203,6 +246,8 @@ export class Arrange {
     this.headers.style.transform = `translateY(${-this.scrollY}px)`;
     this.element.classList.toggle('no-tracks', song.tracks.length === 0);
   }
+
+  tick() { for (const row of this.headerRows.values()) row.tick(); }
 
   meter(levels: Map<number, number>) {
     for (const [id, row] of this.headerRows) row.meter(levels.get(id) ?? 0);
@@ -285,6 +330,13 @@ export class Arrange {
       } },
       { label: `Output: ${t.output !== undefined ? s.song.tracks.find(b => b.id === t.output)?.name ?? '?' : 'Master'}…`, action: () => outputMenu(s, t, row.left + 60, row.top + 30) },
       { label: 'Send to a new reverb return', disabled: (t.sends?.length ?? 0) >= 4, action: () => newBusFor(s, [t.id], 'send', 'Reverb return') },
+      { label: `MIDI output: ${t.midiOut ? `${t.midiOut.port}, channel ${t.midiOut.channel}` : 'none'}…`, disabled: t.kind === 'audio' || t.kind === 'bus', action: () => this.midiMenu(t, row.left + 60, row.top + 30) },
+      null,
+      { label: 'Colour…', action: () => colorMenu(row.left + 60, row.top + 30, t.color, trackColor({ id: t.id }), color => s.do({ type: 'updateTrack', id, props: { color } }, 'Track colour')) },
+      { label: 'Height…', action: () => contextMenu(row.left + 60, row.top + 30, [
+        ...([['Small', 34], ['Usual', trackHeight], ['Large', 110], ['Largest', 180]] as [string, number][]).map(([label, px]) => ({ label, hint: this.heightOf(id) === px ? '✓' : undefined, action: () => this.setHeight(id, px) })),
+        null, { label: 'Every track this height', action: () => this.setHeight('all', this.heightOf(id)) },
+      ]) },
       null,
       { label: 'Resample to an audio track', hint: s.song.loop.on ? 'loop range' : 'whole song', disabled: !t.regions.length, action: () => void resampleToTrack(s, t.id) },
       { label: 'Resample the mix to an audio track', action: () => void resampleToTrack(s, 'master') },
@@ -297,6 +349,21 @@ export class Arrange {
       ...others.slice(0, 8).map(f => ({ label: `Move to folder “${f.name}”`, action: () => { s.do({ type: 'updateTrack', id, props: { folder: f.id } }); } })),
       null,
       { label: 'Delete track', danger: true, action: () => s.do({ type: 'removeTrack', id }) },
+    ]);
+  }
+
+  // Which external synth a track plays, on which channel.
+  private midiMenu(t: Track, x: number, y: number) {
+    const s = this.state, now = t.midiOut, ports = s.midi.outputs;
+    if (now && !ports.includes(now.port)) ports.push(now.port);
+    const set = (midiOut: Track['midiOut'] | null) => s.do({ type: 'updateTrack', id: t.id, props: { midiOut } }, 'MIDI output');
+    contextMenu(x, y, [
+      { label: 'None', hint: now ? undefined : '✓', action: () => set(null) },
+      ...ports.map(port => ({ label: port, hint: now?.port === port ? '✓' : undefined, action: () => set({ channel: 1, ...now, port }) })),
+      ...(ports.length ? [] : [{ label: s.midi.problem ? 'MIDI is not available' : 'No MIDI outputs connected', disabled: true, action: () => {} }]),
+      ...(now ? [null,
+        { label: `Channel ${now.channel}…`, action: () => contextMenu(x, y, Array.from({ length: 16 }, (_, i) => ({ label: `Channel ${i + 1}`, hint: now.channel === i + 1 ? '✓' : undefined, action: () => set({ ...now, channel: i + 1 }) }))) },
+        { label: 'Play its sound here too', hint: now.local ? '✓' : undefined, action: () => set({ ...now, local: !now.local }) }] : []),
     ]);
   }
 
@@ -360,7 +427,7 @@ export class Arrange {
     this.headers.addEventListener('pointerdown', e => {
       // Anywhere but the controls; the sound line is a button, but a drag from it is a drag.
       const control = (e.target as HTMLElement).closest('button, input');
-      if (e.button !== 0 || (control && !control.matches('.track-sound'))) return;
+      if (e.button !== 0 || (control && !control.matches('.track-sound')) || (e.target as HTMLElement).closest('.track-sizer')) return;
       const el = (e.target as HTMLElement).closest('.track-header:not(.folder-header)');
       const id = el && [...this.headerRows].find(([, hd]) => hd.element === el)?.[0];
       if (id === undefined || id === null) return;
@@ -380,10 +447,12 @@ export class Arrange {
       if ('into' in d.target) {
         const row = this.rows.findIndex(r => r.kind === 'folder' && r.folder.id === (d.target as { into: number }).into);
         drop.className = 'header-drop into';
-        drop.style.top = `${row * trackHeight - this.scrollY}px`;
+        drop.style.height = `${this.rowHeight(row)}px`;
+        drop.style.top = `${this.rowTop(row)}px`;
       } else {
         drop.className = 'header-drop';
-        drop.style.top = `${Math.round((y + this.scrollY) / trackHeight) * trackHeight - this.scrollY - 1}px`;
+        drop.style.height = '';
+        drop.style.top = `${this.layout.tops[this.gapAt(y)] - this.scrollY - 1}px`;
       }
     });
     const end = () => {
@@ -407,11 +476,10 @@ export class Arrange {
   private dropTarget(id: number, y: number): { index: number; folder: number | null } | { into: number } | null {
     const song = this.state.song;
     const rows = this.rows;
-    const p = Math.max(0, (y + this.scrollY) / trackHeight);
-    const at = Math.floor(p), frac = p - at;
-    const hover = rows[at];
+    const at = this.rowAt(y), hover = rows[at];
+    const frac = hover ? (y - this.rowTop(at)) / this.rowHeight(at) : 0;
     if (hover?.kind === 'folder' && frac > 0.25 && frac < 0.75) return { into: hover.folder.id };
-    const gap = Math.min(rows.length, Math.round(p));
+    const gap = this.gapAt(y);
     const above = rows[gap - 1], below = rows[gap];
     const folder = above?.kind === 'folder' && !above.folded ? above.folder.id
       : above?.kind === 'track' && above.folder && below?.kind === 'track' && below.folder?.id === above.folder.id ? above.folder.id : null;
@@ -427,11 +495,11 @@ export class Arrange {
 
   // ---- ruler -----------------------------------------------------------------
   private drawRuler() {
-    const { ctx, w, h: height } = context2d(this.ruler);
+    const { ctx, w, h: full } = context2d(this.ruler);
+    const height = full - sectionStrip;
     const song = this.state.song;
-    const bar = this.state.barBeats;
     ctx.fillStyle = '#17191e';
-    ctx.fillRect(0, 0, w, height);
+    ctx.fillRect(0, 0, w, full);
     // Loop strip.
     ctx.fillStyle = '#1e2026';
     ctx.fillRect(0, 0, w, loopStrip);
@@ -439,24 +507,35 @@ export class Arrange {
     ctx.fillStyle = song.loop.on ? 'rgba(255,186,73,0.85)' : 'rgba(255,255,255,0.16)';
     roundRect(ctx, lx0, 2, lx1 - lx0, loopStrip - 4, 3);
     ctx.fill();
-    // Bars and beats.
-    const first = Math.floor(this.scrollBeat / bar) * bar;
-    const every = this.zoom * bar < 34 ? Math.ceil(34 / (this.zoom * bar)) : 1;
-    ctx.font = '11px "Segoe UI", sans-serif';
+    // Bars and beats, with the tempo and time-signature changes beside the bar numbers.
     ctx.textBaseline = 'top';
-    for (let b = first; this.xOf(b) < w; b += bar) {
-      const x = Math.round(this.xOf(b)) + 0.5;
-      const n = Math.round(b / bar);
-      if (n % every === 0) {
+    const tags = this.changes();
+    const wide = this.zoom * barAt(song, this.scrollBeat).length;
+    const every = wide < 34 ? Math.ceil(34 / wide) : 1;
+    let last = -Infinity;
+    for (const bar of barsBetween(song, this.scrollBeat, this.beatOf(w))) {
+      const x = Math.round(this.xOf(bar.start));
+      const tagged = tags.some(t => Math.abs(t.beat - bar.start) < 1e-6);
+      if ((bar.index % every === 0 && x - last >= 22) || tagged) {
+        last = x;
+        ctx.font = '11px "Segoe UI", sans-serif';
         ctx.fillStyle = '#9b9ea6';
-        ctx.fillText(String(n + 1), x + 3, loopStrip + 3);
+        ctx.fillText(String(bar.index + 1), x + 3.5, loopStrip + 3);
         ctx.fillStyle = '#4a4e58';
-        ctx.fillRect(x - 0.5, loopStrip, 1, height - loopStrip);
+        ctx.fillRect(x, loopStrip, 1, height - loopStrip);
       }
-      if (this.zoom >= 12) for (let k = 1; k < bar; k++) {
+      if (this.zoom * bar.count >= 12) for (let b = bar.count; b < bar.length - 1e-6; b += bar.count) {
         ctx.fillStyle = '#33363e';
-        ctx.fillRect(Math.round(this.xOf(b + k)), height - 6, 1, 6);
+        ctx.fillRect(Math.round(this.xOf(bar.start + b)), height - 6, 1, 6);
       }
+    }
+    for (const t of tags) {
+      if (t.x > w || t.x + t.width < 0) continue;
+      ctx.font = '600 10px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#17191e';
+      ctx.fillRect(t.x, loopStrip + 2, t.width, 13);
+      ctx.fillStyle = '#ffbf8f';
+      ctx.fillText(t.text, t.x + 2, loopStrip + 4);
     }
     // Markers.
     for (const m of song.markers) {
@@ -467,10 +546,11 @@ export class Arrange {
       ctx.font = '600 11px "Segoe UI", sans-serif';
       const tw = ctx.measureText(m.name).width;
       ctx.fillStyle = 'rgba(143,184,255,0.18)';
-      ctx.fillRect(x, loopStrip + 15, tw + 8, 13);
+      ctx.fillRect(x, loopStrip + 15, tw + 8, 10);
       ctx.fillStyle = '#cfe0ff';
-      ctx.fillText(m.name, x + 4, loopStrip + 15);
+      ctx.fillText(m.name, x + 4, loopStrip + 14);
     }
+    this.drawSections(ctx, w, height);
     // Playhead.
     const px = this.xOf(this.state.playhead);
     ctx.fillStyle = '#ff8a3d';
@@ -481,8 +561,144 @@ export class Arrange {
     ctx.fill();
   }
 
+  private drawSections(ctx: CanvasRenderingContext2D, w: number, top: number) {
+    const song = this.state.song, d = this.drag;
+    ctx.fillStyle = '#1b1c22';
+    ctx.fillRect(0, top, w, sectionStrip);
+    if (!song.sections?.length) {
+      ctx.font = '11px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#5a5e68';
+      ctx.fillText('Double-click here to name a section of the song', 6, top + 2);
+    }
+    for (const s of song.sections ?? []) {
+      const x0 = this.xOf(s.start), x1 = this.xOf(s.start + s.length);
+      if (x1 < 0 || x0 > w) continue;
+      const color = s.color ?? '#8a90a0', moving = d?.kind === 'section' && d.mode === 'move' && d.moved && d.id === s.id && !d.copy;
+      ctx.globalAlpha = moving ? 0.4 : 1;
+      ctx.fillStyle = withAlpha(color, 0.45);
+      roundRect(ctx, x0 + 0.5, top + 1, Math.max(2, x1 - x0 - 1), sectionStrip - 2, 3);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.fillRect(x0 + 0.5, top + 1, 3, sectionStrip - 2);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x0, top, Math.max(0, x1 - x0 - 3), sectionStrip); ctx.clip();
+      ctx.font = '600 11px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#f0f1f4';
+      ctx.fillText(s.name, Math.max(x0, 0) + 7, top + 2);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // The tempo and time-signature changes, as labels on the ruler.
+  private changes(): { beat: number; x: number; width: number; text: string; tempo?: number; signature?: number }[] {
+    const song = this.state.song;
+    if (!song.tempoMap?.length && !song.signatures?.length) return [];
+    const ctx = this.ruler.getContext('2d')!;
+    const at = new Map<string, { beat: number; text: string[]; tempo?: number; signature?: number }>();
+    const put = (beat: number) => { const k = beat.toFixed(4); if (!at.has(k)) at.set(k, { beat, text: [] }); return at.get(k)!; };
+    (song.signatures ?? []).forEach((p, i) => { const c = put(p.beat); c.text.push(p.timeSignature.join('/')); c.signature = i; });
+    (song.tempoMap ?? []).forEach((p, i) => { const c = put(p.beat); c.text.push(`${p.glide ? '→ ' : ''}${Math.round(p.bpm * 10) / 10}`); c.tempo = i; });
+    return [...at.values()].map(c => {
+      const text = c.text.join('  '), bar = barAt(song, c.beat);
+      ctx.font = '11px "Segoe UI", sans-serif';
+      const number = Math.abs(bar.start - c.beat) < 1e-6 ? ctx.measureText(String(bar.index + 1)).width + 7 : 1;
+      ctx.font = '600 10px "Segoe UI", sans-serif';
+      return { ...c, text, x: this.xOf(c.beat) + number, width: ctx.measureText(text).width + 4 };
+    });
+  }
+  private changeAt(x: number, y: number) { return y >= loopStrip && y < loopStrip + 14 ? this.changes().find(c => x >= c.x - 2 && x <= c.x + c.width + 2) ?? null : null; }
+
+  private sectionAt(x: number): { section: Section; part: 'start' | 'end' | 'body' } | null {
+    for (const s of this.state.song.sections ?? []) {
+      const x0 = this.xOf(s.start), x1 = this.xOf(s.start + s.length);
+      if (x < x0 || x > x1) continue;
+      return { section: s, part: x1 - x0 > 20 && x > x1 - 6 ? 'end' : x1 - x0 > 20 && x < x0 + 5 ? 'start' : 'body' };
+    }
+    return null;
+  }
+
+  private newSection(start: number, length?: number) {
+    const s = this.state, song = s.song;
+    const from = barAt(song, start);
+    const id = s.do({ type: 'addSection', start: length === undefined ? from.start : start, length: length ?? barStart(song, from.index + 8) - from.start });
+    if (id !== undefined) requestAnimationFrame(() => this.renameSection(id));
+  }
+  private renameSection(id: number) {
+    const s = this.state.song.sections?.find(x => x.id === id);
+    if (!s) return;
+    const r = this.ruler.getBoundingClientRect();
+    editInPlace(new DOMRect(r.left + Math.max(0, this.xOf(s.start)), r.bottom - sectionStrip - 4, 150, 24), s.name, text => {
+      if (text?.trim()) this.state.do({ type: 'updateSection', id, props: { name: text.trim() } }, 'Rename section');
+    });
+  }
+
+  private sectionMenu(sec: Section, x: number, y: number) {
+    const s = this.state, id = sec.id, end = sec.start + sec.length;
+    const inside = s.song.tracks.flatMap(t => t.regions.filter(r => r.start < end - 1e-6 && r.start + r.length > sec.start + 1e-6).map(r => r.id));
+    contextMenu(x, y, [
+      { label: 'Rename', action: () => this.renameSection(id) },
+      { label: 'Colour…', action: () => colorMenu(x, y, sec.color, '#8a90a0', color => s.do({ type: 'updateSection', id, props: { color } }, 'Section colour')) },
+      { label: 'Loop it', action: () => s.do({ type: 'setLoop', on: true, start: sec.start, end }) },
+      { label: 'Select its regions', disabled: !inside.length, action: () => { s.selectedRegions = new Set(inside); s.notify('selection'); } },
+      null,
+      { label: 'Copy it, straight after', hint: 'or Alt-drag', action: () => s.do({ type: 'copySection', id }) },
+      { label: 'Linked copy, straight after', hint: 'changes together', action: () => s.do({ type: 'copySection', id, linked: true }, 'Linked copy of section') },
+      null,
+      { label: 'Remove the name', hint: 'keeps the music', action: () => s.do({ type: 'removeSection', id }) },
+      { label: 'Delete the section and its music', danger: true, action: () => s.do({ type: 'removeSection', id, contents: true }) },
+    ]);
+  }
+
+  // Everything else that can happen at a place on the ruler.
+  private rulerMenu(x: number, y: number, clientX: number, clientY: number) {
+    const s = this.state, song = s.song, loop = song.loop;
+    const beat = s.snapBeat(this.beatOf(x), true), bar = barRound(song, Math.max(0, this.beatOf(x)));
+    const change = this.changeAt(x, y), m = this.markerAt(x, y);
+    const items: (MenuItem | null)[] = [];
+    if (m) items.push({ label: `Delete marker “${m.name}”`, danger: true, action: () => s.do({ type: 'removeMarker', id: m.id }) }, null);
+    if (change?.tempo !== undefined) {
+      const i = change.tempo, map = song.tempoMap!, p = map[i];
+      items.push(
+        { label: `Tempo ${Math.round(p.bpm * 10) / 10}…`, action: () => void this.askTempo(p.beat, p.bpm) },
+        { label: p.glide ? 'Jump to this tempo' : 'Glide to this tempo', hint: p.glide ? undefined : 'from the change before', action: () => s.do({ type: 'setTempoMap', points: map.map((q, k) => k === i ? { ...q, glide: !q.glide } : q) }) },
+        { label: 'Remove the tempo change', action: () => s.do({ type: 'setTempoMap', points: map.filter((_, k) => k !== i) }, 'Remove tempo change') });
+    }
+    if (change?.signature !== undefined) items.push({ label: 'Remove the time signature', action: () => s.do({ type: 'setSignature', beat: change.beat, timeSignature: null }) });
+    if (change) items.push(null);
+    items.push(
+      { label: 'Tempo change here…', action: () => void this.askTempo(beat) },
+      { label: 'Time signature here…', hint: `bar ${barAt(song, bar).index + 1}`, action: () => contextMenu(clientX, clientY, signatures.map(text => ({
+        label: text, hint: signatureAt(song, bar).join('/') === text ? '✓' : undefined,
+        action: () => s.do({ type: 'setSignature', beat: bar, timeSignature: text.split('/').map(Number) as [number, number] }),
+      }))) },
+      { label: 'Marker here', action: () => s.do({ type: 'addMarker', beat, name: `Marker ${song.markers.length + 1}` }) },
+      { label: 'Section here', disabled: !!this.sectionAt(x), action: () => this.newSection(this.beatOf(x)) },
+      { label: 'Section from the loop range', disabled: loop.end - loop.start < 0.01, action: () => this.newSection(loop.start, loop.end - loop.start) },
+      null,
+      { label: 'Insert empty bars here…', action: () => void this.askBars(bar) },
+      { label: 'Cut the loop range out of the song', danger: true, disabled: loop.end - loop.start < 0.01, action: () => s.do({ type: 'removeTime', from: loop.start, to: loop.end }) });
+    contextMenu(clientX, clientY, items);
+  }
+
+  private async askTempo(beat: number, now?: number) {
+    const s = this.state;
+    const text = await promptDialog(`Tempo from bar ${barAt(s.song, beat).index + 1} on (${minTempo} to ${maxTempo} beats per minute)`, String(now ?? Math.round(s.song.tempo)), 'Set');
+    const bpm = text === null ? NaN : parseFloat(text);
+    if (!Number.isFinite(bpm)) return;
+    if (beat < 1e-6) { s.do({ type: 'setSong', tempo: bpm }, 'Tempo'); return; }
+    const map = s.song.tempoMap ?? [], had = map.find(p => Math.abs(p.beat - beat) < 1e-6);
+    s.do({ type: 'setTempoMap', points: had ? map.map(p => p === had ? { ...p, bpm } : p) : [...map, { beat, bpm }].sort((a, b) => a.beat - b.beat) });
+  }
+  private async askBars(at: number) {
+    const bar = barAt(this.state.song, at);
+    const text = await promptDialog(`How many empty bars to insert before bar ${bar.index + 1}?`, '4', 'Insert');
+    const n = text === null ? NaN : Math.round(parseFloat(text));
+    if (n > 0 && n <= 500) this.state.do({ type: 'insertTime', at, length: n * bar.length }, `Insert ${n} bar${n === 1 ? '' : 's'}`);
+  }
+
   private markerAt(x: number, y: number) {
-    if (y < loopStrip + 13) return null;
+    if (y < loopStrip + 13 || y >= this.ruler.clientHeight - sectionStrip) return null;
     const ctx = this.ruler.getContext('2d')!;
     ctx.font = '600 11px "Segoe UI", sans-serif';
     for (const m of [...this.state.song.markers].reverse()) {
@@ -500,6 +716,13 @@ export class Arrange {
       const { x, y } = pos(e);
       c.setPointerCapture(e.pointerId);
       const song = this.state.song;
+      if (y >= c.clientHeight - sectionStrip) {
+        const hit = this.sectionAt(x);
+        if (!hit) return;
+        this.drag = { kind: 'section', id: hit.section.id, mode: hit.part === 'body' ? 'move' : hit.part, x0: x, copy: e.altKey, moved: false, to: hit.section.start };
+        if (hit.part !== 'body') this.state.history.begin('Resize section');
+        return;
+      }
       if (y < loopStrip) {
         const lx0 = this.xOf(song.loop.start), lx1 = this.xOf(song.loop.end);
         // With the loop off its old range is only a hint: a drag draws a new one.
@@ -528,11 +751,22 @@ export class Arrange {
       if (!d) {
         const song = this.state.song;
         const lx0 = this.xOf(song.loop.start), lx1 = this.xOf(song.loop.end);
+        if (y >= c.clientHeight - sectionStrip) { const hit = this.sectionAt(x); c.style.cursor = !hit ? 'default' : hit.part === 'body' ? 'grab' : 'ew-resize'; return; }
         c.style.cursor = y < loopStrip ? (song.loop.on && (Math.abs(x - lx0) < 6 || Math.abs(x - lx1) < 6) ? 'ew-resize' : 'pointer')
           : this.markerAt(x, y) ? 'grab' : 'text';
         return;
       }
       if (d.kind === 'playhead') this.state.setPlayhead(this.snap(this.beatOf(x), true));
+      else if (d.kind === 'section') {
+        if (Math.abs(x - d.x0) > 4) d.moved = true;
+        if (!d.moved) return;
+        const beat = Math.max(0, this.beatOf(x));
+        if (d.mode === 'move') { d.copy = e.altKey; d.to = barRound(this.state.song, beat); this.draw(); return; }
+        const s = this.state.history.gestureBase.sections!.find(q => q.id === d.id)!, end = s.start + s.length;
+        const at = e.shiftKey ? this.snap(beat, true) : barRound(this.state.song, beat);
+        const start = Math.min(at, end - 1);
+        this.state.history.preview([{ type: 'updateSection', id: d.id, props: d.mode === 'start' ? { start, length: end - start } : { length: Math.max(1, at - s.start) } }]);
+      }
       else if (d.kind === 'marker') {
         this.state.history.preview([{ type: 'updateMarker', id: d.id, beat: this.snap(d.beat + (x - d.x0) / this.zoom, true) }]);
       } else if (d.kind === 'loop') {
@@ -560,11 +794,29 @@ export class Arrange {
           this.state.do({ type: 'setLoop', on: !this.state.song.loop.on }, this.state.song.loop.on ? 'Loop off' : 'Loop on');
         } else this.state.history.commit();
       } else if (d.kind === 'marker') this.state.history.commit();
+      else if (d.kind === 'section') {
+        if (d.mode !== 'move') this.state.history.commit();
+        else if (d.moved) this.state.do(d.copy ? { type: 'copySection', id: d.id, to: d.to } : { type: 'moveSection', id: d.id, to: d.to });
+        this.draw();
+      }
     };
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
+    c.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      const { x, y } = pos(e);
+      const hit = y >= c.clientHeight - sectionStrip ? this.sectionAt(x) : null;
+      if (hit) this.sectionMenu(hit.section, e.clientX, e.clientY); else this.rulerMenu(x, y, e.clientX, e.clientY);
+    });
     c.addEventListener('dblclick', e => {
       const { x, y } = pos(e);
+      if (y >= c.clientHeight - sectionStrip) {
+        const hit = this.sectionAt(x);
+        if (hit) this.renameSection(hit.section.id); else this.newSection(this.beatOf(x));
+        return;
+      }
+      const change = this.changeAt(x, y);
+      if (change?.tempo !== undefined) { void this.askTempo(change.beat, this.state.song.tempoMap![change.tempo].bpm); return; }
       const m = this.markerAt(x, y);
       if (!m) return;
       const r = c.getBoundingClientRect();
@@ -580,26 +832,24 @@ export class Arrange {
   // A region's box, on the given row of the timeline.
   private regionRect(row: number, r: Region) {
     const x0 = this.xOf(r.start), x1 = this.xOf(r.start + r.length);
-    const y = row * trackHeight - this.scrollY;
-    return { x: x0, y: y + 3, w: Math.max(2, x1 - x0), h: trackHeight - 6 };
+    return { x: x0, y: this.rowTop(row) + 3, w: Math.max(2, x1 - x0), h: this.rowHeight(row) - 6 };
   }
 
   private drawLanes() {
     const { ctx, w, h: height } = context2d(this.lanes);
     const s = this.state;
     const song = s.song;
-    const bar = s.barBeats;
     ctx.fillStyle = '#131418';
     ctx.fillRect(0, 0, w, height);
     // Lanes.
     const rows = this.rows;
     rows.forEach((row, i) => {
-      const y = i * trackHeight - this.scrollY;
-      if (y > height || y + trackHeight < 0) return;
+      const y = this.rowTop(i), tall = this.rowHeight(i);
+      if (y > height || y + tall < 0) return;
       ctx.fillStyle = row.kind === 'folder' ? '#18191f' : row.track.id === s.selectedTrack?.id ? '#1b1d23' : i % 2 ? '#15161a' : '#141519';
-      ctx.fillRect(0, y, w, trackHeight);
+      ctx.fillRect(0, y, w, tall);
       ctx.fillStyle = '#202228';
-      ctx.fillRect(0, y + trackHeight - 1, w, 1);
+      ctx.fillRect(0, y + tall - 1, w, 1);
     });
     // Loop range tint.
     if (song.loop.on) {
@@ -607,28 +857,29 @@ export class Arrange {
       ctx.fillRect(this.xOf(song.loop.start), 0, (song.loop.end - song.loop.start) * this.zoom, height);
     }
     // Grid.
-    const first = Math.floor(this.scrollBeat / bar) * bar;
-    for (let b = first; this.xOf(b) < w; b += bar) {
+    const step = s.grid;
+    for (const bar of barsBetween(song, this.scrollBeat, this.beatOf(w))) {
+      const lines = (every: number, color: string) => {
+        ctx.fillStyle = color;
+        for (let b = every; b < bar.length - 1e-6; b += every) ctx.fillRect(Math.round(this.xOf(bar.start + b)), 0, 1, height);
+      };
+      if (typeof step === 'number' && step > 0 && step * this.zoom >= 9 && step < bar.count) lines(step, '#181a1e');
+      if (this.zoom * bar.count >= 16) lines(bar.count, '#1b1d22');
       ctx.fillStyle = '#25272e';
-      ctx.fillRect(Math.round(this.xOf(b)), 0, 1, height);
-      if (this.zoom >= 16) for (let k = 1; k < bar; k++) {
-        ctx.fillStyle = '#1b1d22';
-        ctx.fillRect(Math.round(this.xOf(b + k)), 0, 1, height);
-      }
+      if (bar.length * this.zoom >= 6 || bar.index % 4 === 0) ctx.fillRect(Math.round(this.xOf(bar.start)), 0, 1, height);
     }
     // Regions; a folder's row shows its tracks' regions as thin bars, one line per track.
     rows.forEach((row, i) => {
       if (row.kind === 'track') {
-        const color = trackColors[row.track.id % trackColors.length];
-        for (const r of row.track.regions) this.drawRegion(ctx, i, row.track, r, color, w);
+        for (const r of row.track.regions) this.drawRegion(ctx, i, row.track, r, regionColor(row.track, r), w);
         return;
       }
-      const y = i * trackHeight - this.scrollY;
+      const y = this.rowTop(i);
       if (y > height || y + trackHeight < 0) return;
       const n = row.tracks.length, span = trackHeight - 12;
       const lane = Math.min(6, span / n);
       row.tracks.forEach((t, k) => {
-        ctx.fillStyle = withAlpha(trackColors[t.id % trackColors.length], 0.75);
+        ctx.fillStyle = withAlpha(trackColor(t), 0.75);
         const ly = y + 6 + (span - lane * n) / 2 + k * lane;
         for (const r of t.regions) {
           const x0 = this.xOf(r.start), x1 = this.xOf(r.start + r.length);
@@ -645,14 +896,21 @@ export class Arrange {
       const lane = t.automation.find(l => l.param === key);
       if (!lane || !lane.points.length) return;
       const spec = trackSpec(lane.param);
-      const top = i * trackHeight - this.scrollY + 6, span = trackHeight - 12;
+      const top = this.rowTop(i) + 6, span = this.rowHeight(i) - 12;
+      if (top > height || top + span < 0) return;
       const yOf = (v: number) => top + (1 - toUnit(spec, v)) * span;
       ctx.strokeStyle = lane.on ? 'rgba(111,195,178,0.85)' : 'rgba(155,158,166,0.5)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(0, yOf(lane.points[0].value));
-      for (const p of lane.points) ctx.lineTo(this.xOf(p.beat), yOf(p.value));
-      ctx.lineTo(w, yOf(lane.points[lane.points.length - 1].value));
+      const flat = lanePoints(lane.points), last = lane.points[lane.points.length - 1];
+      ctx.moveTo(0, yOf(laneValue(flat, this.scrollBeat)));
+      lane.points.forEach((p, k) => {
+        const x = this.xOf(p.beat), before = lane.points[k - 1];
+        if (x < 0) return;
+        if (before && (before.curve || spec.curve === 'log')) for (let px = Math.max(0, this.xOf(before.beat)); px < x && px < w; px += 4) ctx.lineTo(px, yOf(laneValue(flat, this.beatOf(px))));
+        ctx.lineTo(x, yOf(p.value));
+      });
+      ctx.lineTo(Math.max(w, this.xOf(last.beat)), yOf(last.value));
       ctx.stroke();
       ctx.lineWidth = 1;
     });
@@ -660,11 +918,11 @@ export class Arrange {
     const rec = this.recorder;
     if (s.recording && rec.trackId !== null && this.rowOfTrack(rec.trackId) >= 0) {
       const i = this.rowOfTrack(rec.trackId);
-      const y = i * trackHeight - this.scrollY;
+      const y = this.rowTop(i), tall = this.rowHeight(i);
       ctx.fillStyle = '#ff6b5e';
       for (const [pitch, p] of rec.pending) {
         const x0 = this.xOf(p.beat), x1 = Math.max(x0 + 2, this.xOf(s.playhead < p.beat ? song.loop.end : s.playhead));
-        const ny = y + 18 + (1 - (pitch - 24) / 84) * (trackHeight - 26);
+        const ny = y + 18 + (1 - (pitch - 24) / 84) * (tall - 26);
         ctx.fillRect(x0, ny, x1 - x0, 2.5);
       }
     }
@@ -677,7 +935,19 @@ export class Arrange {
       ctx.fillRect(x, y, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
       ctx.strokeRect(x + 0.5, y + 0.5, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
     }
-    // Markers and playhead lines.
+    // Where a dragged section will go in.
+    if (d?.kind === 'section' && d.mode === 'move' && d.moved) {
+      const from = song.sections?.find(x => x.id === d.id);
+      if (from) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(this.xOf(from.start), 0, from.length * this.zoom, height); }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.round(this.xOf(d.to)) - 1, 0, 3, height);
+    }
+    // Section edges, markers and playhead lines.
+    for (const x of song.sections ?? []) {
+      ctx.fillStyle = withAlpha(x.color ?? '#8a90a0', 0.35);
+      ctx.fillRect(Math.round(this.xOf(x.start)), 0, 1, height);
+      ctx.fillRect(Math.round(this.xOf(x.start + x.length)), 0, 1, height);
+    }
     for (const m of song.markers) {
       ctx.fillStyle = 'rgba(143,184,255,0.25)';
       ctx.fillRect(Math.round(this.xOf(m.beat)), 0, 1, height);
@@ -710,10 +980,10 @@ export class Arrange {
     }
     ctx.fillStyle = withAlpha(base, selected ? 0.85 : 0.6);
     ctx.fillRect(rect.x, rect.y, rect.w, 15);
-    if (r.audio) { this.drawWave(ctx, r, rect, w, selected); this.drawFades(ctx, r, rect); }
+    if (r.audio && rect.h >= 34) { this.drawWave(ctx, r, rect, w, selected); this.drawFades(ctx, r, rect); }
     // Notes, scaled to the region's pitch range.
     const notes = regionNotesInSong(r);
-    if (notes.length) {
+    if (notes.length && rect.h >= 26) {
       let lo = 127, hi = 0;
       for (const n of notes) { lo = Math.min(lo, n.note.pitch); hi = Math.max(hi, n.note.pitch); }
       lo -= 2; hi += 2;
@@ -731,7 +1001,7 @@ export class Arrange {
     ctx.font = '600 11px "Segoe UI", sans-serif';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#0d0e10';
-    const name = r.name || t.name;
+    const name = `${r.link !== undefined ? '⛓ ' : ''}${r.name || t.name}`;
     ctx.save();
     ctx.beginPath();
     ctx.rect(rect.x, rect.y, rect.w - 4, 15);
@@ -748,23 +1018,25 @@ export class Arrange {
   private drawWave(ctx: CanvasRenderingContext2D, r: Region, rect: { x: number; y: number; w: number; h: number }, w: number, selected: boolean) {
     const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
     const top = rect.y + 17, span = rect.h - 19, mid = top + span / 2;
-    const heard = heardAudio(this.state.song, r.audio!);
+    const heard = heardAudio(this.state.song, r.audio!, r);
     if (!info || !heard || !samples.has(heard.file)) {
       ctx.fillStyle = 'rgba(255,255,255,0.4)';
       ctx.font = '11px "Segoe UI", sans-serif';
       ctx.fillText(!info || samples.missing.has(info.file) ? 'sample file missing' : 'loading…', Math.max(rect.x, 0) + 5, mid);
       return;
     }
-    const framesPerBeat = sampleRate * 60 / this.state.song.tempo;
-    const framesPerPx = framesPerBeat / this.zoom;
+    // Through a tempo change the recording takes up more or less of the timeline from one pixel to the next.
+    const song = this.state.song, uneven = !!song.tempoMap?.length;
+    const frameAt = (px: number) => heard.from + secondsBetween(song, r.start, r.start + (px - rect.x) / this.zoom) * sampleRate;
+    const framesPerPx = Math.max(1e-6, (frameAt(rect.x + rect.w) - heard.from) / rect.w);
     const bucket = samples.bucketSize(framesPerPx);
     const peaks = samples.peaks(heard.file, framesPerPx)!;
     const gain = 10 ** (r.audio!.gainDb / 20);
     const from = Math.max(0, Math.floor(rect.x)), to = Math.min(w, Math.ceil(rect.x + rect.w));
     ctx.fillStyle = selected ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.7)';
     for (let px = from; px < to; px++) {
-      const f0 = heard.from + (px - rect.x) * framesPerPx;
-      const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((f0 + framesPerPx) / bucket));
+      const f0 = uneven ? frameAt(px) : heard.from + (px - rect.x) * framesPerPx;
+      const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((uneven ? frameAt(px + 1) : f0 + framesPerPx) / bucket));
       let lo = 0, hi = 0;
       for (let b = b0; b < b1 && b * 2 < peaks.length; b++) { if (peaks[b * 2] < lo) lo = peaks[b * 2]; if (peaks[b * 2 + 1] > hi) hi = peaks[b * 2 + 1]; }
       if (b0 * 2 >= peaks.length) break;
@@ -869,8 +1141,9 @@ export class Arrange {
       if (s.song.view.editingRegion !== hit.region.id) s.history.setView({ editingRegion: hit.region.id });
       s.notify('selection');
       if (hit.part === 'body') {
-        this.drag = { kind: 'move', ids: [...s.selectedRegions], anchor: hit.region.id, x0: x, y0: y, copy: e.altKey, moved: false };
-        s.history.begin(e.altKey ? 'Copy region' : 'Move region');
+        const linked = e.altKey && (e.ctrlKey || e.metaKey);
+        this.drag = { kind: 'move', ids: [...s.selectedRegions], anchor: hit.region.id, x0: x, y0: y, copy: e.altKey, linked, moved: false };
+        s.history.begin(linked ? 'Linked copy' : e.altKey ? 'Copy region' : 'Move region');
       } else if (hit.part === 'fadeIn' || hit.part === 'fadeOut') {
         this.drag = { kind: 'fade', id: hit.region.id, side: hit.part };
         s.history.begin(hit.part === 'fadeIn' ? 'Fade in' : 'Fade out');
@@ -918,8 +1191,7 @@ export class Arrange {
       if (hit) { s.openEditor(hit.region.id); return; }
       const track = s.song.tracks[this.trackAt(y)];
       if (!track) return;
-      const bar = s.barBeats;
-      const start = Math.floor(this.beatOf(x) / bar) * bar;
+      const { start, length: bar } = barAt(s.song, Math.max(0, this.beatOf(x)));
       if (track.kind === 'audio') {
         void s.sampling.pick().then((list: File[]) => { if (list.length) void this.importAt(list, this.snap(this.beatOf(x)), track.id); });
         return;
@@ -968,19 +1240,36 @@ export class Arrange {
       const s = this.state;
       if (hit && !s.selectedRegions.has(hit.region.id)) { s.selectedRegions = new Set([hit.region.id]); s.notify('selection'); }
       const any = s.selectedRegions.size > 0;
+      const chosen = s.song.tracks.flatMap(t => t.regions.filter(r => s.selectedRegions.has(r.id)));
+      const oneTrack = new Set(chosen.map(r => findRegion(s.song, r.id)!.track.id)).size === 1;
+      const ids = chosen.map(r => r.id), looped = chosen.length === 1 && chosen[0].length > chosen[0].loopLength + 1e-6;
       contextMenu(e.clientX, e.clientY, [
         hit?.region.audio
           ? { label: 'Chop in a sampler', hint: '16 pads', action: () => void this.chopClip(hit.region) }
           : { label: 'Open in piano roll', disabled: !hit, action: () => hit && s.openEditor(hit.region.id) },
         { label: 'Rename region', disabled: !hit, action: () => hit && this.renameRegion(hit.region.id) },
+        { label: 'Colour…', disabled: !hit, action: () => hit && colorMenu(e.clientX, e.clientY, hit.region.color, trackColor(hit.track), color => {
+          s.history.begin('Region colour');
+          for (const id of ids) s.do({ type: 'updateRegion', id, props: { color } });
+          s.history.commit();
+        }) },
         ...(hit?.region.audio ? [{ label: 'Remove fades', disabled: !hit.region.audio.fadeIn && !hit.region.audio.fadeOut,
           action: () => s.do({ type: 'updateRegion', id: hit.region.id, props: { audio: { fadeIn: 0, fadeOut: 0 } } }, 'Remove fades') }] : []),
         null,
         { label: 'Split at playhead', hint: 'Ctrl+T', disabled: !any, action: () => this.split() },
+        looped
+          ? { label: 'Write out the loop', hint: 'Ctrl+J', action: () => this.merge() }
+          : { label: 'Merge into one region', hint: 'Ctrl+J', disabled: chosen.length < 2 || !oneTrack || chosen.some(r => r.audio), action: () => this.merge() },
         { label: 'Duplicate', hint: 'Ctrl+D', disabled: !any, action: () => this.duplicate() },
+        { label: 'Linked copy', hint: 'Ctrl+Shift+D', disabled: !chosen.some(r => !r.audio), action: () => this.duplicate(true) },
+        ...(chosen.some(r => r.link !== undefined) ? [
+          { label: 'Select what is linked with it', action: () => { s.selectedRegions = new Set(chosen.flatMap(r => linkedWith(s.song, r).map(x => x.id))); s.notify('selection'); } },
+          { label: 'Unlink', hint: 'notes of its own', action: () => { s.do({ type: 'unlinkRegions', ids }); } },
+        ] : []),
         { label: 'Copy', hint: 'Ctrl+C', disabled: !any, action: () => this.copy() },
         { label: 'Paste at playhead', hint: 'Ctrl+V', disabled: !this.clipboard.length, action: () => this.paste() },
         null,
+        { label: 'Automation follows regions', hint: s.song.view.follow ? 'on' : 'off', action: () => s.history.setView({ follow: !s.song.view.follow }) },
         { label: 'Delete', hint: 'Del', danger: true, disabled: !any, action: () => this.deleteSelected() },
       ]);
     });
@@ -990,7 +1279,7 @@ export class Arrange {
   private async chopClip(r: Region) {
     const s = this.state;
     const info = s.song.samples.find(x => x.id === r.audio?.sample);
-    const part = r.audio && clipPart(s.song, r.audio, r.length);
+    const part = r.audio && clipPart(s.song, r.audio, r);
     if (!info || !part) { s.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     try {
       const id = await s.sampling.useInSampler(part, r.name || info.name, info.source, null, 'chop');
@@ -1027,25 +1316,24 @@ export class Arrange {
     // Up and down in steps of shown tracks, so folder rows and folded tracks are skipped.
     const shown = rowsOf(base).flatMap(row => row.kind === 'track' ? [row.track.id] : []);
     const indexes = d.ids.map((id: number) => base.tracks.findIndex((t: Track) => t.regions.some(r => r.id === id)));
-    const places = indexes.map(k => shown.indexOf(base.tracks[k].id));
+    const spots = indexes.map(k => shown.indexOf(base.tracks[k].id));
     const anchorPlace = shown.indexOf(findRegion(base, d.anchor)!.track.id);
     const pointerRow = this.rows[this.rowAt(y)];
     if (pointerRow?.kind === 'track' && anchorPlace >= 0) d.dt = shown.indexOf(pointerRow.track.id) - anchorPlace;
     else if (this.rowAt(y) >= this.rows.length && anchorPlace >= 0) d.dt = shown.length - 1 - anchorPlace;
-    const visible = places.filter(p => p >= 0);
+    const visible = spots.filter(p => p >= 0);
     const dt = visible.length ? Math.max(-Math.min(...visible), Math.min(shown.length - 1 - Math.max(...visible), d.dt ?? 0)) : 0;
     const minStart = Math.min(...d.ids.map((id: number) => findRegion(base, id)!.region.start));
     const shift = Math.max(delta, -minStart);
-    const cmds: Command[] = [];
-    d.ids.forEach((id: number, k: number) => {
+    const places = d.ids.map((id: number, k: number): RegionPlace => {
       const r = findRegion(base, id)!.region;
       // Recordings stay on audio tracks, and notes off them.
-      const target = places[k] >= 0 ? findTrack(base, shown[places[k] + dt])! : base.tracks[indexes[k]];
+      const target = spots[k] >= 0 ? findTrack(base, shown[spots[k] + dt])! : base.tracks[indexes[k]];
       const trackId = !!r.audio === (target.kind === 'audio') ? target.id : base.tracks[indexes[k]].id;
-      if (d.copy) cmds.push({ type: 'addRegion', trackId, region: { ...r, start: r.start + shift } });
-      else cmds.push({ type: 'updateRegion', id, props: { start: r.start + shift, trackId } });
+      return { id, start: r.start + shift, trackId };
     });
-    s.history.preview(cmds);
+    const automation = !!base.view.follow;
+    s.history.preview([d.copy ? { type: 'copyRegions', copies: places, linked: d.linked, automation } : { type: 'moveRegions', moves: places, automation }]);
   }
 
   // Dragging a fade handle: the fade's length snaps to the grid (Shift for free), up to what the other fade leaves.
@@ -1055,7 +1343,8 @@ export class Arrange {
     if (!r?.audio) return;
     const raw = d.side === 'fadeIn' ? this.beatOf(x) - r.start : r.start + r.length - this.beatOf(x);
     const other = d.side === 'fadeIn' ? r.audio.fadeOut ?? 0 : r.audio.fadeIn ?? 0;
-    const snapped = free ? raw : Math.round(raw / this.grid()) * this.grid();
+    const step = s.stepAt(r.start);
+    const snapped = free ? raw : Math.round(raw / step) * step;
     const length = Math.max(0, Math.min(r.length - other, snapped));
     s.history.preview([{ type: 'updateRegion', id: r.id, props: { audio: { [d.side]: length } } }]);
   }
@@ -1065,21 +1354,25 @@ export class Arrange {
     const base = s.history.gestureBase;
     const r = findRegion(base, d.id)!.region;
     const looped = r.length > r.loopLength + 1e-9;
-    const min = Math.min(0.25, this.grid());
+    const min = Math.min(0.25, s.stepAt(r.start));
     if (d.side === 'left') {
       const raw = r.start + (x - d.x0) / this.zoom;
       let start = Math.min(r.start + r.length - min, free ? Math.max(0, raw) : this.snap(raw));
       if (r.audio) {
         // Trimming a recording's start: what it plays moves with the edge, back to the recording's own start at most.
-        start = Math.max(start, r.start + clipBeatsAt(base, r.audio, 0));
+        start = Math.max(start, r.start + clipBeatsAt(base, r.audio, 0, r.start));
         const shift = start - r.start;
-        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: Math.max(0, clipSourceTime(base, r.audio, shift)) } } }]);
+        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: Math.max(0, clipSourceTime(base, r.audio, shift, r.start)) } } }]);
         return;
       }
+      // The notes move against the region's start, so a linked one goes on its own.
+      const alone: Command = { type: 'unlinkRegions', ids: [r.id] };
+      const own = r.link === undefined ? r : findRegion(apply(base, alone).song, r.id)!.region;
       const shift = start - r.start;
       s.history.preview([
+        ...(r.link === undefined ? [] : [alone]),
         { type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, loopLength: r.loopLength - shift } },
-        { type: 'updateNotes', regionId: r.id, changes: r.notes.map(n => ({ id: n.id, start: n.start - shift })) },
+        { type: 'updateNotes', regionId: r.id, changes: own.notes.map(n => ({ id: n.id, start: n.start - shift })) },
         ...(['sustain', 'bend', 'mod'] as const).map(kind => ({
           type: 'setControls' as const, regionId: r.id, kind, from: -Infinity, to: Infinity,
           points: r.controls.filter(c => c.kind === kind).map(c => ({ beat: c.beat - shift, value: c.value })),
@@ -1147,22 +1440,36 @@ export class Arrange {
     s.history.commit();
   }
 
-  duplicate() {
+  // linked: the copies share the originals' notes, so a change to one is a change to all.
+  duplicate(linked = false) {
     const s = this.state;
-    const regions = [...s.selectedRegions].map(id => findRegion(s.song, id)).filter(Boolean) as { track: Track; region: Region }[];
+    const regions = s.song.tracks.flatMap(t => t.regions.filter(r => s.selectedRegions.has(r.id)));
     if (!regions.length) return;
-    const end = Math.max(...regions.map(x => x.region.start + x.region.length));
-    const start = Math.min(...regions.map(x => x.region.start));
-    const bar = s.barBeats;
-    const shift = Math.ceil((end - start) / bar - 1e-9) * bar;
-    s.history.begin('Duplicate');
-    const made: number[] = [];
-    for (const { track, region } of regions) {
-      const id = s.history.do({ type: 'addRegion', trackId: track.id, region: { ...region, start: region.start + shift } });
-      if (id !== undefined) made.push(id);
-    }
-    s.history.commit();
-    s.selectedRegions = new Set(made);
+    const end = Math.max(...regions.map(r => r.start + r.length));
+    const start = Math.min(...regions.map(r => r.start));
+    // As many whole bars later as they take up.
+    const bar = barAt(s.song, start).length;
+    const shift = Math.max(bar, barCeil(s.song, start + (end - start) - 1e-6) - barAt(s.song, start).start);
+    const least = Math.ceil((end - start) / bar - 1e-9) * bar;
+    this.copyTo(regions.map(r => ({ id: r.id, start: r.start + (s.song.signatures?.length ? shift : least) })), linked, linked ? 'Linked copy' : 'Duplicate');
+  }
+
+  private copyTo(copies: RegionPlace[], linked: boolean, label: string) {
+    const s = this.state;
+    const first = s.do({ type: 'copyRegions', copies, linked, automation: !!s.song.view.follow }, label);
+    if (first === undefined) return;
+    s.selectedRegions = new Set(copies.map((_, i) => first + i));
+    s.notify('selection');
+  }
+
+  // Several regions of a track into one; or one looped region with its repeats written out.
+  merge() {
+    const s = this.state;
+    if (!s.selectedRegions.size) return;
+    const id = s.do({ type: 'mergeRegions', ids: [...s.selectedRegions] });
+    if (id === undefined) return;
+    s.selectedRegions = new Set([id]);
+    s.history.setView({ editingRegion: id });
     s.notify('selection');
   }
 
@@ -1172,20 +1479,25 @@ export class Arrange {
     if (!found.length) return;
     const first = Math.min(...found.map(f => s.song.tracks.indexOf(f.track)));
     const start = Math.min(...found.map(f => f.region.start));
-    this.clipboard = found.map(f => ({ trackOffset: s.song.tracks.indexOf(f.track) - first, region: { ...f.region, start: f.region.start - start } }));
+    this.clipboard = found.map(f => ({ trackOffset: s.song.tracks.indexOf(f.track) - first, from: f.region, region: { ...f.region, start: f.region.start - start } }));
   }
 
   paste() {
     const s = this.state;
     if (!this.clipboard.length || !s.song.tracks.length) return;
     const base = Math.max(0, s.song.tracks.indexOf(s.selectedTrack!));
+    const places = this.clipboard.map(c => ({ trackId: s.song.tracks[Math.min(s.song.tracks.length - 1, base + c.trackOffset)].id, start: s.playhead + c.region.start }));
+    // Regions still as they were when copied are copied from the song, so their automation can come along.
+    if (this.clipboard.every(c => findRegion(s.song, c.from.id)?.region === c.from)) {
+      this.copyTo(this.clipboard.map((c, i) => ({ id: c.from.id, ...places[i] })), false, 'Paste');
+      return;
+    }
     s.history.begin('Paste');
     const made: number[] = [];
-    for (const c of this.clipboard) {
-      const track = s.song.tracks[Math.min(s.song.tracks.length - 1, base + c.trackOffset)];
-      const id = s.history.do({ type: 'addRegion', trackId: track.id, region: { ...c.region, start: s.playhead + c.region.start } });
+    this.clipboard.forEach((c, i) => {
+      const id = s.do({ type: 'addRegion', trackId: places[i].trackId, region: { ...c.region, start: places[i].start } });
       if (id !== undefined) made.push(id);
-    }
+    });
     s.history.commit();
     s.selectedRegions = new Set(made);
     s.notify('selection');
@@ -1215,7 +1527,8 @@ export class Arrange {
     const ctrl = e.ctrlKey || e.metaKey;
     if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return true; }
     if (ctrl && e.code === 'KeyT') { this.split(); return true; }
-    if (ctrl && e.code === 'KeyD') { this.duplicate(); return true; }
+    if (ctrl && e.code === 'KeyD') { this.duplicate(e.shiftKey); return true; }
+    if (ctrl && e.code === 'KeyJ') { this.merge(); return true; }
     if (ctrl && e.code === 'KeyC') { this.copy(); return true; }
     if (ctrl && e.code === 'KeyX') { this.copy(); this.deleteSelected(); return true; }
     if (ctrl && e.code === 'KeyV') { this.paste(); return true; }
@@ -1238,7 +1551,7 @@ class TrackHeader {
   private level: HTMLElement;
   private stripe: HTMLElement;
 
-  constructor(state: AppState, id: number, menu: () => void) {
+  constructor(state: AppState, id: number, menu: () => void, resize: (px: number | null, all: boolean) => void) {
     this.state = state;
     this.id = id;
     this.stripe = h('div.stripe');
@@ -1250,13 +1563,26 @@ class TrackHeader {
     this.pan = h('input.track-pan', { type: 'range', min: '-1', max: '1', step: '0.02', 'aria-label': 'Pan' }) as HTMLInputElement;
     this.level = h('div.track-level-fill');
     const more = h('button.track-more', { 'aria-label': 'Track menu', title: 'Track menu' }, '⋯');
+    const sizer = h('div.track-sizer', { title: 'Drag to change this row’s height (Shift: every row; double-click: the usual height)' });
     this.element = h('div.track-header', {},
       this.stripe,
       h('div.track-main', {},
         h('div.track-top', {}, this.name, this.mute, this.solo, more),
         h('div.track-mid', {}, this.sound),
         h('div.track-bottom', {}, this.volume, this.pan)),
-      h('div.track-level', {}, this.level));
+      h('div.track-level', {}, this.level), sizer);
+    sizer.addEventListener('dblclick', e => resize(null, e.shiftKey));
+    sizer.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sizer.setPointerCapture(e.pointerId);
+      const y0 = e.clientY, from = this.element.offsetHeight;
+      const move = (m: PointerEvent) => { if (m.clientY !== y0) resize(from + m.clientY - y0, m.shiftKey); };
+      sizer.addEventListener('pointermove', move);
+      const up = () => sizer.removeEventListener('pointermove', move);
+      sizer.addEventListener('pointerup', up, { once: true });
+      sizer.addEventListener('pointercancel', up, { once: true });
+    });
 
     this.element.addEventListener('pointerdown', () => state.selectTrack(id));
     this.element.addEventListener('contextmenu', e => { e.preventDefault(); menu(); });
@@ -1275,19 +1601,31 @@ class TrackHeader {
       const t = this.track();
       if (t) state.do({ type: 'updateTrack', id, props: { solo: !t.solo } }, t.solo ? 'Unsolo' : 'Solo');
     });
-    this.volume.addEventListener('input', () => state.do({ type: 'updateTrack', id, props: { volumeDb: Number(this.volume.value) } }, 'Volume', `volume:${id}`));
-    this.volume.addEventListener('dblclick', () => state.do({ type: 'updateTrack', id, props: { volumeDb: 0 } }, 'Volume'));
-    this.pan.addEventListener('input', () => state.do({ type: 'updateTrack', id, props: { pan: Number(this.pan.value) } }, 'Pan', `pan:${id}`));
-    this.pan.addEventListener('dblclick', () => state.do({ type: 'updateTrack', id, props: { pan: 0 } }, 'Pan'));
+    for (const [slider, key] of [[this.volume, 'volume'], [this.pan, 'pan']] as const) {
+      let gesture = 0;
+      slider.addEventListener('pointerdown', () => { gesture = Math.random(); });
+      slider.addEventListener('input', () => moveSetting(state, id, key, Number(slider.value), gesture));
+      slider.addEventListener('dblclick', () => moveSetting(state, id, key, 0, Math.random()));
+      slider.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); contextMenu(e.clientX, e.clientY, settingMenu(state, id, key)); });
+    }
   }
 
   private track() { return this.state.song.tracks.find(t => t.id === this.id); }
 
-  update(t: Track, _index: number, selected: boolean, inFolder = false) {
+  // While the song plays: the sliders follow their automation.
+  tick() {
+    const t = this.track();
+    if (t?.automation.some(l => l.param === 'volume' || l.param === 'pan')) this.updateSliders(t);
+  }
+
+  update(t: Track, height: number, selected: boolean, inFolder = false) {
+    this.element.style.height = `${height}px`;
+    this.element.classList.toggle('short', height < 58);
+    this.element.classList.toggle('tiny', height < 42);
     this.element.classList.toggle('selected', selected);
     this.element.classList.toggle('in-folder', inFolder);
     this.element.classList.toggle('muted', t.mute);
-    this.stripe.style.background = trackColors[t.id % trackColors.length];
+    this.stripe.style.background = trackColor(t);
     if (this.name.textContent !== t.name) this.name.textContent = t.name;
     const sample = t.sampler && this.state.song.samples.find(x => x.id === t.sampler!.sample);
     const kit = t.kind === 'sampler' ? kitName(this.state.song, t) : null;
@@ -1300,18 +1638,19 @@ class TrackHeader {
     this.solo.setAttribute('aria-pressed', String(t.solo));
     this.element.classList.toggle('bus', t.kind === 'bus');
     this.sound.title = t.kind === 'bus' ? 'Show what plays into this bus' : t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
-    // Automated: the slider shows the lane's value at the playhead, and the lane is where to change it.
-    const volAuto = t.automation.some(l => l.param === 'volume' && l.on && l.points.length);
-    const panAuto = t.automation.some(l => l.param === 'pan' && l.on && l.points.length);
-    const vol = liveValue(this.state, t, 'volume'), pan = liveValue(this.state, t, 'pan');
-    if (document.activeElement !== this.volume) this.volume.value = String(Math.max(-40, vol));
-    this.volume.disabled = volAuto;
-    this.volume.title = volAuto ? 'Volume is automated: edit it in the Automation tab'
-      : `Volume ${vol > 0 ? '+' : ''}${vol.toFixed(1)} dB (double-click: 0 dB)`;
-    if (document.activeElement !== this.pan) this.pan.value = String(pan);
-    this.pan.disabled = panAuto;
-    this.pan.title = panAuto ? 'Pan is automated: edit it in the Automation tab'
-      : pan === 0 ? 'Pan centre' : `Pan ${Math.round(Math.abs(pan) * 100)}% ${pan < 0 ? 'left' : 'right'}`;
+    this.updateSliders(t);
+  }
+
+  // Automated: the slider shows the lane's value at the playhead, and moving it writes a point there.
+  private updateSliders(t: Track) {
+    const vol = liveSetting(this.state, t.id, 'volume'), pan = liveSetting(this.state, t.id, 'pan');
+    const volAuto = isMoving(this.state.song, t.id, 'volume'), panAuto = isMoving(this.state.song, t.id, 'pan');
+    this.volume.value = String(Math.max(-40, vol));
+    this.volume.classList.toggle('automated', volAuto);
+    this.volume.title = `Volume ${vol > 0 ? '+' : ''}${vol.toFixed(1)} dB${volAuto ? ' at the playhead (automated)' : ''} (double-click: 0 dB)`;
+    this.pan.value = String(pan);
+    this.pan.classList.toggle('automated', panAuto);
+    this.pan.title = `${pan === 0 ? 'Pan centre' : `Pan ${Math.round(Math.abs(pan) * 100)}% ${pan < 0 ? 'left' : 'right'}`}${panAuto ? ' at the playhead (automated)' : ''}`;
   }
 
   meter(peak: number) {

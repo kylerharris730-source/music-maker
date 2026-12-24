@@ -14,6 +14,8 @@ const paths: Record<string, string> = {
   close: 'M5 5 L15 15 M15 5 L5 15',
   library: 'M4 4 V16 M8 4 V16 M12 4 L16 16',
   marker: 'M6 3 V17 M6 4 H14 L12 7 L14 10 H6',
+  write: 'M3 15 C6 15 6 6 10 6 S14 12 17 9 M10 6 m-1.6 0 a1.6 1.6 0 1 0 3.2 0 a1.6 1.6 0 1 0 -3.2 0',
+  capture: 'M10 3 V11 M6.5 7.5 L10 11 L13.5 7.5 M4 11 V16 H16 V11',
   folder: 'M3 6 V15 H17 V7 H9 L7.5 5 H3 Z',
   export: 'M10 12 V3 M6.5 6.5 L10 3 L13.5 6.5 M4 11 V16 H16 V11',
 };

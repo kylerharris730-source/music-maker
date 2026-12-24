@@ -1,11 +1,11 @@
 // The selected track's effects, and the mixer: every track's fader, pan and
 // sends side by side, with the shared reverb, the limiter and the meters.
 import { h } from '../dom';
-import { control, powerButton, type Control } from './knob';
-import { contextMenu, type MenuItem } from './inline';
+import { powerButton, type Control } from './knob';
+import { contextMenu } from './inline';
 import { EqGraph } from './eqgraph';
-import { trackColors, type AppState } from './state';
-import { laneValue } from '../audio/compile.ts';
+import { isMoving, liveSetting, moveSetting, settingControl, settingMenu } from './moving';
+import { trackColor, type AppState } from './state';
 import {
   chainOf, classicChain, effectPresets, formatParam, fxTypes, instanceName, instanceType, masterSpec, masterValue, maxChain,
   maxSends, newInstance, trackSpec, trackValue,
@@ -13,73 +13,9 @@ import {
 import { findTrack, isBus, routingProblem, type Send, type Track } from '../song/model.ts';
 import type { MasterMeter, Meter } from '../engine';
 
-// ---- one control on one track ------------------------------------------------
+// ---- one control -------------------------------------------------------------
 
-function lane(t: Track, key: string) { return t.automation.find(l => l.param === key) ?? null; }
-function isAutomated(t: Track, key: string) { const l = lane(t, key); return !!l && l.on && l.points.length > 0; }
-
-// What the track plays for key at the playhead: the lane's value if automated.
-export function liveValue(state: AppState, t: Track, key: string): number {
-  const l = lane(t, key);
-  if (l && l.on && l.points.length) return laneValue(l.points.flatMap(p => [p.beat, p.value]), state.playhead);
-  return trackValue(t, key);
-}
-
-// Opens the automation tab on a control, making its lane if there is none.
-export function automate(state: AppState, trackId: number, key: string) {
-  const t = findTrack(state.song, trackId);
-  if (!t) return;
-  if (!lane(t, key)) state.do({ type: 'setAutomation', id: trackId, param: key, points: [{ beat: 0, value: trackValue(t, key) }] }, 'Automate ' + trackSpec(key).name);
-  state.history.setView({ panel: 'automation', selectedTrack: trackId, lanes: { ...state.song.view.lanes, [trackId]: key } });
-}
-
-export function trackControl(state: AppState, trackId: number, key: string, label?: string, size?: number): Control {
-  const spec = trackSpec(key);
-  const track = () => findTrack(state.song, trackId);
-  return control({
-    spec, label, size,
-    get: () => { const t = track(); return t ? liveValue(state, t, key) : spec.def; },
-    automated: () => { const t = track(); return !!t && isAutomated(t, key); },
-    set: (value, gesture) => {
-      const t = track();
-      if (!t) return;
-      const l = lane(t, key);
-      if (l && l.on && l.points.length) {
-        // Automated: the knob writes a point at the playhead.
-        const at = state.playhead;
-        const near = l.points.findIndex(p => Math.abs(p.beat - at) < 1 / 64);
-        const points = near >= 0 ? l.points.map((p, i) => i === near ? { ...p, value } : p) : [...l.points, { beat: at, value }];
-        state.do({ type: 'setAutomation', id: trackId, param: key, points }, `Automate ${spec.name}`, `auto:${trackId}:${key}:${gesture}`);
-      } else {
-        state.do({ type: 'setTrackParams', id: trackId, values: { [key]: value } }, spec.name, `fx:${trackId}:${key}:${gesture}`);
-      }
-    },
-    menu: () => {
-      const t = track();
-      if (!t || spec.options || spec.choices || key === 'mute' || key === 'trim') return [];
-      const items: MenuItem[] = [{ label: isAutomated(t, key) ? 'Show automation' : 'Automate…', action: () => automate(state, trackId, key) }];
-      if (lane(t, key)) items.push({
-        label: 'Stop automating', action: () => {
-          const v = liveValue(state, t, key);
-          state.history.begin('Stop automating');
-          state.do({ type: 'removeAutomation', id: trackId, param: key });
-          state.do({ type: 'setTrackParams', id: trackId, values: { [key]: v } });
-          state.history.commit();
-        },
-      });
-      return items;
-    },
-  });
-}
-
-function masterControl(state: AppState, key: string, label?: string): Control {
-  const spec = masterSpec(key);
-  return control({
-    spec, label,
-    get: () => masterValue(state.song, key),
-    set: (value, gesture) => state.do({ type: 'setMaster', values: { [key]: value } }, spec.name, `master:${key}:${gesture}`),
-  });
-}
+export const trackControl = (state: AppState, trackId: number, key: string, label?: string, size?: number) => settingControl(state, trackId, key, { label, size });
 
 function onOff(state: AppState, trackId: number, id: string, name: string): Control {
   const key = `${id}.on`;
@@ -485,7 +421,7 @@ export class BusPanel {
     const into = s.song.tracks.filter(t => t.output === bus.id);
     const sending = s.song.tracks.filter(t => t.sends?.some(x => x.to === bus.id));
     const row = (t: Track, how: string, remove: () => void) => h('div.bus-row', {},
-      h('span.bus-swatch', { style: { background: trackColors[t.id % trackColors.length] } }),
+      h('span.bus-swatch', { style: { background: trackColor(t) } }),
       h('button.link', { onclick: () => s.selectTrack(t.id), title: 'Select this track' }, t.name),
       h('span.muted-text', {}, how),
       h('button.small.quiet', { onclick: remove, title: 'Stop it playing into this bus' }, 'Remove'));
@@ -558,21 +494,9 @@ class Strip {
     this.fader = h('input.fader', { type: 'range', min: '-60', max: '6', step: '0.1', 'aria-label': 'Volume' }) as HTMLInputElement;
     let gesture = 0;
     this.fader.addEventListener('pointerdown', () => { gesture = Math.random(); });
-    this.fader.addEventListener('input', () => {
-      const t = track();
-      if (!t) return;
-      const v = Number(this.fader.value);
-      if (isAutomated(t, 'volume')) {
-        const l = lane(t, 'volume')!;
-        const at = state.playhead;
-        const near = l.points.findIndex(p => Math.abs(p.beat - at) < 1 / 64);
-        const points = near >= 0 ? l.points.map((p, i) => i === near ? { ...p, value: v } : p) : [...l.points, { beat: at, value: v }];
-        state.do({ type: 'setAutomation', id, param: 'volume', points }, 'Automate volume', `auto:${id}:volume:${gesture}`);
-      } else {
-        state.do({ type: 'updateTrack', id, props: { volumeDb: v } }, 'Volume', `vol:${id}:${gesture}`);
-      }
-    });
-    this.fader.addEventListener('dblclick', () => state.do({ type: 'updateTrack', id, props: { volumeDb: 0 } }, 'Volume'));
+    this.fader.addEventListener('input', () => moveSetting(state, id, 'volume', Number(this.fader.value), gesture));
+    this.fader.addEventListener('dblclick', () => moveSetting(state, id, 'volume', 0, Math.random()));
+    this.fader.addEventListener('contextmenu', e => { e.preventDefault(); contextMenu(e.clientX, e.clientY, settingMenu(state, id, 'volume')); });
     this.dbText = h('span.strip-db');
     this.meterFill = h('div.strip-meter-fill');
     this.mute = h('button.small.toggle', { title: 'Mute' }, 'M') as HTMLButtonElement;
@@ -592,7 +516,7 @@ class Strip {
   update(t: Track, _index: number, selected: boolean) {
     this.element.classList.toggle('selected', selected);
     // The same colour as the track's row in the timeline.
-    this.colorBar.style.background = trackColors[t.id % trackColors.length];
+    this.colorBar.style.background = trackColor(t);
     this.name.textContent = t.name;
     this.element.classList.toggle('bus', isBus(t));
     const out = t.output !== undefined ? findTrack(this.state.song, t.output)?.name ?? '?' : 'Master';
@@ -601,9 +525,9 @@ class Strip {
     const on = chainOf(t).filter(inst => trackValue(t, `${inst}.on`) > 0.5).map(instanceName);
     this.chips.textContent = on.length ? on.join(' · ') : 'No effects';
     this.chips.classList.toggle('none', !on.length);
-    const v = liveValue(this.state, t, 'volume');
-    if (document.activeElement !== this.fader || isAutomated(t, 'volume')) this.fader.value = String(v);
-    this.fader.classList.toggle('automated', isAutomated(t, 'volume'));
+    const v = liveSetting(this.state, t.id, 'volume');
+    this.fader.value = String(v);
+    this.fader.classList.toggle('automated', isMoving(this.state.song, t.id, 'volume'));
     this.dbText.textContent = formatParam(trackSpec('volume'), v);
     this.mute.setAttribute('aria-pressed', String(t.mute));
     this.solo.setAttribute('aria-pressed', String(t.solo));
@@ -634,17 +558,17 @@ export class MixerPanel {
   constructor(state: AppState) {
     this.state = state;
     this.stripBox = h('div.strips');
-    const reverb = ['reverb.decay', 'reverb.size', 'reverb.predelay', 'reverb.damping', 'reverb.lowcut', 'reverb.level'].map(k => masterControl(state, k));
+    const reverb = ['reverb.decay', 'reverb.size', 'reverb.predelay', 'reverb.damping', 'reverb.lowcut', 'reverb.level'].map(k => settingControl(state, null, k));
     this.limiter = powerButton('Limiter', () => masterValue(state.song, 'limiter.on') > 0.5,
       on => state.do({ type: 'setMaster', values: { 'limiter.on': on ? 1 : 0 } }, on ? 'Limiter on' : 'Limiter off'));
-    const limit = ['limiter.drive', 'limiter.ceiling', 'limiter.release'].map(k => masterControl(state, k));
+    const limit = ['limiter.drive', 'limiter.ceiling', 'limiter.release'].map(k => settingControl(state, null, k));
     this.masterControls = [...reverb, ...limit, this.limiter];
     this.masterFader = h('input.fader', { type: 'range', min: '-24', max: '12', step: '0.1', 'aria-label': 'Master gain' }) as HTMLInputElement;
     let gesture = 0;
     this.masterFader.addEventListener('pointerdown', () => { gesture = Math.random(); });
-    this.masterFader.addEventListener('input', () =>
-      state.do({ type: 'setMaster', values: { 'master.gain': Number(this.masterFader.value) } }, 'Master gain', `master:gain:${gesture}`));
-    this.masterFader.addEventListener('dblclick', () => state.do({ type: 'setMaster', values: { 'master.gain': 0 } }, 'Master gain'));
+    this.masterFader.addEventListener('input', () => moveSetting(state, null, 'master.gain', Number(this.masterFader.value), gesture));
+    this.masterFader.addEventListener('dblclick', () => moveSetting(state, null, 'master.gain', 0, Math.random()));
+    this.masterFader.addEventListener('contextmenu', e => { e.preventDefault(); contextMenu(e.clientX, e.clientY, settingMenu(state, null, 'master.gain')); });
     this.peakL = h('div.strip-meter-fill');
     this.peakR = h('div.strip-meter-fill');
     this.reduction = h('div.gr-fill');
@@ -704,15 +628,20 @@ export class MixerPanel {
       if (this.stripBox.children[i] !== strip.element) this.stripBox.insertBefore(strip.element, this.stripBox.children[i] ?? null);
     });
     for (const [id, strip] of this.strips) if (!seen.has(id)) { strip.element.remove(); this.strips.delete(id); }
+    this.updateMaster();
+  }
+  private updateMaster() {
     for (const c of this.masterControls) c.update();
-    const gain = masterValue(song, 'master.gain');
-    if (document.activeElement !== this.masterFader) this.masterFader.value = String(gain);
+    const gain = liveSetting(this.state, null, 'master.gain');
+    this.masterFader.value = String(gain);
+    this.masterFader.classList.toggle('automated', isMoving(this.state.song, null, 'master.gain'));
     this.meters.gain.textContent = formatParam(masterSpec('master.gain'), gain);
   }
 
   tick() {
     if (!this.element.isConnected) return;
     for (const [id, strip] of this.strips) { const t = findTrack(this.state.song, id); if (t) strip.update(t, this.state.song.tracks.indexOf(t), t.id === this.state.selectedTrack?.id); }
+    this.updateMaster();
   }
 
   meter(levels: Map<number, number>, m: MasterMeter, dropouts: number | null, reductions?: Map<number, number>) {

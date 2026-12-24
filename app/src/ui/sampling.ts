@@ -4,7 +4,8 @@
 import { files } from '../storage';
 import { readSampleWav, sampleFileName, samples, tidyChannels, wavBytes, evenSlices, slicesAt, sampleRate, type SampleAudio } from '../audio/samples.ts';
 import { mainPitch, noteInName, onsets, strongest } from '../audio/sampletools.ts';
-import { audioSound, findTrack, padCount, samplerSound, secondsToBeats, type SampleInfo, type Song } from '../song/model.ts';
+import { beatsFor } from '../song/tempo.ts';
+import { audioSound, findTrack, padCount, samplerSound, type SampleInfo, type Song } from '../song/model.ts';
 import type { Command, SamplerValues } from '../song/commands.ts';
 import type { AppState } from './state';
 import type { Session } from './songs';
@@ -125,8 +126,9 @@ export class Sampling {
       decoded.forEach((d, i) => {
         const sample = h.do(adds[i])!;
         const track = target?.kind === 'audio' ? target.id : h.do({ type: 'addTrack', sound: audioSound, kind: 'audio', name: d.name.slice(0, 40) })!;
-        const length = secondsToBeats(this.state.song, d.audio.frames / sampleRate);
-        regions.push(h.do({ type: 'addRegion', trackId: track, region: { name: d.name, start: target?.kind === 'audio' ? at : beat, length, audio: { sample, offset: 0 } } })!);
+        const start = target?.kind === 'audio' ? at : beat;
+        const length = beatsFor(this.state.song, d.audio.frames / sampleRate, start);
+        regions.push(h.do({ type: 'addRegion', trackId: track, region: { name: d.name, start, length, audio: { sample, offset: 0 } } })!);
         at += length;
       });
       h.commit();

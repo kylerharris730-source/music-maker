@@ -5,6 +5,7 @@ import { h } from '../dom';
 import { drawAlgorithm } from '../algorithm';
 import { control, powerButton, type Control } from './knob';
 import { context2d, css, fitCanvas } from './inline';
+import { liveSetting, moveSettings, settingControl } from './moving';
 import type { AppState } from './state';
 import * as dx7 from '../audio/dx7.ts';
 import type { ParamSpec } from '../audio/params.ts';
@@ -105,16 +106,28 @@ export class VoiceEditor {
 
   // ---- reading and writing the selected track's voice ---------------------------
   private track(): Track | null { const t = this.state.selectedTrack; return t && t.kind !== 'drums' ? t : null; }
-  voice(): Uint8Array | null { const t = this.track(); return t ? patchFromBase64(t.sound.patch) : null; }
+  // The sound as it is stored, and as it plays now, with its automation.
+  private stored(): Uint8Array | null { const t = this.track(); return t ? patchFromBase64(t.sound.patch) : null; }
+  voice(): Uint8Array | null {
+    const t = this.track(), v = this.stored();
+    if (!t || !v) return v;
+    const moving: Record<string, number> = {};
+    for (const l of t.automation) if (l.param.startsWith('voice.') && l.on && l.points.length) moving[l.param.slice(6)] = Math.round(liveSetting(this.state, t.id, l.param));
+    return Object.keys(moving).length ? dx7.setMany(v, moving) : v;
+  }
   private opOn(op: number) { const t = this.track(); return !!t && (((t.sound.ops ?? 63) >> (6 - op)) & 1) === 1; }
 
   private edit(values: Record<string, number>, label: string, merge: string) {
-    const t = this.track(), v = this.voice();
-    if (!t || !v) return;
-    const next = dx7.setMany(v, values);
-    const patch = patchToBase64(next);
-    if (patch === t.sound.patch) return;
-    this.state.do({ type: 'setTrackSound', id: t.id, sound: { ...t.sound, patch, edited: true } }, label, `voice:${t.id}:${merge}`);
+    const track = this.track();
+    if (!track) return;
+    const keyed = Object.fromEntries(Object.entries(values).map(([k, v]) => [`voice.${k}`, v]));
+    moveSettings(this.state, track.id, keyed, gestures, rest => {
+      const t = this.track(), v = this.stored();
+      if (!t || !v) return;
+      const patch = patchToBase64(dx7.setMany(v, Object.fromEntries(Object.entries(rest).map(([k, x]) => [k.slice(6), x]))));
+      if (patch === t.sound.patch) return;
+      this.state.do({ type: 'setTrackSound', id: t.id, sound: { ...t.sound, patch, edited: true } }, label, `voice:${t.id}:${merge}`);
+    });
   }
 
   private toggleOp(op: number) {
@@ -138,14 +151,8 @@ export class VoiceEditor {
     return { key, name, min: 0, max: f.max, def: dx7.get(init, key), unit: '', integer: true, ...(format ? { format } : {}), ...(options ? { options } : {}) };
   }
 
-  // key may be a function of the selected operator ('op1.level' ...).
-  private knob(key: string | (() => string), name: string, format?: (v: number) => string): Control {
-    const k = typeof key === 'string' ? () => key : key;
-    return control({
-      spec: this.spec(k(), name, format), size: 34,
-      get: () => { const v = this.voice(); return v ? dx7.get(v, k()) : 0; },
-      set: (value, g) => this.edit({ [k()]: value }, name, `${k()}:${g}`),
-    });
+  private knob(key: string, name: string, format?: (v: number) => string): Control {
+    return settingControl(this.state, () => this.track()?.id ?? -1, `voice.${key}`, { spec: this.spec(key, name, format), size: 34 });
   }
 
   private choice(key: string, name: string, options: string[]): Control {
@@ -183,6 +190,9 @@ export class VoiceEditor {
     this.opKnobs.replaceChildren(...this.opControls.map(c => c.element));
     this.opRows.forEach((r, i) => r.row.classList.toggle('selected', i + 1 === op));
   }
+
+  // While the song plays, for a sound with automation.
+  tick() { if (this.track()?.automation.some(l => l.param.startsWith('voice.'))) this.update(); }
 
   update() {
     const t = this.track(), v = this.voice();

@@ -5,6 +5,7 @@ import { files } from '../storage';
 import { drumKits, type DrumKit } from '../audio/drumkits.ts';
 import { pitchesTo808, pitchesToKit } from '../audio/drums.ts';
 import { drumSound, findTrack, newSampler, samplerSound, type Slice, type Song, type Track } from '../song/model.ts';
+import { barAt } from '../song/tempo.ts';
 import type { Command } from '../song/commands.ts';
 import { contextMenu, type MenuItem } from './inline';
 import { loadKit } from './padtools';
@@ -96,8 +97,8 @@ export async function newKitTrack(st: AppState, at: number | undefined, job?: (t
   h.begin('New drum track');
   const id = st.do({ type: 'addTrack', sound: kind === 'drums' ? drumSound : samplerSound, kind, name: 'Drums', index: at });
   if (id === undefined) { h.cancel(); return; }
-  const start = Math.floor(st.playhead / st.barBeats) * st.barBeats;
-  const region = st.do({ type: 'addRegion', trackId: id, region: { start, length: st.barBeats, name: 'Beat' } });
+  const { start, length } = barAt(st.song, st.playhead);
+  const region = st.do({ type: 'addRegion', trackId: id, region: { start, length, name: 'Beat' } });
   h.commit();
   st.selectTrack(id);
   if (region !== undefined) st.openEditor(region);

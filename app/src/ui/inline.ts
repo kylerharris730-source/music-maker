@@ -74,8 +74,8 @@ export function contextMenu(x: number, y: number, items: (MenuItem | null)[]) {
   menu.addEventListener('keydown', e => { if (e.key === 'Escape') close(); e.stopPropagation(); });
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
-  menu.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
   (menu.querySelector('button:not([disabled])') as HTMLElement | null)?.focus();
 }
 

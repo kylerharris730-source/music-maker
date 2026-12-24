@@ -6,7 +6,8 @@ import { files, type KitFile } from '../storage';
 import { renderSong, stemSong } from '../audio/render.ts';
 import { readSampleWav, sampleRate, samples, wavBytes, type SampleAudio } from '../audio/samples.ts';
 import { exportRange } from './export';
-import { audioSound, beatsPerBar, findTrack, padCount, padNote, samplerSamples, samplerSound, secondsToBeats, type SamplerSettings, type Song } from '../song/model.ts';
+import { audioSound, findTrack, padCount, padNote, samplerSamples, samplerSound, type SamplerSettings, type Song } from '../song/model.ts';
+import { barAt, beatsFor } from '../song/tempo.ts';
 import { pitchesToKit } from '../audio/drums.ts';
 import type { Command } from '../song/commands.ts';
 import type { AppState } from './state';
@@ -27,7 +28,7 @@ export function sliceToTimeline(st: AppState, samplerId: number, pad: number, be
     const target = audioTrackId ?? h.do({ type: 'addTrack', sound: audioSound, kind: 'audio', name: `${t!.name} pad ${pad + 1}`.slice(0, 40) })!;
     const id = h.do({ type: 'addRegion', trackId: target, region: {
       name: `${info?.name ?? 'Slice'} ${pad + 1}`.slice(0, 40), start: beat,
-      length: secondsToBeats(st.song, (slice.end - slice.start) / sampleRate),
+      length: beatsFor(st.song, (slice.end - slice.start) / sampleRate, beat),
       audio: { sample, offset: slice.start / sampleRate, gainDb: (slice.gainDb ?? 0) + s.gainDb, ...(slice.pitch ? { pitch: slice.pitch } : {}) },
     } });
     h.commit();
@@ -47,12 +48,11 @@ export function chopToMidi(st: AppState, samplerId: number) {
   const used = s.slices.map((x, i) => ({ x, i })).filter(({ x }) => x.sample === undefined && x.end - x.start >= 2).slice(0, padCount);
   if (!used.length) { st.toast('Chop the sample first'); return; }
   const first = Math.min(...used.map(u => u.x.start));
-  const beats = (frames: number) => secondsToBeats(st.song, frames / sampleRate);
-  const notes = used.map(({ x, i }) => ({ pitch: padNote + i, start: beats(x.start - first), length: Math.max(1 / 32, beats(x.end - x.start)), velocity: 110 }));
-  const bar = beatsPerBar(st.song);
+  const bar = barAt(st.song, st.playhead), start = bar.start;
+  const beats = (frames: number) => beatsFor(st.song, frames / sampleRate, start);
+  const notes = used.map(({ x, i }) => ({ pitch: padNote + i, start: beats(x.start - first), length: Math.max(1 / 32, beats(x.end - first) - beats(x.start - first)), velocity: 110 }));
   const end = Math.max(...notes.map(n => n.start + n.length));
-  const length = Math.max(bar, Math.ceil(end / bar - 1e-6) * bar);
-  const start = Math.floor(st.playhead / bar) * bar;
+  const length = Math.max(1, Math.ceil(end / bar.length - 1e-6)) * bar.length;
   const id = st.do({ type: 'addRegion', trackId: t.id, region: { name: 'Chop', start, length, notes } }, 'Notes from the chop');
   if (id !== undefined) { st.selectedRegions = new Set([id]); st.notify('selection'); }
 }
@@ -117,7 +117,7 @@ export async function resampleToTrack(st: AppState, source: 'master' | number) {
     h.begin(`Resample ${b.name.replace(/ resampled$/, '')}`);
     const sample = h.do(add)!;
     const track = h.do({ type: 'addTrack', sound: audioSound, kind: 'audio', name: b.name.slice(0, 40) })!;
-    h.do({ type: 'addRegion', trackId: track, region: { name: b.name, start: b.start, length: secondsToBeats(st.song, b.audio.frames / sampleRate), audio: { sample, offset: 0 } } });
+    h.do({ type: 'addRegion', trackId: track, region: { name: b.name, start: b.start, length: beatsFor(st.song, b.audio.frames / sampleRate, b.start), audio: { sample, offset: 0 } } });
     h.commit();
     st.toast(`Resampled onto the track “${b.name}”`);
   } catch (err) {

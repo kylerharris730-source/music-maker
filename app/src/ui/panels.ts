@@ -3,7 +3,8 @@
 import { h } from '../dom';
 import { Piano, noteName } from '../piano';
 import { type Track } from '../song/model.ts';
-import { editInPlace } from './inline';
+import { contextMenu, editInPlace } from './inline';
+import { liveSetting, moveSetting, settingMenu } from './moving';
 import { VoiceEditor, openSyx, saveBank, saveVoice } from './voice';
 import type { Notes } from '../notes';
 import type { AppState } from './state';
@@ -57,10 +58,10 @@ export class KeyboardPanel {
       state.do({ type: 'updateTrack', id: t.id, props: { mono: !t.mono } }, t.mono ? 'Poly' : 'Mono');
     });
     this.glideInput = h('input', { type: 'range', min: '0', max: '99', value: '0', 'aria-label': 'Glide' }) as HTMLInputElement;
-    this.glideInput.addEventListener('input', () => {
-      const t = track();
-      if (t) state.do({ type: 'updateTrack', id: t.id, props: { glide: Number(this.glideInput.value) } }, 'Glide', `glide:${t.id}`);
-    });
+    let glideGesture = 0;
+    this.glideInput.addEventListener('pointerdown', () => { glideGesture = Math.random(); });
+    this.glideInput.addEventListener('input', () => { const t = track(); if (t) moveSetting(state, t.id, 'glide', Number(this.glideInput.value), glideGesture); });
+    this.glideInput.addEventListener('contextmenu', e => { const t = track(); if (t) { e.preventDefault(); contextMenu(e.clientX, e.clientY, settingMenu(state, t.id, 'glide')); } });
     this.bendRange = h('select', { 'aria-label': 'Pitch bend range' },
       ...[1, 2, 3, 5, 7, 12, 24].map(n => h('option', { value: String(n) }, `±${n}`))) as HTMLSelectElement;
     this.bendRange.addEventListener('change', () => {
@@ -99,10 +100,12 @@ export class KeyboardPanel {
   private update() {
     const t: Track | null = this.state.selectedTrack;
     this.monoButton.setAttribute('aria-pressed', String(!!t?.mono));
-    if (document.activeElement !== this.glideInput) this.glideInput.value = String(t?.glide ?? 0);
+    this.glideInput.value = String(t ? liveSetting(this.state, t.id, 'glide') : 0);
     this.bendRange.value = String(t?.bendRange ?? 2);
     for (const el of [this.monoButton, this.glideInput, this.bendRange]) (el as HTMLButtonElement).disabled = !t;
   }
+
+  tick() { const t = this.state.selectedTrack; if (t?.automation.some(l => l.param === 'glide')) this.glideInput.value = String(liveSetting(this.state, t.id, 'glide')); }
 
   shiftOctave(by: number) {
     this.piano.shiftTyping(by);
@@ -152,6 +155,8 @@ export class SoundPanel {
     }
     this.editor.update();
   }
+
+  tick() { this.editor.tick(); }
 
   private buildHead(t: Track) {
     const s = this.state;
