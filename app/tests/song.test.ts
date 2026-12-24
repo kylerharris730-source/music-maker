@@ -56,8 +56,8 @@ test('a looped region repeats its notes, cut at each pass', () => {
   const { song, regionId } = oneRegion([{ pitch: 60, start: 3, length: 4 }]);
   const looped = run(song, { type: 'updateRegion', id: regionId, props: { length: 10 } });
   const c = compileSong(looped, () => 7);
-  // passes at 0, 4, 8 (the last cut at 10): [start, end, slot, pitch, velocity]
-  assert.deepEqual([...c.notes], [3, 4, 7, 60, 100, 7, 8, 7, 60, 100]);
+  // passes at 0, 4, 8 (the last cut at 10): [start, end, slot, pitch, velocity, chance, key]
+  assert.deepEqual([...c.notes], [3, 4, 7, 60, 100, 1, 0, 7, 8, 7, 60, 100, 1, 0]);
   assert.equal(expandLoop(findRegion(looped, regionId)!.region).notes.length, 2);
 });
 

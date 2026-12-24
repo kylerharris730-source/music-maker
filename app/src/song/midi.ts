@@ -5,8 +5,9 @@
 // swing and region loops applied), drums on channel 10.
 // In: notes, sustain, mod wheel and pitch bend from each track and channel;
 // channel 10 becomes a drum track.
-import { compileSong } from '../audio/compile.ts';
-import { beatsPerBar, maxTempo, maxTracks, minTempo, type Control, type ControlKind, type Song, type TrackSound } from './model.ts';
+import { compileSong, noteStride, plays } from '../audio/compile.ts';
+import { barAt, barCeil, signatureAt, tempoAt, type SignaturePoint, type TempoPoint } from './tempo.ts';
+import { maxTempo, maxTracks, minTempo, type Control, type ControlKind, type Song, type TrackSound } from './model.ts';
 import type { Command, NoteInput } from './commands.ts';
 
 const ppq = 480;
@@ -41,12 +42,22 @@ export function exportMidi(song: Song, range?: { start: number; end: number }): 
   const tick = (beat: number) => Math.max(0, Math.round((beat - from) * ppq));
   const inside = (beat: number) => beat >= from && beat < to;
   const meta = (type: number, data: number[]) => [0xff, type, ...vlq(data.length), ...data];
+  const tempoEvent = (at: number, bpm: number): Ev => ({ tick: at, order: 1, bytes: meta(0x51, (n => [(n >> 16) & 255, (n >> 8) & 255, n & 255])(Math.round(60e6 / bpm))) });
+  const signatureEvent = (at: number, [count, unit]: [number, number]): Ev => ({ tick: at, order: 2, bytes: meta(0x58, [count, Math.round(Math.log2(unit)), 24, 8]) });
   const conductor: Ev[] = [
     { tick: 0, order: 0, bytes: meta(0x03, text(song.title)) },
-    { tick: 0, order: 1, bytes: meta(0x51, (n => [(n >> 16) & 255, (n >> 8) & 255, n & 255])(Math.round(60e6 / song.tempo))) },
-    { tick: 0, order: 2, bytes: meta(0x58, [song.timeSignature[0], Math.round(Math.log2(song.timeSignature[1])), 24, 8]) },
+    tempoEvent(0, tempoAt(song, from)),
+    signatureEvent(0, signatureAt(song, from)),
+    ...(song.signatures ?? []).filter(p => p.beat > from && inside(p.beat)).map(p => signatureEvent(tick(p.beat), p.timeSignature)),
     ...song.markers.filter(m => inside(m.beat)).map(m => ({ tick: tick(m.beat), order: 3, bytes: meta(0x06, text(m.name)) })),
   ];
+  // MIDI files have no glides: one goes out as a step every sixteenth.
+  let before = 0;
+  for (const p of song.tempoMap ?? []) {
+    if (p.glide) for (let b = Math.max(before, from) + 0.25; b < p.beat - 1e-6; b += 0.25) if (inside(b)) conductor.push(tempoEvent(tick(b), tempoAt(song, b)));
+    if (p.beat > from && inside(p.beat)) conductor.push(tempoEvent(tick(p.beat), p.bpm));
+    before = p.beat;
+  }
   const compiled = compileSong(song, id => song.tracks.findIndex(t => t.id === id));
   const chunks = [trackChunk(conductor)];
   let channel = 0;
@@ -55,8 +66,8 @@ export function exportMidi(song: Song, range?: { start: number; end: number }): 
     if (t.kind !== 'drums') channel = channel === 8 ? 10 : (channel + 1) % 16;
     const ev: Ev[] = [{ tick: 0, order: 0, bytes: meta(0x03, text(t.name)) }];
     const n = compiled.notes;
-    for (let i = 0; i < n.length; i += 5) {
-      if (n[i + 2] !== slot || n[i + 1] <= from || n[i] >= to) continue;
+    for (let i = 0; i < n.length; i += noteStride) {
+      if (n[i + 2] !== slot || !plays(n, i, 0) || n[i + 1] <= from || n[i] >= to) continue;
       const start = tick(Math.max(n[i], from)), end = Math.max(start + 1, tick(Math.min(n[i + 1], to)));
       ev.push({ tick: start, order: 2, bytes: [0x90 | ch, n[i + 3], Math.max(1, Math.min(127, n[i + 4]))] });
       ev.push({ tick: end, order: 1, bytes: [0x80 | ch, n[i + 3], 0] });
@@ -85,7 +96,11 @@ export interface MidiPart {
   notes: NoteInput[];         // beats from the song's start
   controls: Control[];
 }
-export interface MidiFile { tempo: number | null; timeSignature: [number, number] | null; parts: MidiPart[]; markers: { beat: number; name: string }[] }
+export interface MidiFile {
+  tempo: number | null; timeSignature: [number, number] | null;    // at the start
+  tempoMap: TempoPoint[]; signatures: SignaturePoint[];            // changes after it
+  parts: MidiPart[]; markers: { beat: number; name: string }[];
+}
 
 export function importMidi(bytes: Uint8Array): MidiFile {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -95,6 +110,7 @@ export function importMidi(bytes: Uint8Array): MidiFile {
   if (division & 0x8000) throw new Error('MIDI files timed in SMPTE frames are not supported');
   const count = v.getUint16(10);
   let tempo: number | null = null, timeSignature: [number, number] | null = null;
+  const tempoMap: TempoPoint[] = [], signatures: SignaturePoint[] = [];
   const parts: MidiPart[] = [];
   const markers: MidiFile['markers'] = [];
   let at = 8 + v.getUint32(4);
@@ -131,8 +147,16 @@ export function importMidi(bytes: Uint8Array): MidiFile {
         const type = bytes[p++], len = read();
         const data = bytes.subarray(p, p + len);
         p += len;
-        if (type === 0x51 && tempo === null && len >= 3) tempo = Math.round(60e9 / ((data[0] << 16) | (data[1] << 8) | data[2])) / 1000;
-        if (type === 0x58 && timeSignature === null && len >= 2) timeSignature = [data[0], 2 ** data[1]];
+        if (type === 0x51 && len >= 3) {
+          const bpm = Math.round(60e9 / ((data[0] << 16) | (data[1] << 8) | data[2])) / 1000;
+          if (tempo === null) tempo = bpm;
+          else if (beat > 0) tempoMap.push({ beat, bpm });
+        }
+        if (type === 0x58 && len >= 2) {
+          const s: [number, number] = [data[0], 2 ** data[1]];
+          if (timeSignature === null) timeSignature = s;
+          else if (beat > 0) signatures.push({ beat, timeSignature: s });
+        }
         if (type === 0x03) name = new TextDecoder().decode(data);
         if (type === 0x06) markers.push({ beat, name: new TextDecoder().decode(data) });
         continue;
@@ -165,7 +189,7 @@ export function importMidi(bytes: Uint8Array): MidiFile {
       parts.push(x);
     }
   }
-  return { tempo, timeSignature, parts, markers };
+  return { tempo, timeSignature, tempoMap, signatures, parts, markers };
 }
 
 // Adds an imported file to a song as new tracks, one region each from the
@@ -175,6 +199,11 @@ export function addMidi(run: (cmd: Command) => number | undefined, song: () => S
   soundFor: (part: MidiPart) => TrackSound, drums: TrackSound): number[] {
   if (file.tempo) run({ type: 'setSong', tempo: Math.round(Math.min(maxTempo, Math.max(minTempo, file.tempo)) * 100) / 100 });
   if (file.timeSignature && [2, 4, 8, 16].includes(file.timeSignature[1])) run({ type: 'setSong', timeSignature: file.timeSignature });
+  if (file.tempo) run({ type: 'setTempoMap', points: file.tempoMap });
+  if (file.timeSignature) {
+    for (const p of song().signatures ?? []) run({ type: 'setSignature', beat: p.beat, timeSignature: null });
+    for (const p of file.signatures) if ([1, 2, 4, 8, 16].includes(p.timeSignature[1])) run({ type: 'setSignature', beat: p.beat, timeSignature: p.timeSignature });
+  }
   const ids: number[] = [];
   for (const part of file.parts) {
     if (song().tracks.length >= maxTracks) break;
@@ -189,8 +218,7 @@ export function addMidi(run: (cmd: Command) => number | undefined, song: () => S
 }
 
 // Region bounds for a part: from bar 1 to the bar after its last note ends.
-export function partLength(part: MidiPart, song: Pick<Song, 'timeSignature'>): number {
-  const bar = beatsPerBar(song);
-  const last = Math.max(bar, ...part.notes.map(n => n.start + n.length), ...part.controls.map(c => c.beat));
-  return Math.ceil(last / bar - 1e-9) * bar;
+export function partLength(part: MidiPart, song: Pick<Song, 'timeSignature' | 'signatures'>): number {
+  const last = Math.max(barAt(song, 0).length, ...part.notes.map(n => n.start + n.length), ...part.controls.map(c => c.beat));
+  return barCeil(song, last);
 }

@@ -1,7 +1,8 @@
 // What a song's notes say, for Claude, who cannot hear it: the key, the chord
 // in each bar, notes outside the key, and notes that rub against each other.
-import { compileSong } from '../audio/compile.ts';
-import { beatsPerBar, type Song } from './model.ts';
+import { compileSong, noteStride } from '../audio/compile.ts';
+import type { Song } from './model.ts';
+import { barAt, barNumber, barStart } from './tempo.ts';
 
 export const noteNames = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const flatNames = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
@@ -25,7 +26,7 @@ export function heardNotes(song: Song, opts: { drums?: boolean } = {}): Heard[] 
   const compiled = compileSong(song, id => song.tracks.findIndex(t => t.id === id));
   const out: Heard[] = [];
   const n = compiled.notes;
-  for (let i = 0; i < n.length; i += 5) {
+  for (let i = 0; i < n.length; i += noteStride) {
     const t = song.tracks[n[i + 2]];
     // Drum notes and chop-sampler pads pick sounds, not pitches: a pad's note
     // says nothing about what its slice sounds like.
@@ -122,9 +123,8 @@ export function nameChord(weight: number[], bass: number | null, flats = true): 
 // One chord name per bar ('' where nothing pitched plays), from every track
 // but the drums. A bar with two clear halves shows both: "Dm Bb".
 export function chordsByBar(song: Song, notes = heardNotes(song)): string[] {
-  const bar = beatsPerBar(song);
   const end = Math.max(0, ...notes.map(n => n.end));
-  const bars = Math.ceil(end / bar - 1e-9);
+  const bars = Math.ceil(barNumber(song, end) - 1e-9);
   const key = detectKey(notes);
   const flats = !key || !usesSharps(key.tonic, key.mode);
   const name = (from: number, to: number) => {
@@ -140,7 +140,7 @@ export function chordsByBar(song: Song, notes = heardNotes(song)): string[] {
   };
   const out: string[] = [];
   for (let b = 0; b < bars; b++) {
-    const from = b * bar, to = from + bar;
+    const from = barStart(song, b), bar = barAt(song, from).length, to = from + bar;
     const whole = name(from, to), first = name(from, from + bar / 2), second = name(from + bar / 2, to);
     const root = (c: string) => c.match(/^[A-G][b#]?/)?.[0];
     out.push(first && second && root(first) !== root(second) ? `${first} ${second}` : whole);
@@ -153,7 +153,7 @@ export function chordsByBar(song: Song, notes = heardNotes(song)): string[] {
 // within one. Passing tones are short, so they are left out.
 export interface Clash { beat: number; bar: string; interval: string; notes: string; tracks: string[]; beats: number }
 export function findClashes(song: Song, notes = heardNotes(song), limit = 30): { count: number; clashes: Clash[] } {
-  const bar = beatsPerBar(song);
+  const place = (beat: number) => { const b = barAt(song, beat); return `${b.index + 1}.${Math.floor(beat - b.start) + 1}`; };
   const sorted = [...notes].sort((a, b) => a.start - b.start);
   const names: Record<number, string> = { 1: 'minor 2nd', 11: 'major 7th', 13: 'minor 9th', 6: 'tritone' };
   const found = new Map<string, Clash>();
@@ -181,7 +181,7 @@ export function findClashes(song: Song, notes = heardNotes(song), limit = 30): {
       const tracks = [lo.trackName, hi.trackName];
       if (had) { for (const t of tracks) if (!had.tracks.includes(t)) had.tracks.push(t); had.beats = Math.max(had.beats, Math.round(overlap * 100) / 100); continue; }
       found.set(key, {
-        beat: at, bar: `${Math.floor(b.start / bar) + 1}.${Math.floor(b.start % bar) + 1}`, interval,
+        beat: at, bar: place(b.start), interval,
         notes: `${pitchName(lo.pitch)}-${pitchName(hi.pitch)}`, tracks: [...new Set(tracks)], beats: Math.round(overlap * 100) / 100,
       });
     }
@@ -192,7 +192,6 @@ export function findClashes(song: Song, notes = heardNotes(song), limit = 30): {
 
 // Notes outside the key, by track, with where they fall.
 export function outOfKey(song: Song, key: Key, notes = heardNotes(song)): { track: string; count: number; examples: string[] }[] {
-  const bar = beatsPerBar(song);
   const by = new Map<string, { count: number; examples: string[] }>();
   const scale = new Set(key.scale);
   if (key.mode === 'minor') { scale.add((key.tonic + 11) % 12); scale.add((key.tonic + 9) % 12); }   // harmonic and melodic minor
@@ -200,7 +199,7 @@ export function outOfKey(song: Song, key: Key, notes = heardNotes(song)): { trac
     if (scale.has(n.pitch % 12)) continue;
     const e = by.get(n.trackName) ?? { count: 0, examples: [] };
     e.count++;
-    if (e.examples.length < 6) e.examples.push(`${pitchName(n.pitch)} at bar ${Math.floor(n.start / bar) + 1}`);
+    if (e.examples.length < 6) e.examples.push(`${pitchName(n.pitch)} at bar ${barAt(song, n.start).index + 1}`);
     by.set(n.trackName, e);
   }
   return [...by].map(([track, e]) => ({ track, ...e }));

@@ -3,6 +3,10 @@
 //
 // Time is in beats, where a beat is a quarter note whatever the time signature.
 
+import { secondsBetween, beatAfter, type SignaturePoint, type TempoPoint, type Timed } from './tempo.ts';
+
+export type { SignaturePoint, TempoPoint } from './tempo.ts';
+
 export type EngineModel = 'fm1' | 'clean';
 export type ControlKind = 'sustain' | 'bend' | 'mod';
 
@@ -12,6 +16,8 @@ export interface Note {
   start: number;       // beats from the region's start, as played
   length: number;      // beats
   velocity: number;    // 1..127
+  chance?: number;     // 0..1: how likely it is to play each time round (absent: always)
+  ratchet?: number;    // 2..8: it plays as that many quick repeats
 }
 
 export interface Control {
@@ -24,6 +30,16 @@ export interface Quantize {
   grid: number;        // beats; 0 = off
   strength: number;    // 0..1; the notes keep the timing they were played with
   swing: number;       // 0..1: every second note of the grid (or sixteenth) plays later, 50% to 75% of the pair
+  groove?: Groove;     // a feel taken from a recording or another part, played on top
+  grooveAmount?: number;   // 0..1 (absent: all of it)
+}
+
+// A feel: how far from the grid each step falls, and how hard it is hit. It repeats.
+export interface Groove {
+  name: string;
+  step: number;        // beats from one step to the next
+  timing: number[];    // per step: beats early (-) or late (+), under half a step
+  velocity: number[];  // per step: times the note's own velocity
 }
 
 export interface Region {
@@ -36,6 +52,8 @@ export interface Region {
   notes: Note[];
   controls: Control[];
   audio?: AudioClip;   // audio tracks: the recording this region plays
+  color?: string;      // "#rrggbb"; absent: its track's
+  link?: number;       // regions with the same link share their notes, controls and quantize: edit one, edit all
 }
 
 // A region of an audio track plays a sample from offset onward, at its own
@@ -96,15 +114,15 @@ export function clipTimeToBeat(c: AudioClip, time: number): number {
   return last.beat + (time - last.time) * bps;
 }
 
-// Seconds into the recording heard `beats` into an audio region.
-export function clipSourceTime(song: Pick<Song, 'tempo'>, c: AudioClip, beats: number): number {
-  if (!isStretched(c)) return c.offset + beats * 60 / song.tempo;
+// Seconds into the recording heard `beats` into an audio region that starts at beat `at`.
+export function clipSourceTime(song: Timed, c: AudioClip, beats: number, at: number): number {
+  if (!isStretched(c)) return c.offset + secondsBetween(song, at, at + beats);
   return clipBeatToTime(c, clipTimeToBeat(c, c.offset) + beats);
 }
 
-// Beats into an audio region at which the recording reaches `time` seconds.
-export function clipBeatsAt(song: Pick<Song, 'tempo'>, c: AudioClip, time: number): number {
-  if (!isStretched(c)) return (time - c.offset) * song.tempo / 60;
+// Beats into an audio region that starts at beat `at` when the recording reaches `time` seconds.
+export function clipBeatsAt(song: Timed, c: AudioClip, time: number, at: number): number {
+  if (!isStretched(c)) return beatAfter(song, at, time - c.offset) - at;
   return clipTimeToBeat(c, time) - clipTimeToBeat(c, c.offset);
 }
 
@@ -211,9 +229,10 @@ export type TrackKind = 'instrument' | 'drums' | 'sampler' | 'audio' | 'bus';
 // level its "send<n>" setting gives; before the fader if pre.
 export interface Send { to: number; pre?: boolean }
 
-export interface AutomationPoint { beat: number; value: number }
+// curve: how the line to the next point bends, -1..1 (song/curve.ts); absent: straight.
+export interface AutomationPoint { beat: number; value: number; curve?: number }
 // A control's movement over the song: values in the control's own units,
-// joined by straight lines. Song time, so moving a region leaves it.
+// joined by lines. Song time; moving regions takes it along when that is asked for.
 export interface AutomationLane { param: string; on: boolean; points: AutomationPoint[] }
 
 export interface Track {
@@ -237,13 +256,26 @@ export interface Track {
   chain?: string[];            // its effects in order: "eq", "comp", "eq2"…; absent: the classic chain (audio/params.ts)
   output?: number;             // the bus it plays into; absent: the master
   sends?: Send[];              // up to four
+  color?: string;              // "#rrggbb"; absent: one picked for it by its id
+  midiOut?: MidiOut;           // plays an external synth too
 }
+
+// A MIDI output, by the name its device gives (devices come and go).
+export interface MidiOut { port: string; channel: number; local?: boolean }   // channel 1..16; local: its own sound plays as well
 
 // A folder groups tracks that sit next to each other, and can fold them away
 // (view.folded, which is not part of undo).
 export interface Folder { id: number; name: string }
 
 export interface Marker { id: number; beat: number; name: string }
+
+// A named stretch of the song, such as a chorus, that moves, copies and goes
+// as one: everything on every track in it, automation and tempo included.
+// Sections never overlap.
+export interface Section { id: number; name: string; start: number; length: number; color?: string }
+
+// A hardware knob set to turn a control. track null: a master setting.
+export interface MidiMapping { channel: number; cc: number; track: number | null; key: string }
 
 export interface SongView {
   playhead: number;
@@ -256,6 +288,12 @@ export interface SongView {
   folded: number[];          // folders shown closed
   rollZoom: number;          // pixels per beat in the piano roll
   rollPitch: number;         // the pitch at the piano roll's vertical centre
+  heights?: Record<number, number>;  // track id -> its row's height, px, when it is not the usual one
+  snap?: number;                     // the timeline's grid: beats, -1 a bar, 0 off; absent: by the zoom
+  follow?: boolean;                  // automation moves and copies with regions; absent: no
+  ghosts?: 'all' | number[];         // tracks whose notes show faintly in the piano roll
+  overview?: boolean;                // the whole-song strip shows; absent: yes
+  midi?: MidiMapping[];              // hardware knobs set for this song
   steps?: Record<number, boolean>;   // track id -> its regions open in the step grid (true) or the piano roll; absent: whichever suits it
 }
 
@@ -263,8 +301,12 @@ export interface Song {
   format: 'music-maker-song';
   version: 1;
   title: string;
-  tempo: number;             // quarter notes per minute, 30..300
-  timeSignature: [number, number];
+  tempo: number;             // quarter notes per minute, 30..300, at the song's start
+  timeSignature: [number, number];   // at the song's start
+  tempoMap?: TempoPoint[];   // tempo changes after that, in order (song/tempo.ts); absent: none
+  signatures?: SignaturePoint[];     // time-signature changes, in order; absent: none
+  sections?: Section[];      // in order; absent: none
+  automation?: AutomationLane[];     // the master's settings over time; absent: none
   loop: { on: boolean; start: number; end: number };
   metronome: boolean;
   countIn: boolean;
@@ -281,6 +323,7 @@ export const maxTracks = 64;   // the engine's kTracks (engine/src/api.cpp); a t
 export const minTempo = 30;
 export const maxTempo = 300;
 
+// The song's first bar's length. Bars can differ after a time-signature change: see barAt in song/tempo.ts.
 export function beatsPerBar(song: Pick<Song, 'timeSignature'>): number {
   const [count, unit] = song.timeSignature;
   return count * 4 / unit;
@@ -315,14 +358,33 @@ export function newSong(title = 'Untitled'): Song {
 
 export function regionEnd(r: Region): number { return r.start + r.length; }
 
-// The beat a note is heard at, after the region's quantize and swing, from the region's start.
+// The beat a note is heard at, after the region's quantize, swing and groove, from the region's start.
 export function quantized(start: number, q: Quantize): number {
   let t = start;
   if (q.grid && q.strength) {
     const target = Math.round(start / q.grid) * q.grid;
     t = start + (target - start) * q.strength;
   }
-  return q.swing ? swung(t, q.grid > 0 && q.grid <= 0.5 ? q.grid : 0.25, q.swing) : t;
+  if (q.swing) t = swung(t, q.grid > 0 && q.grid <= 0.5 ? q.grid : 0.25, q.swing);
+  return q.groove ? grooved(t, q.groove, q.grooveAmount ?? 1) : t;
+}
+
+// A groove moves each of its steps early or late; what lies between two steps follows them, so notes keep their order.
+export function grooved(t: number, g: Groove, amount: number): number {
+  const n = g.timing.length;
+  if (!n || !amount) return t;
+  const at = Math.floor(t / g.step + 1e-9), x = t / g.step - at;
+  const shift = (k: number) => g.timing[((k % n) + n) % n] * amount;
+  return t + shift(at) * (1 - x) + shift(at + 1) * x;
+}
+
+// How hard a note is played, after the region's groove.
+export function playedVelocity(n: Pick<Note, 'start' | 'velocity'>, q: Quantize): number {
+  const g = q.groove;
+  if (!g?.velocity.length) return n.velocity;
+  const k = Math.round(n.start / g.step), size = g.velocity.length;
+  const times = 1 + (g.velocity[((k % size) + size) % size] - 1) * (q.grooveAmount ?? 1);
+  return Math.min(127, Math.max(1, Math.round(n.velocity * times)));
 }
 
 // Swing bends time within each pair of grid steps: the second step moves from
@@ -340,9 +402,10 @@ export const drumSound: TrackSound = { name: '808 Kit', source: 'FM-1 808 drums'
 export const samplerSound: TrackSound = { name: 'Sampler', source: 'Samples', patch: '', engine: 'fm1', trimDb: 0 };
 export const audioSound: TrackSound = { name: 'Audio', source: 'Recordings', patch: '', engine: 'fm1', trimDb: 0 };
 
-// Seconds and beats, at the song's tempo.
-export const secondsToBeats = (song: Pick<Song, 'tempo'>, s: number) => s * song.tempo / 60;
-export const beatsToSeconds = (song: Pick<Song, 'tempo'>, b: number) => b * 60 / song.tempo;
+// The regions that share a region's notes, itself included.
+export function linkedWith(song: Song, r: Region): Region[] {
+  return r.link === undefined ? [r] : song.tracks.flatMap(t => t.regions.filter(x => x.link === r.link));
+}
 
 export function findRegion(song: Song, id: number): { track: Track; region: Region } | null {
   for (const track of song.tracks)
@@ -398,6 +461,9 @@ export function parseSong(json: string): Song {
     }
   }
   for (const m of song.markers) seen(m.id);
+  for (const s of song.sections ?? []) seen(s.id);
+  // A link is a number of its own, from the same counter.
+  for (const t of song.tracks) for (const r of t.regions) if (r.link !== undefined) seen(r.link);
   song.folders ??= [];
   for (const f of song.folders) seen(f.id);
   song.nextId = Math.max(song.nextId ?? 1, maxId + 1);

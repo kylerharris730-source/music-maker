@@ -2,19 +2,27 @@
 // logged, undone and, in milestone 5, sent by Claude. apply() never modifies
 // the song it is given; it returns a new one that shares unchanged parts.
 import {
-  maxTempo, maxTracks, minTempo, newSampler, padCount, samplerSamples, quantized, regionEnd, tidyFolders,
-  type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationPoint, type Control, type ControlKind, type Marker, type Note, type Quantize, type Region,
+  maxTempo, maxTracks, minTempo, newSampler, padCount, playedVelocity, samplerSamples, quantized, regionEnd, tidyFolders,
+  type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationLane, type AutomationPoint, type Control, type ControlKind, type Groove, type Marker, type MidiOut, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
-  type Send, routingProblem, drumSound, samplerSound,
+  type Send, type Section, type TempoPoint, routingProblem, drumSound, samplerSound,
 } from './model.ts';
-import { chainOf, classicChain, clampParam, instanceType, masterSpec, maxChain, maxSends, trackSpec } from '../audio/params.ts';
+import { barRound } from './tempo.ts';
+import { liftLanes, rebuild, replaceLanes, setOptional, tidySignatures, type LaneClip, type Slice as TimeSlice } from './timeedit.ts';
+import { isInstrumentKey } from '../audio/instrument.ts';
+import { canAutomate, chainOf, classicChain, clampParam, instanceType, masterSpec, maxChain, maxSends, trackSpec } from '../audio/params.ts';
 
 export type NoteInput = Omit<Note, 'id'>;
 export type RegionInput = Partial<Omit<Region, 'id' | 'notes' | 'quantize' | 'audio'>> & { notes?: NoteInput[]; quantize?: Partial<Quantize>; audio?: Partial<AudioClip> & { sample: number } };
 export type TrackProps = Partial<Pick<Track, 'name' | 'volumeDb' | 'pan' | 'mute' | 'solo' | 'mono' | 'glide' | 'bendRange'>> & {
   folder?: number | null;   // into a folder (to the end of its tracks), or out of it with null
+  color?: string | null;    // "#rrggbb"; null: the usual one
+  midiOut?: MidiOut | null;
 };
-export type RegionProps = Partial<Pick<Region, 'name' | 'start' | 'length' | 'loopLength'>> & { quantize?: Partial<Quantize>; trackId?: number; audio?: Partial<AudioClip> };
+export type RegionProps = Partial<Pick<Region, 'name' | 'start' | 'length' | 'loopLength'>> & { quantize?: Partial<Quantize>; trackId?: number; audio?: Partial<AudioClip>; color?: string | null };
+export type SectionProps = Partial<Omit<Section, 'id' | 'color'>> & { color?: string | null };
+// Where a region goes, or a copy of it: its new start, and its track when that changes.
+export interface RegionPlace { id: number; start: number; trackId?: number }
 export type SamplerValues = Partial<Omit<SamplerSettings, 'slices'>> & { slices?: Slice[] };
 // A value of null puts a setting back to its default.
 export type Settings = Record<string, number | null>;
@@ -26,6 +34,17 @@ export type Command =
   | { type: 'addMarker'; beat: number; name: string }
   | { type: 'updateMarker'; id: number; beat?: number; name?: string }
   | { type: 'removeMarker'; id: number }
+  // Tempo changes after the song's start, all of them at once.
+  | { type: 'setTempoMap'; points: TempoPoint[] }
+  // A time signature from the bar line nearest the beat on; null takes the change there out again.
+  | { type: 'setSignature'; beat: number; timeSignature: [number, number] | null }
+  | { type: 'addSection'; start: number; length: number; name?: string; color?: string }
+  | { type: 'updateSection'; id: number; props: SectionProps }
+  | { type: 'removeSection'; id: number; contents?: boolean }    // contents: its music goes too, and what follows moves up
+  | { type: 'moveSection'; id: number; to: number }              // everything in it, to a beat of the song as it is now
+  | { type: 'copySection'; id: number; to?: number; linked?: boolean }   // to: left out, straight after it
+  | { type: 'insertTime'; at: number; length: number }
+  | { type: 'removeTime'; from: number; to: number }
   | { type: 'addTrack'; sound: TrackSound; name?: string; index?: number; kind?: TrackKind }
   | { type: 'removeTrack'; id: number }
   | { type: 'moveTrack'; id: number; index: number; folder?: number | null }   // folder: as updateTrack; left out, it stays in its folder
@@ -36,6 +55,12 @@ export type Command =
   | { type: 'setTrackSound'; id: number; sound: TrackSound }
   | { type: 'addRegion'; trackId: number; region: RegionInput }
   | { type: 'updateRegion'; id: number; props: RegionProps }
+  // Several at once. automation: what the lanes under them do goes along.
+  // Copies get ids in a row, from the one returned.
+  | { type: 'moveRegions'; moves: RegionPlace[]; automation?: boolean }
+  | { type: 'copyRegions'; copies: RegionPlace[]; linked?: boolean; automation?: boolean }
+  | { type: 'unlinkRegions'; ids: number[] }
+  | { type: 'mergeRegions'; ids: number[] }     // into one; one looped region: its repeats written out
   | { type: 'removeRegions'; ids: number[] }
   | { type: 'splitRegion'; id: number; beat: number }
   | { type: 'addNotes'; regionId: number; notes: NoteInput[] }
@@ -47,8 +72,8 @@ export type Command =
   | { type: 'setRouting'; id: number; output?: number | null; sends?: Send[] }   // output null: the master
   | { type: 'setDrum'; id: number; values: Settings }
   | { type: 'setMaster'; values: Settings }
-  | { type: 'setAutomation'; id: number; param: string; points?: AutomationPoint[]; on?: boolean }
-  | { type: 'removeAutomation'; id: number; param: string }
+  | { type: 'setAutomation'; id: number | null; param: string; points?: AutomationPoint[]; on?: boolean }   // id null: the master
+  | { type: 'removeAutomation'; id: number | null; param: string }
   | { type: 'addSample'; sample: Omit<SampleInfo, 'id'> }
   | { type: 'updateSample'; id: number; name: string }
   | { type: 'removeSample'; id: number }
@@ -73,7 +98,24 @@ function cleanNote(n: NoteInput, id: number): Note {
     start: finite(n.start, 'start'),
     length: Math.max(minLength, finite(n.length, 'length')),
     velocity: clamp(Math.round(finite(n.velocity, 'velocity')), 1, 127),
+    ...(n.chance != null && finite(n.chance, 'chance') < 1 ? { chance: Math.max(0, n.chance) } : {}),
+    ...(n.ratchet != null && Math.round(finite(n.ratchet, 'ratchet')) > 1 ? { ratchet: Math.min(8, Math.round(n.ratchet)) } : {}),
   };
+}
+
+// Sets or clears a colour.
+function withColor<T extends { color?: string }>(x: T, color: string | null | undefined): T {
+  if (color === undefined) return x;
+  const { color: _, ...rest } = x;
+  if (color === null || color === '') return rest as T;
+  if (!/^#[0-9a-f]{6}$/i.test(color)) throw new CommandError(`A colour is written #rrggbb, not ${color}`);
+  return { ...x, color: color.toLowerCase() };
+}
+const withoutLink = (r: Region): Region => { const { link: _, ...rest } = r; return rest; };
+
+function cleanSignature([count, unit]: [number, number]): [number, number] {
+  if (![1, 2, 4, 8, 16].includes(unit) || !(count >= 1) || count > 32) throw new CommandError('Unsupported time signature');
+  return [Math.round(count), unit];
 }
 
 function sortNotes(notes: Note[]): Note[] {
@@ -103,9 +145,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       if (cmd.title !== undefined) next.title = cmd.title.trim() || 'Untitled';
       if (cmd.tempo !== undefined) next.tempo = clamp(finite(cmd.tempo, 'tempo'), minTempo, maxTempo);
       if (cmd.timeSignature) {
-        const [count, unit] = cmd.timeSignature;
-        if (![1, 2, 4, 8, 16].includes(unit) || count < 1 || count > 32) throw new CommandError('Unsupported time signature');
-        next.timeSignature = [Math.round(count), unit];
+        next.timeSignature = cleanSignature(cmd.timeSignature);
+        if (song.signatures) setOptional(next, 'signatures', tidySignatures(next.timeSignature, song.signatures));
       }
       if (cmd.metronome !== undefined) next.metronome = cmd.metronome;
       if (cmd.countIn !== undefined) next.countIn = cmd.countIn;
@@ -136,6 +177,82 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
     }
     case 'removeMarker':
       return { song: { ...song, markers: song.markers.filter(m => m.id !== cmd.id) } };
+
+    case 'setTempoMap': {
+      const next = { ...song }, points: TempoPoint[] = [];
+      for (const p of [...cmd.points].sort((a, b) => a.beat - b.beat)) {
+        const beat = finite(p.beat, 'beat'), bpm = clamp(finite(p.bpm, 'tempo'), minTempo, maxTempo);
+        // A change at the very start is the song's own tempo.
+        if (beat <= 1e-6) next.tempo = bpm;
+        else points.push({ beat, bpm, ...(p.glide ? { glide: true } : {}) });
+      }
+      // At one beat: where a glide arrives, then where it jumps to; of the rest, the last.
+      const same = (a?: TempoPoint, b?: TempoPoint) => !!a && !!b && Math.abs(a.beat - b.beat) < 1e-6;
+      setOptional(next, 'tempoMap', points.filter((p, i) => !same(p, points[i + 1]) || (!!p.glide && !same(p, points[i - 1]))));
+      return { song: next };
+    }
+    case 'setSignature': {
+      const at = Math.max(0, finite(cmd.beat, 'beat'));
+      const others = (song.signatures ?? []).filter(p => Math.abs(p.beat - at) > 1e-6);
+      const beat = barRound({ timeSignature: song.timeSignature, signatures: others }, at);
+      const next = { ...song }, list = others.filter(p => Math.abs(p.beat - beat) > 1e-6 || !cmd.timeSignature);
+      if (cmd.timeSignature) {
+        const timeSignature = cleanSignature(cmd.timeSignature);
+        if (beat <= 1e-6) next.timeSignature = timeSignature; else list.push({ beat, timeSignature });
+      }
+      setOptional(next, 'signatures', tidySignatures(next.timeSignature, list.sort((a, b) => a.beat - b.beat)));
+      return { song: next };
+    }
+
+    case 'addSection': {
+      const start = Math.max(0, finite(cmd.start, 'start')), list = song.sections ?? [];
+      if (list.some(s => start > s.start - 1e-6 && start < s.start + s.length - 1e-6)) throw new CommandError('There is a section there already');
+      const room = Math.min(...list.filter(s => s.start > start).map(s => s.start - start), Infinity);
+      const id = song.nextId;
+      const section = withColor<Section>({ id, name: cmd.name?.trim() || `Section ${list.length + 1}`, start, length: Math.max(minLength, Math.min(room, finite(cmd.length, 'length'))) }, cmd.color);
+      return { song: { ...song, sections: [...list, section].sort((a, b) => a.start - b.start), nextId: id + 1 }, created: id };
+    }
+    case 'updateSection': {
+      const s = sectionOf(song, cmd.id), p = cmd.props;
+      const others = song.sections!.filter(x => x !== s);
+      const before = Math.max(0, ...others.filter(x => x.start < s.start).map(x => x.start + x.length));
+      const after = Math.min(...others.filter(x => x.start > s.start).map(x => x.start), Infinity);
+      const start = clamp(finite(p.start ?? s.start, 'start'), before, after - minLength);
+      const length = clamp(finite(p.length ?? s.length, 'length'), minLength, after - start);
+      const next = withColor<Section>({ ...s, name: p.name?.trim() || s.name, start, length }, p.color);
+      return { song: { ...song, sections: song.sections!.map(x => x === s ? next : x) } };
+    }
+    case 'removeSection': {
+      const s = sectionOf(song, cmd.id);
+      if (cmd.contents) return { song: cutTime(song, [{ from: 0, to: s.start }, { from: s.start + s.length, to: Infinity }]) };
+      const next = { ...song };
+      setOptional(next, 'sections', song.sections!.filter(x => x !== s));
+      return { song: next };
+    }
+    case 'moveSection': {
+      const s = sectionOf(song, cmd.id), end = s.start + s.length, to = betweenSections(song, finite(cmd.to, 'beat'), s);
+      if (to >= s.start && to <= end) return { song };
+      return { song: cutTime(song, to < s.start
+        ? [{ from: 0, to }, { from: s.start, to: end }, { from: to, to: s.start }, { from: end, to: Infinity }]
+        : [{ from: 0, to: s.start }, { from: end, to }, { from: s.start, to: end }, { from: to, to: Infinity }]) };
+    }
+    case 'copySection': {
+      const s = sectionOf(song, cmd.id), end = s.start + s.length;
+      const wanted = cmd.to === undefined ? end : betweenSections(song, finite(cmd.to, 'beat'), s);
+      const to = wanted > s.start && wanted < end ? end : wanted;
+      const next = cutTime(song, [{ from: 0, to }, { from: s.start, to: end, copy: true }, { from: to, to: Infinity }], cmd.linked);
+      return { song: next, created: next.sections!.find(x => Math.abs(x.start - to) < 1e-6)?.id };
+    }
+    case 'insertTime': {
+      const at = Math.max(0, finite(cmd.at, 'beat')), silence = finite(cmd.length, 'length');
+      if (silence < minLength) return { song };
+      return { song: cutTime(song, [{ from: 0, to: at }, { silence }, { from: at, to: Infinity }]) };
+    }
+    case 'removeTime': {
+      const from = Math.max(0, finite(cmd.from, 'beat')), to = finite(cmd.to, 'beat');
+      if (to - from < minLength) return { song };
+      return { song: cutTime(song, [{ from: 0, to: from }, { from: to, to: Infinity }]) };
+    }
 
     case 'addTrack': {
       if (song.tracks.length >= maxTracks) throw new CommandError(`A song can have ${maxTracks} tracks`);
@@ -195,7 +312,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
           song = { ...song, tracks: rest };
         }
       }
-      return mapTrack(song, cmd.id, t => ({
+      const midiOut = p.midiOut && { port: String(p.midiOut.port), channel: clamp(Math.round(finite(p.midiOut.channel, 'channel')), 1, 16), ...(p.midiOut.local ? { local: true } : {}) };
+      return mapTrack(song, cmd.id, t => withMidiOut(withColor<Track>({
         ...t,
         ...(p.name !== undefined ? { name: p.name.trim() || t.name } : {}),
         ...(p.volumeDb !== undefined ? { volumeDb: clamp(finite(p.volumeDb, 'volume'), -60, 6) } : {}),
@@ -205,7 +323,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         ...(p.mono !== undefined ? { mono: p.mono } : {}),
         ...(p.glide !== undefined ? { glide: clamp(Math.round(p.glide), 0, 99) } : {}),
         ...(p.bendRange !== undefined ? { bendRange: clamp(Math.round(p.bendRange), 0, 24) } : {}),
-      }));
+      }, p.color), midiOut));
     }
     case 'setTrackSound':
       return mapTrack(song, cmd.id, t => ({
@@ -231,6 +349,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         notes: audio ? [] : sortNotes((r.notes ?? []).map(n => cleanNote(n, nextId++))),
         controls: audio ? [] : sortControls(r.controls ?? []),
         ...(audio ? { audio } : {}),
+        ...(r.color ? withColor<{ color?: string }>({}, r.color) : {}),
       };
       if (!song.tracks.some(t => t.id === cmd.trackId)) throw new CommandError('No such track');
       const next = mapTrack({ ...song, nextId }, cmd.trackId, t => ({ ...t, regions: sortRegions([...t.regions, region]) }));
@@ -242,7 +361,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       const p = cmd.props;
       const old = found.region;
       const region: Region = {
-        ...old,
+        ...withColor(old, p.color),
         ...(p.name !== undefined ? { name: p.name } : {}),
         ...(p.start !== undefined ? { start: Math.max(0, finite(p.start, 'start')) } : {}),
         ...(p.length !== undefined ? { length: Math.max(minLength, finite(p.length, 'length')) } : {}),
@@ -261,13 +380,24 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         if (t.id === targetTrack) regions = sortRegions([...regions, region]);
         return regions === t.regions ? t : { ...t, regions };
       });
-      return { song: { ...song, tracks } };
+      return { song: p.quantize !== undefined ? shareLink({ ...song, tracks }, region) : { ...song, tracks } };
     }
+    case 'moveRegions': return placeRegions(song, cmd.moves, false, false, !!cmd.automation);
+    case 'copyRegions': return placeRegions(song, cmd.copies, true, !!cmd.linked, !!cmd.automation);
+    case 'unlinkRegions': {
+      let nextId = song.nextId;
+      const ids = new Set(cmd.ids);
+      // Notes of its own from here on, so with ids of their own.
+      const tracks = song.tracks.map(t => t.regions.some(r => ids.has(r.id) && r.link !== undefined)
+        ? { ...t, regions: t.regions.map(r => ids.has(r.id) && r.link !== undefined ? { ...withoutLink(r), notes: r.notes.map(n => ({ ...n, id: nextId++ })) } : r) } : t);
+      return { song: dropLoneLinks({ ...song, tracks, nextId }) };
+    }
+    case 'mergeRegions': return mergeRegions(song, cmd.ids);
     case 'removeRegions': {
       const ids = new Set(cmd.ids);
       const tracks = song.tracks.map(t => t.regions.some(r => ids.has(r.id))
         ? { ...t, regions: t.regions.filter(r => !ids.has(r.id)) } : t);
-      return { song: { ...song, tracks } };
+      return { song: dropLoneLinks({ ...song, tracks }) };
     }
     case 'splitRegion': {
       const found = locate(song, cmd.id);
@@ -280,28 +410,37 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       // Looped regions become plain regions holding the repeats they showed.
       let nextId = song.nextId;
       const rightId = nextId++;
+      const both = (left: Region, right: Region) => ({
+        song: { ...song, nextId, tracks: song.tracks.map(t => t.id !== found.track.id ? t
+          : { ...t, regions: sortRegions([...t.regions.filter(x => x.id !== r.id), left, right]) }) },
+        created: rightId,
+      });
+      if (!r.audio && r.length > r.loopLength + 1e-6 && Math.abs(at / r.loopLength - Math.round(at / r.loopLength)) < 1e-6) {
+        // Between two repeats: both parts go on looping (and stay linked).
+        const rest = r.length - at;
+        return both({ ...r, length: at }, { ...r, id: rightId, start: r.start + at, length: rest,
+          notes: r.link !== undefined ? r.notes : r.notes.map(n => ({ ...n, id: nextId++ })) });
+      }
       if (r.audio) {
         // The left part keeps the fade in, the right part the fade out.
         const left: Region = { ...r, length: at, loopLength: at, audio: cleanClip(song, { ...r.audio, fadeOut: 0 }, at) };
         const right: Region = { ...r, id: rightId, start: r.start + at, length: r.length - at, loopLength: r.length - at,
-          audio: cleanClip(song, { ...r.audio, offset: clipSourceTime(song, r.audio, at), fadeIn: 0 }, r.length - at) };
-        const tracks = song.tracks.map(t => t.id !== found.track.id ? t
-          : { ...t, regions: sortRegions([...t.regions.filter(x => x.id !== r.id), left, right]) });
-        return { song: { ...song, tracks, nextId }, created: rightId };
+          audio: cleanClip(song, { ...r.audio, offset: clipSourceTime(song, r.audio, at, r.start), fadeIn: 0 }, r.length - at) };
+        return both(left, right);
       }
       const expanded = r.length > r.loopLength ? expandLoop(r) : r;
       const leftNotes = expanded.notes.filter(n => n.start < at);
       const rightNotes = expanded.notes.filter(n => n.start >= at)
         .map(n => ({ ...n, id: nextId++, start: n.start - at }));
-      const left: Region = { ...expanded, length: at, loopLength: expanded === r ? Math.min(r.loopLength, at) : at,
+      // A linked left part goes on sharing its notes, just shown shorter; the right part starts elsewhere in them, so it is on its own.
+      const left: Region = r.link !== undefined ? { ...r, length: at } : { ...expanded, length: at, loopLength: expanded === r ? Math.min(r.loopLength, at) : at,
         notes: leftNotes.map(n => n.start + n.length > at ? { ...n, length: at - n.start } : n),
         controls: expanded.controls.filter(c => c.beat < at) };
-      const right: Region = { ...expanded, id: rightId, start: r.start + at, length: r.length - at,
+      const right: Region = { ...withoutLink(expanded), id: rightId, start: r.start + at, length: r.length - at,
+        ...(expanded.quantize.groove ? { quantize: { ...expanded.quantize, groove: laterGroove(expanded.quantize.groove, at) } } : {}),
         loopLength: r.length - at, notes: rightNotes,
         controls: expanded.controls.filter(c => c.beat >= at).map(c => ({ ...c, beat: c.beat - at })) };
-      const tracks = song.tracks.map(t => t.id !== found.track.id ? t
-        : { ...t, regions: sortRegions([...t.regions.filter(x => x.id !== r.id), left, right]) });
-      return { song: { ...song, tracks, nextId }, created: rightId };
+      return both(left, right);
     }
 
     case 'addNotes': {
@@ -371,7 +510,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
           if (seen.has(inst)) throw new CommandError(`${inst} is in the chain twice`);
           seen.add(inst);
         }
-        const keep = (key: string) => !key.includes('.') || seen.has(key.slice(0, key.indexOf('.')));
+        const keep = (key: string) => !key.includes('.') || isInstrumentKey(key) || seen.has(key.slice(0, key.indexOf('.')));
         const fx = Object.fromEntries(Object.entries(t.fx).filter(([k]) => keep(k)));
         const next: Track = { ...t, fx, automation: t.automation.filter(l => keep(l.param)) };
         if (cmd.chain.join() === classicChain.join()) delete next.chain;
@@ -420,20 +559,24 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       }
       return { song: { ...song, master } };
     }
-    case 'setAutomation':
-      return mapTrack(song, cmd.id, t => {
-        const spec = trackSpec(cmd.param);
-        if (!spec) throw new CommandError(`No setting called ${cmd.param}`);
-        const old = t.automation.find(l => l.param === cmd.param);
+    case 'setAutomation': {
+      const t = song.tracks.find(x => x.id === cmd.id);
+      const spec = cmd.id === null ? masterSpec(cmd.param) : trackSpec(cmd.param);
+      if (!spec || (t && isInstrumentKey(cmd.param) && !canAutomate(t, cmd.param))) throw new CommandError(`No setting called ${cmd.param}${t ? ` on “${t.name}”` : ''}`);
+      return mapLanes(song, cmd.id, lanes => {
+        const old = lanes.find(l => l.param === cmd.param);
         const points = cmd.points
-          ? cmd.points.map(p => ({ beat: Math.max(0, finite(p.beat, 'beat')), value: clampParam(spec, finite(p.value, 'value')) }))
-            .sort((a, b) => a.beat - b.beat)
+          ? cmd.points.map(p => {
+            const curve = clamp(finite(p.curve ?? 0, 'curve'), -1, 1);
+            return { beat: Math.max(0, finite(p.beat, 'beat')), value: clampParam(spec, finite(p.value, 'value')), ...(Math.abs(curve) > 1e-3 ? { curve } : {}) };
+          }).sort((a, b) => a.beat - b.beat)
           : old?.points ?? [];
-        const lane = { param: cmd.param, on: cmd.on ?? old?.on ?? true, points };
-        return { ...t, automation: old ? t.automation.map(l => l === old ? lane : l) : [...t.automation, lane] };
+        const lane: AutomationLane = { param: cmd.param, on: cmd.on ?? old?.on ?? true, points };
+        return old ? lanes.map(l => l === old ? lane : l) : [...lanes, lane];
       });
+    }
     case 'removeAutomation':
-      return mapTrack(song, cmd.id, t => ({ ...t, automation: t.automation.filter(l => l.param !== cmd.param) }));
+      return mapLanes(song, cmd.id, lanes => lanes.filter(l => l.param !== cmd.param));
 
     case 'addSample': {
       const id = song.nextId;
@@ -460,17 +603,22 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         if (t.kind !== 'sampler') throw new CommandError('Not a sampler track');
         return { ...t, sampler: cleanSampler(song, { ...(t.sampler ?? newSampler()), ...cmd.values }) };
       });
-    case 'setTrackKind':
-      return mapTrack(song, cmd.id, t => {
+    case 'setTrackKind': {
+      // Regions linked with another track's go their own way: the pitches change on this one alone.
+      const shared = new Set(song.tracks.filter(x => x.id !== cmd.id).flatMap(x => x.regions.map(r => r.link)));
+      const next = mapTrack(song, cmd.id, t => {
         if (![t.kind, cmd.kind].every(k => k === 'drums' || k === 'sampler')) throw new CommandError('Only drum and sampler tracks can swap kits');
         const { sampler, ...rest } = t;
         const to = (p: number) => clamp(Math.round(finite(cmd.pitches?.[p] ?? p, 'pitch')), 0, 127);
         return {
           ...rest, kind: cmd.kind, sound: cmd.kind === 'drums' ? drumSound : samplerSound,
           ...(cmd.kind === 'sampler' ? { sampler: sampler ?? newSampler() } : {}),
-          regions: t.regions.map(r => ({ ...r, notes: sortNotes(r.notes.map(n => ({ ...n, pitch: to(n.pitch) }))) })),
+          automation: t.kind === cmd.kind ? t.automation : t.automation.filter(l => !isInstrumentKey(l.param)),
+          regions: t.regions.map(r => ({ ...(shared.has(r.link) ? withoutLink(r) : r), notes: sortNotes(r.notes.map(n => ({ ...n, pitch: to(n.pitch) }))) })),
         };
       });
+      return { song: dropLoneLinks(next.song) };
+    }
   }
 }
 
@@ -578,7 +726,7 @@ export function duplicateTrack(t: Track, index: number): { add: Command; rest: (
   return {
     add: { type: 'addTrack', sound: t.sound, kind: t.kind, name: `${t.name} copy`, index },
     rest: copy => [
-      { type: 'updateTrack', id: copy, props: { volumeDb: t.volumeDb, pan: t.pan, mono: t.mono, glide: t.glide, bendRange: t.bendRange } },
+      { type: 'updateTrack', id: copy, props: { volumeDb: t.volumeDb, pan: t.pan, mono: t.mono, glide: t.glide, bendRange: t.bendRange, ...(t.color ? { color: t.color } : {}) } },
       ...(t.chain ? [{ type: 'setChain', id: copy, chain: t.chain } as Command] : []),
       ...(t.output !== undefined || t.sends ? [{ type: 'setRouting', id: copy, output: t.output ?? null, sends: t.sends ?? [] } as Command] : []),
       ...(Object.keys(t.fx).length ? [{ type: 'setTrackParams', id: copy, values: t.fx } as Command] : []),
@@ -599,7 +747,133 @@ function cleanQuantize(q: Partial<Quantize>): Quantize {
     grid: Math.max(0, finite(q.grid ?? 0, 'grid')),
     strength: clamp(finite(q.strength ?? 1, 'strength'), 0, 1),
     swing: clamp(finite(q.swing ?? 0, 'swing'), 0, 1),
+    ...(q.groove?.timing?.length || q.groove?.velocity?.length ? {
+      groove: cleanGroove(q.groove),
+      ...(q.grooveAmount != null && finite(q.grooveAmount, 'groove amount') < 1 ? { grooveAmount: Math.max(0, q.grooveAmount) } : {}),
+    } : {}),
   };
+}
+export function cleanGroove(g: Groove): Groove {
+  const step = clamp(finite(g.step, 'groove step'), 1 / 32, 4), n = clamp(Math.max(g.timing?.length ?? 0, g.velocity?.length ?? 0), 1, 64);
+  const list = (of: number[] | undefined, none: number, lo: number, hi: number) => Array.from({ length: n }, (_, i) => clamp(finite(of?.[i] ?? none, 'groove'), lo, hi));
+  return { name: String(g.name ?? '').trim().slice(0, 40) || 'Groove', step, timing: list(g.timing, 0, -0.49 * step, 0.49 * step), velocity: list(g.velocity, 1, 0.1, 4) };
+}
+// A groove as it goes on from some beats in, when that is on one of its steps.
+function laterGroove(g: Groove, beats: number): Groove {
+  const k = Math.round(beats / g.step), n = g.timing.length, from = ((k % n) + n) % n;
+  if (!from || Math.abs(k * g.step - beats) > 1e-6) return g;
+  const turn = (a: number[]) => [...a.slice(from), ...a.slice(0, from)];
+  return { ...g, timing: turn(g.timing), velocity: turn(g.velocity) };
+}
+
+function withMidiOut(t: Track, out: MidiOut | null | undefined): Track {
+  if (out === undefined) return t;
+  const { midiOut: _, ...rest } = t;
+  return out ? { ...rest, midiOut: out } : rest;
+}
+
+function sectionOf(song: Song, id: number): Section {
+  const s = song.sections?.find(x => x.id === id);
+  if (!s) throw new CommandError('No such section');
+  return s;
+}
+// A beat to put a section at: inside another one, that one's nearer end.
+function betweenSections(song: Song, beat: number, moving: Section): number {
+  const on = song.sections!.find(s => s !== moving && beat > s.start && beat < s.start + s.length);
+  return Math.max(0, on ? (beat - on.start < on.length / 2 ? on.start : on.start + on.length) : beat);
+}
+const cutTime = (song: Song, slices: TimeSlice[], linked?: boolean): Song =>
+  dropLoneLinks(rebuild(song, slices, { linked, split: (s, id, beat) => run(s, { type: 'splitRegion', id, beat }).song }));
+
+// A link that only one region is left with means nothing.
+function dropLoneLinks(song: Song): Song {
+  const count = new Map<number, number>();
+  for (const t of song.tracks) for (const r of t.regions) if (r.link !== undefined) count.set(r.link, (count.get(r.link) ?? 0) + 1);
+  const lone = (r: Region) => r.link !== undefined && count.get(r.link) === 1;
+  if (![...count.values()].includes(1)) return song;
+  return { ...song, tracks: song.tracks.map(t => t.regions.some(lone) ? { ...t, regions: t.regions.map(r => lone(r) ? withoutLink(r) : r) } : t) };
+}
+
+// Regions, or copies of them, to new places, with the automation under them if asked for.
+function placeRegions(song: Song, places: RegionPlace[], copy: boolean, linked: boolean, automation: boolean): { song: Song; created?: number } {
+  let nextId = song.nextId + (copy ? places.length : 0);
+  const linkOf = new Map<number, number>();
+  const taken = new Set<number>(), arriving = new Map<number, Region[]>();
+  const lifted: { to: number; at: number; length: number; clips: LaneClip[] }[] = [];
+  const cleared: { track: number; from: number; to: number }[] = [];
+  places.forEach((p, i) => {
+    const found = locate(song, p.id);
+    if (!found) throw new CommandError('No such region');
+    const { region: r, track } = found;
+    const target = song.tracks.find(t => t.id === (p.trackId ?? track.id));
+    if (!target) throw new CommandError('No such track');
+    if (target.kind === 'bus') throw new CommandError('A bus plays other tracks, not regions of its own');
+    const start = Math.max(0, finite(p.start, 'start'));
+    let region: Region = { ...r, start };
+    if (copy) {
+      region = { ...withoutLink(region), id: song.nextId + i };
+      if (linked && !r.audio) {
+        if (!linkOf.has(r.id)) linkOf.set(r.id, r.link ?? nextId++);
+        region.link = linkOf.get(r.id)!;
+      } else region.notes = r.notes.map(n => ({ ...n, id: nextId++ }));
+    } else taken.add(r.id);
+    arriving.set(target.id, [...(arriving.get(target.id) ?? []), region]);
+    if (automation && (start !== r.start || target !== track)) {
+      lifted.push({ to: target.id, at: start, length: r.length, clips: liftLanes(track.automation, r.start, regionEnd(r)).filter(c => target === track || canAutomate(target, c.param)) });
+      if (!copy) cleared.push({ track: track.id, from: r.start, to: regionEnd(r) });
+    }
+  });
+  const tracks = song.tracks.map(t => {
+    const mine = arriving.get(t.id) ?? [];
+    let automation = t.automation;
+    for (const c of cleared) if (c.track === t.id) {
+      const moved = new Set(liftLanes(t.automation, c.from, c.to).map(l => l.param));
+      automation = automation.map(l => moved.has(l.param) ? replaceLanes([l], c.from, c.to, null)[0] : l);
+    }
+    for (const l of lifted) if (l.to === t.id) automation = replaceLanes(automation, l.at, l.at + l.length, l.clips);
+    const same = !mine.length && automation === t.automation && !t.regions.some(r => taken.has(r.id) || linkOf.has(r.id));
+    if (same) return t;
+    const kept = t.regions.filter(r => !taken.has(r.id)).map(r => linkOf.has(r.id) ? { ...r, link: linkOf.get(r.id)! } : r);
+    return { ...t, automation, regions: sortRegions([...kept, ...mine]) };
+  });
+  return { song: { ...song, tracks, nextId }, ...(copy && places.length ? { created: song.nextId } : {}) };
+}
+
+// Several regions of one track as one, or one looped region with its repeats
+// written out. It sounds the same: when the regions' timing (quantize, swing,
+// groove) cannot go on as one, the notes are written where they were heard.
+function mergeRegions(song: Song, ids: number[]): { song: Song; created?: number } {
+  const track = song.tracks.find(t => t.regions.some(r => ids.includes(r.id)));
+  if (!track) throw new CommandError('No such region');
+  const list = track.regions.filter(r => ids.includes(r.id));
+  if (list.length !== new Set(ids).size) throw new CommandError('Only regions on one track can be merged');
+  if (list.some(r => r.audio)) throw new CommandError('Audio clips are joined by resampling the track');
+  const start = list[0].start, end = Math.max(...list.map(regionEnd));
+  const q = list[0].quantize;
+  const swingGrid = q.grid > 0 && q.grid <= 0.5 ? q.grid : 0.25;
+  const periods = [...(q.grid && q.strength ? [q.grid] : []), ...(q.swing ? [swingGrid * 2] : []), ...(q.groove ? [q.groove.step * q.groove.timing.length] : [])];
+  const fits = (x: number) => periods.every(p => Math.abs(x / p - Math.round(x / p)) < 1e-6);
+  const same = list.every(r => JSON.stringify(r.quantize) === JSON.stringify(q) && fits(r.start - start) && (r.length <= r.loopLength || fits(r.loopLength)));
+  let nextId = song.nextId;
+  const notes: Note[] = [], controls: Control[] = [];
+  for (const r of list) {
+    const whole = expandLoop(r), at = r.start - start;
+    if (same) for (const n of whole.notes) notes.push({ ...n, id: nextId++, start: n.start + at });
+    else for (const x of regionNotesInSong(r)) notes.push({ ...x.note, id: nextId++, start: x.start - start, length: Math.max(minLength, x.end - x.start), velocity: playedVelocity(x.note, r.quantize) });
+    for (const c of whole.controls) controls.push({ ...c, beat: c.beat + at });
+  }
+  const region: Region = { ...withoutLink(list[0]), length: end - start, loopLength: end - start, notes: sortNotes(notes), controls: sortControls(controls),
+    quantize: same ? q : { grid: 0, strength: 1, swing: 0 } };
+  const next = mapTrack({ ...song, nextId }, track.id, t => ({ ...t, regions: sortRegions([...t.regions.filter(r => !list.includes(r)), region]) }));
+  return { song: dropLoneLinks(next.song), created: region.id };
+}
+
+// A linked region's notes, controls and quantize given to the regions linked with it.
+function shareLink(song: Song, r: Region): Song {
+  if (r.link === undefined) return song;
+  const linked = (x: Region) => x.link === r.link && x.id !== r.id;
+  return { ...song, tracks: song.tracks.map(t => t.regions.some(linked)
+    ? { ...t, regions: t.regions.map(x => linked(x) ? { ...x, notes: r.notes, controls: r.controls, quantize: r.quantize } : x) } : t) };
 }
 function sortRegions(regions: Region[]): Region[] { return regions.sort((a, b) => a.start - b.start); }
 function sortControls(controls: Control[]): Control[] {
@@ -608,6 +882,12 @@ function sortControls(controls: Control[]): Control[] {
 function mapTrack(song: Song, id: number, f: (t: Track) => Track): { song: Song } {
   if (!song.tracks.some(t => t.id === id)) throw new CommandError('No such track');
   return { song: { ...song, tracks: song.tracks.map(t => t.id === id ? f(t) : t) } };
+}
+function mapLanes(song: Song, id: number | null, f: (lanes: AutomationLane[]) => AutomationLane[]): { song: Song } {
+  if (id !== null) return mapTrack(song, id, t => ({ ...t, automation: f(t.automation) }));
+  const next = { ...song };
+  setOptional(next, 'automation', f(song.automation ?? []));
+  return { song: next };
 }
 function locate(song: Song, id: number) {
   for (const track of song.tracks) {
@@ -619,10 +899,11 @@ function locate(song: Song, id: number) {
 function mapRegion(song: Song, id: number, f: (r: Region) => Region): Song {
   const found = locate(song, id);
   if (!found) throw new CommandError('No such region');
-  return {
+  const next = f(found.region);
+  return shareLink({
     ...song,
-    tracks: song.tracks.map(t => t !== found.track ? t : { ...t, regions: t.regions.map(r => r.id === id ? f(r) : r) }),
-  };
+    tracks: song.tracks.map(t => t !== found.track ? t : { ...t, regions: t.regions.map(r => r.id === id ? next : r) }),
+  }, next);
 }
 
 // A looped region's content written out once per repeat, as a plain region.

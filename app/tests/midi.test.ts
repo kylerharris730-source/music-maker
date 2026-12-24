@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDemo } from '../src/song/demo.ts';
 import { addMidi, exportMidi, importMidi } from '../src/song/midi.ts';
-import { compileSong } from '../src/audio/compile.ts';
+import { compileSong, noteStride } from '../src/audio/compile.ts';
 import { History } from '../src/song/history.ts';
 import { drumSound, newSong } from '../src/song/model.ts';
 import { pick } from './library.ts';
@@ -21,7 +21,7 @@ test('a song written as MIDI reads back with the same notes, tempo and markers',
     assert.equal(part.name, t.name);
     assert.equal(part.channel === 9, t.kind === 'drums');
     const expected: number[][] = [];
-    for (let i = 0; i < heard.notes.length; i += 5) if (heard.notes[i + 2] === slot) expected.push([heard.notes[i], heard.notes[i + 3]]);
+    for (let i = 0; i < heard.notes.length; i += noteStride) if (heard.notes[i + 2] === slot) expected.push([heard.notes[i], heard.notes[i + 3]]);
     assert.equal(part.notes.length, expected.length, t.name);
     expected.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     part.notes.forEach((n, i) => {
