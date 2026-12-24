@@ -3,6 +3,7 @@
 // laid out so the engine reads it straight through at the song's tempo. Its
 // name says everything it was made from, so a clip finds the version it needs
 // and clips that need the same one share it.
+import { beatAfter, secondsBetween, tempoWithin, type TempoPoint, type Timed } from '../song/tempo.ts';
 import { clipBeatToTime, clipTimeToBeat, isStretched, isWarped, type AudioClip, type SampleInfo, type Song } from '../song/model.ts';
 
 const rate = 44100;
@@ -14,15 +15,21 @@ export interface WarpPlan {
   warp?: { time: number; beat: number }[];
   pitch: number;
   stretch: 'beats' | 'tones';
-  tempo?: number;      // the song's, for a stretched clip
+  tempo?: number;      // the song's where the clip starts, for a stretched clip
+  // Tempo changes while the clip plays, in beats from its start, which is this beat of the clip's own.
+  tempoMap?: TempoPoint[];
+  from?: number;
 }
 
-export function warpPlan(song: Pick<Song, 'tempo'>, c: AudioClip, info: Pick<SampleInfo, 'file' | 'frames'>): WarpPlan | null {
+// at: where in the song the clip plays (its region).
+export function warpPlan(song: Timed, c: AudioClip, info: Pick<SampleInfo, 'file' | 'frames'>, at: { start: number; length: number }): WarpPlan | null {
   if (!isWarped(c)) return null;
   const stretched = isStretched(c);
+  const timing = stretched ? tempoWithin(song, at.start, at.length) : null;
   return {
     file: info.file, frames: info.frames,
-    ...(stretched ? { bpm: c.bpm, warp: c.warp ?? [], tempo: song.tempo } : {}),
+    ...(stretched ? { bpm: c.bpm, warp: c.warp ?? [], tempo: timing!.tempo } : {}),
+    ...(timing?.tempoMap ? { tempoMap: timing.tempoMap, from: clipTimeToBeat(c, c.offset) } : {}),
     pitch: c.pitch ?? 0,
     stretch: c.stretch ?? 'beats',
   };
@@ -45,6 +52,17 @@ export function warpGeometry(p: WarpPlan) {
     return { frames: p.frames, map: (f: number) => f, unmap: (f: number) => f, beat0: 0 };
   }
   const c = clipOf(p), tempo = p.tempo;
+  if (p.tempoMap) {
+    // The same, by way of the song's changing tempo.
+    const timing: Timed = { tempo, tempoMap: p.tempoMap }, from = p.from!;
+    const first = clipTimeToBeat(c, 0), last = clipTimeToBeat(c, p.frames / rate);
+    return {
+      frames: Math.max(1, Math.round(secondsBetween(timing, first - from, last - from) * rate)),
+      map: (f: number) => clipBeatToTime(c, from + beatAfter(timing, first - from, f / rate)) * rate,
+      unmap: (f: number) => secondsBetween(timing, first - from, clipTimeToBeat(c, f / rate) - from) * rate,
+      beat0: first,
+    };
+  }
   const beat0 = clipTimeToBeat(c, 0), beat1 = clipTimeToBeat(c, p.frames / rate);
   return {
     frames: Math.max(1, Math.round((beat1 - beat0) * 60 / tempo * rate)),
@@ -57,6 +75,7 @@ export function warpGeometry(p: WarpPlan) {
 // Seconds into the made version where the clip's region starts.
 export function warpOffset(p: WarpPlan, c: AudioClip): number {
   if (p.bpm === undefined || p.tempo === undefined) return c.offset;
+  if (p.tempoMap) return warpGeometry(p).unmap(c.offset * rate) / rate;
   return (clipTimeToBeat(clipOf(p), c.offset) - warpGeometry(p).beat0) * 60 / p.tempo;
 }
 
@@ -68,7 +87,7 @@ export function songWarps(song: Song): Map<string, WarpPlan> {
     for (const r of t.regions) {
       if (!r.audio || !isWarped(r.audio)) continue;
       const info = song.samples.find(s => s.id === r.audio!.sample);
-      const plan = info && warpPlan(song, r.audio, info);
+      const plan = info && warpPlan(song, r.audio, info, r);
       if (plan) out.set(warpName(plan), plan);
     }
   }

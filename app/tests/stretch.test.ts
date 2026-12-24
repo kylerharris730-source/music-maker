@@ -67,7 +67,7 @@ test('pitch: up an octave or down a fifth, the same length, and stereo stays apa
 test('beats: a 120 BPM loop played in a 100 BPM song puts each hit on its new beat, still sharp', () => {
   const x = clicks(2, 0.5);   // 4 beats at 120
   const clip: AudioClip = { sample: 1, offset: 0, gainDb: 0, bpm: 120 };
-  const plan = warpPlan({ tempo: 100 }, clip, { file: 'loop.wav', frames: x.length })!;
+  const plan = warpPlan({ tempo: 100 }, clip, { file: 'loop.wav', frames: x.length }, { start: 0, length: 4 })!;
   const [y] = makeWarp(plan, [x]);
   assert.equal(y.length, warpGeometry(plan).frames);
   assert.ok(Math.abs(y.length / rate - 2.4) < 0.001, 'four beats at 100 BPM');
@@ -86,9 +86,9 @@ test('warp markers pin a point of the recording to a beat; clip times follow', (
   for (const t of [0, 0.5, 1.1, 1.5]) { const at = Math.round(t * rate); for (let i = 0; i < 400; i++) x[at + i] = 0.8 * Math.exp(-i / 60) * Math.sin(i * 0.9); }
   const clip: AudioClip = { sample: 1, offset: 0, gainDb: 0, bpm: 120, warp: [{ time: 0, beat: 0 }, { time: 1.1, beat: 2 }, { time: 1.5, beat: 3 }] };
   const song = { tempo: 120 };
-  assert.ok(Math.abs(clipSourceTime(song, clip, 2) - 1.1) < 1e-9);
-  assert.ok(Math.abs(clipBeatsAt(song, clip, 0.55) - 1) < 1e-9, 'halfway to the marker is beat 1');
-  const [y] = makeWarp(warpPlan(song, clip, { file: 'late.wav', frames: x.length })!, [x]);
+  assert.ok(Math.abs(clipSourceTime(song, clip, 2, 0) - 1.1) < 1e-9);
+  assert.ok(Math.abs(clipBeatsAt(song, clip, 0.55, 0) - 1) < 1e-9, 'halfway to the marker is beat 1');
+  const [y] = makeWarp(warpPlan(song, clip, { file: 'late.wav', frames: x.length }, { start: 0, length: 4 })!, [x]);
   const hits = hitsIn(y).map(h => Math.round(h * 100) / 100);
   assert.deepEqual(hits, [0, 0.45, 1, 1.5], `the late hit lands on beat 2 (1.0 s): ${hits}`);
 });
@@ -107,9 +107,9 @@ test('a song plays and exports stretched clips; the made version is shared and n
   const hits = hitsIn(r.left).map(h => Math.round(h * 100) / 100);
   assert.deepEqual(hits, [0.6, 1.2], `hits on beats 1 and 2 at 100 BPM: ${hits}`);
   const clip = song.tracks.find(x => x.id === t.id)!.regions[0].audio!;
-  const name = warpName(warpPlan(song, clip, { file: 'stretch-loop.wav', frames: audio.frames })!);
+  const name = warpName(warpPlan(song, clip, { file: 'stretch-loop.wav', frames: audio.frames }, { start: 0, length: 4 })!);
   assert.ok(samples.has(name), 'the made version is kept under its name');
-  assert.notEqual(name, warpName(warpPlan({ tempo: 90 }, clip, { file: 'stretch-loop.wav', frames: audio.frames })!), 'another tempo needs another');
+  assert.notEqual(name, warpName(warpPlan({ tempo: 90 }, clip, { file: 'stretch-loop.wav', frames: audio.frames }, { start: 0, length: 4 })!), 'another tempo needs another');
   // Bad values are kept in range; markers out of order are dropped.
   const odd = apply(song, { type: 'updateRegion', id: song.tracks.find(x => x.id === t.id)!.regions[0].id, props: { audio: { bpm: 9999, pitch: 50, warp: [{ time: 1, beat: 2 }, { time: 0.5, beat: 3 }] } } }).song;
   const a = odd.tracks.find(x => x.id === t.id)!.regions[0].audio!;

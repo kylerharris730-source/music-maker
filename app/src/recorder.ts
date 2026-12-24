@@ -4,6 +4,8 @@
 // region the track already has records into that region, not one on top of it.
 import type { AppState } from './ui/state.ts';
 import type { Notes } from './notes.ts';
+import { Capture } from './capture.ts';
+import { barAt, barCeil } from './song/tempo.ts';
 import { findRegion, findTrack, type ControlKind } from './song/model.ts';
 
 interface Pending { beat: number; velocity: number }
@@ -16,16 +18,38 @@ export class Recorder {
   pending = new Map<number, Pending>();    // notes held now, by pitch
   private lastControl = new Map<ControlKind, number>();
 
+  readonly capture = new Capture();
+
   constructor(state: AppState, notes: Notes) {
     this.state = state;
     notes.onPlayed = p => {
+      if (!this.state.recording) {
+        if (p.down) this.capture.noteDown(p.trackId, p.note, p.velocity, p.time, this.state.engine.beatAt(p.time));
+        else this.capture.noteUp(p.trackId, p.note, p.time);
+      }
       if (!this.state.recording || p.trackId !== this.trackId) return;
       if (p.down) this.noteDown(p.note, p.velocity, p.time);
       else this.noteUp(p.note, p.time);
     };
     notes.onControl = (kind, value, time, trackId) => {
+      if (!this.state.recording) this.capture.control(trackId, kind, value, time);
       if (this.state.recording && trackId === this.trackId) this.control(kind, value, time);
     };
+  }
+
+  // Puts what was just played, without Record, in the song.
+  recall() {
+    const s = this.state, c = this.capture;
+    if (s.recording) return;
+    const track = findTrack(s.song, c.trackId);
+    const got = track && c.region(s.song, s.playhead);
+    if (!track || !got) { s.toast('Nothing to get back yet: play some notes first, then press Capture'); return; }
+    const id = s.do({ type: 'addRegion', trackId: track.id, region: { start: got.start, length: got.length, notes: got.notes, controls: got.controls } }, 'Capture');
+    if (id === undefined) return;
+    c.clear();
+    s.selectedRegions = new Set([id]);
+    s.openEditor(id);
+    s.toast(`Captured ${got.notes.length} note${got.notes.length === 1 ? '' : 's'}`);
   }
 
   get active() { return this.state.recording; }
@@ -43,7 +67,7 @@ export class Recorder {
     this.lastControl.clear();
     state.history.begin('Record');
     state.recording = true;
-    state.engine.play(from, song.countIn ? state.barBeats : 0);
+    state.engine.play(from, song.countIn ? barAt(this.state.song, from).length : 0);
     state.notify('transport');
   }
 
@@ -57,10 +81,9 @@ export class Recorder {
     // Round a plain recording up to whole bars.
     const r = this.regionId === null ? null : findRegion(state.song, this.regionId)?.region;
     if (r && !state.song.loop.on) {
-      const bar = state.barBeats;
       const last = Math.max(...r.notes.map(n => n.start + n.length), ...r.controls.map(c => c.beat), 0);
       // Never shorter than it was: the take may have gone into an existing region.
-      const length = Math.max(r.length, bar, Math.ceil((last - 1e-6) / bar) * bar);
+      const length = Math.max(r.length, barAt(this.state.song, r.start).length, barCeil(state.song, r.start + last) - r.start);
       if (length !== r.length) state.history.do({ type: 'updateRegion', id: r.id, props: { length, loopLength: length } });
     }
     state.history.commit('Record');
@@ -125,12 +148,11 @@ export class Recorder {
   private region(start: number, end: number): number | null {
     const state = this.state;
     const song = state.song;
-    const bar = state.barBeats;
     if (this.regionId !== null) {
       const r = findRegion(song, this.regionId)?.region;
       if (r) {
         if (!song.loop.on && end > r.start + r.length) {
-          const length = Math.ceil((end - r.start) / bar) * bar;
+          const length = barCeil(song, end) - r.start;
           state.history.do({ type: 'updateRegion', id: r.id, props: { length, loopLength: length } });
         }
         return r.id;
@@ -145,7 +167,7 @@ export class Recorder {
       this.regionId = existing.id;
       const need = song.loop.on ? song.loop.end : end;
       if (need > existing.start + existing.length) {
-        const length = Math.ceil((need - existing.start - 1e-9) / bar) * bar;
+        const length = (song.loop.on ? need : barCeil(song, need)) - existing.start;
         state.history.do({ type: 'updateRegion', id: existing.id, props: { length, loopLength: length } });
       }
       return existing.id;
@@ -153,8 +175,8 @@ export class Recorder {
     const region = song.loop.on
       ? { start: song.loop.start, length: song.loop.end - song.loop.start }
       : (() => {
-        const s = Math.floor(Math.min(start, this.startBeat) / bar) * bar;
-        return { start: s, length: Math.max(bar, Math.ceil((end - s) / bar) * bar) };
+        const first = barAt(song, Math.min(start, this.startBeat));
+        return { start: first.start, length: Math.max(first.length, barCeil(song, end) - first.start) };
       })();
     this.regionId = state.history.do({ type: 'addRegion', trackId: this.trackId, region }) ?? null;
     return this.regionId;

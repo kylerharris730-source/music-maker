@@ -1,9 +1,10 @@
 // Renders a song to audio away from the speakers: a second copy of the engine,
 // driven by the same player as the audio thread, as fast as it will go. Used
 // by export, by the Claude interface's measurements, and by tests in Node.
-import { clipStride, compileSong, type PlayerSong } from './compile.ts';
+import { clipStride, compileSong, noteStride, type PlayerSong } from './compile.ts';
 import { warps } from './warp.ts';
 import { songWarps } from './warpmap.ts';
+import { barCeil, barAt, secondsBetween } from '../song/tempo.ts';
 import { Player, blockFrames, type EngineCalls } from './player.ts';
 import { masterParams, masterValue } from './params.ts';
 import { loadChannel, loadOrder, mixSetup, type MixCalls } from './mixsetup.ts';
@@ -27,7 +28,7 @@ function loadSamples(e: EngineExports, song: Song): Map<number, number> {
 
 export const renderRate = 44100;
 
-export type EngineExports = EngineCalls & Record<string, any>;
+export type EngineExports = Required<EngineCalls> & Record<string, any>;
 
 export async function engineInstance(module: WebAssembly.Module): Promise<EngineExports> {
   const instance = await WebAssembly.instantiate(module, engineImports);
@@ -81,20 +82,19 @@ export function loadSong(e: EngineExports, song: Song): Map<number, number> {
   return sampleSlots;
 }
 
-// Where the song's music ends: the last region's end, rounded up to a bar.
+// Where the song's music ends: the last region's end, on to a bar line.
 export function songEnd(song: Song): number {
   const last = Math.max(0, ...song.tracks.flatMap(t => t.regions.map(regionEnd)));
-  const bar = song.timeSignature[0] * 4 / song.timeSignature[1];
-  return Math.max(bar, Math.ceil(last / bar - 1e-9) * bar);
+  return Math.max(barAt(song, 0).length, barCeil(song, last));
 }
 
 // The events of [start, end): later notes and controls dropped, notes cut at
 // the end, no metronome and no loop.
 function between(ps: PlayerSong, end: number): PlayerSong {
   const notes: number[] = [];
-  for (let i = 0; i < ps.notes.length; i += 5) {
+  for (let i = 0; i < ps.notes.length; i += noteStride) {
     if (ps.notes[i] >= end) break;
-    notes.push(ps.notes[i], Math.min(ps.notes[i + 1], end), ps.notes[i + 2], ps.notes[i + 3], ps.notes[i + 4]);
+    notes.push(ps.notes[i], Math.min(ps.notes[i + 1], end), ...ps.notes.subarray(i + 2, i + noteStride));
   }
   const controls: number[] = [];
   for (let i = 0; i < ps.controls.length; i += 4) if (ps.controls[i] < end) controls.push(...ps.controls.subarray(i, i + 4));
@@ -146,7 +146,8 @@ export const ceilingDb = -1;
 export const gameBoost = 1.8;
 export const gameBoostDb = 20 * Math.log10(gameBoost);
 export const boostedForGame = (song: Song): Song =>
-  ({ ...song, master: { ...song.master, 'master.gain': masterValue(song, 'master.gain') + gameBoostDb } });
+  ({ ...song, master: { ...song.master, 'master.gain': masterValue(song, 'master.gain') + gameBoostDb },
+    ...(song.automation ? { automation: song.automation.map(l => l.param !== 'master.gain' ? l : { ...l, points: l.points.map(p => ({ ...p, value: p.value + gameBoostDb })) }) } : {}) });
 
 // A pause that lets the page handle input and paint. A message to itself
 // rather than setTimeout: Chromium throttles timers in a background window (to
@@ -177,7 +178,7 @@ export async function renderSong(module: WebAssembly.Module | EngineExports, son
   e.mm_meters_reset();
   player.play(o.start);
 
-  const seconds = (o.end - o.start) * 60 / song.tempo;
+  const seconds = secondsBetween(song, o.start, o.end);
   const length = o.seamless ? 2 * Math.round(seconds * renderRate / 2) : Math.round(seconds * renderRate);
   const latency = e.mm_latency();
   const maxTail = Math.round((o.maxTail ?? 12) * renderRate);

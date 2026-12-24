@@ -4,6 +4,7 @@
 import { samples, type SampleAudio } from './samples.ts';
 import { makeWarp } from './warpmake.ts';
 import { isWarpName, songWarps, warpName, warpOffset, warpPlan, type WarpPlan } from './warpmap.ts';
+import { secondsBetween } from '../song/tempo.ts';
 import type { AudioClip, Song } from '../song/model.ts';
 
 const keepSpare = 8;
@@ -13,6 +14,7 @@ class Warps {
   private sent = new Set<string>();        // recordings the worker holds
   private pending = new Set<string>();     // versions being made
   private spare: string[] = [];            // unplayed versions kept, oldest first
+  private curved = new Set<string>();      // versions made for a changing tempo
   failed = new Set<string>();
 
   get busy() { return this.pending.size > 0; }
@@ -24,6 +26,10 @@ class Warps {
       if (samples.has(name) || this.pending.has(name) || this.failed.has(name)) continue;
       const source = samples.get(plan.file);
       if (!source) continue;
+      // Dragging a clip over tempo changes needs another version at every step: one at a time.
+      // The next is asked for when this one arrives.
+      if (plan.tempoMap && [...this.pending].some(n => this.curved.has(n))) continue;
+      if (plan.tempoMap) this.curved.add(name);
       if (!this.start(name, plan, source)) this.finish(name, makeWarp(plan, source.channels));
     }
     this.spare = this.spare.filter(n => !wanted.has(n) && samples.has(n));
@@ -75,12 +81,12 @@ const audioOf = (channels: Float32Array[]): SampleAudio => ({ channels, frames: 
 export const warps = new Warps();
 
 // The audio a clip plays, to draw or chop: its made version when it has one
-// (laid out at the song's tempo), or its recording. `pending`: the clip is
+// (laid out at the song's tempo where the region `at` plays), or its recording. `pending`: the clip is
 // stretched but its version is not made yet; the recording stands in.
-export function heardAudio(song: Song, c: AudioClip): { file: string; from: number; pending: boolean } | null {
+export function heardAudio(song: Song, c: AudioClip, at: { start: number; length: number }): { file: string; from: number; pending: boolean } | null {
   const info = song.samples.find(s => s.id === c.sample);
   if (!info) return null;
-  const plan = warpPlan(song, c, info);
+  const plan = warpPlan(song, c, info, at);
   if (plan) {
     const name = warpName(plan);
     if (samples.has(name)) return { file: name, from: Math.round(warpOffset(plan, c) * 44100), pending: false };
@@ -89,13 +95,13 @@ export function heardAudio(song: Song, c: AudioClip): { file: string; from: numb
   return { file: info.file, from: Math.round(c.offset * 44100), pending: false };
 }
 
-// A clip's audio as heard over `beats` beats, as a new piece of audio (for chopping).
-export function clipPart(song: Song, c: AudioClip, beats: number): SampleAudio | null {
-  const heard = heardAudio(song, c);
+// A clip's audio as heard over its region, as a new piece of audio (for chopping).
+export function clipPart(song: Song, c: AudioClip, at: { start: number; length: number }): SampleAudio | null {
+  const heard = heardAudio(song, c, at);
   const audio = heard && samples.get(heard.file);
   if (!heard || !audio) return null;
   const from = heard.from;
-  const to = Math.min(audio.frames, from + Math.round(beats * 60 / song.tempo * 44100));
+  const to = Math.min(audio.frames, from + Math.round(secondsBetween(song, at.start, at.start + at.length) * 44100));
   if (to - from < 64) return null;
   return { channels: audio.channels.map(ch => ch.slice(from, to)), frames: to - from };
 }

@@ -1,6 +1,6 @@
 // The audio thread: the WebAssembly engine, the song player and the metronome.
 // Messages in are small; nothing allocates while a song plays.
-import { Player, blockFrames, type EngineCalls } from './player.ts';
+import { Player, blockFrames, type EngineCalls, type OutputEvent } from './player.ts';
 import type { PlayerSong } from './compile.ts';
 import { halfbandKernel } from './wav.ts';
 import { loadSamplerSetup, loadSampleInto } from './samples-engine.ts';
@@ -25,8 +25,9 @@ type Exports = EngineCalls & MixCalls & {
   _initialize?: () => void;
   mm_left(): number; mm_right(): number; mm_patch_buffer(): number; mm_track_peaks(): number; mm_meters(): number;
   mm_load_patch(slot: number): void; mm_set_model(slot: number, model: number): void; mm_op_mask(slot: number, mask: number): void;
-  mm_master(id: number, value: number): void; mm_track_kind(slot: number, kind: number): void;
-  mm_drum_set(slot: number, part: number, param: number, value: number): void; mm_drum_reset(slot: number): void;
+  mm_track_kind(slot: number, kind: number): void;
+  mm_master(id: number, value: number): void; mm_drum_set(slot: number, part: number, param: number, value: number): void;
+  mm_drum_reset(slot: number): void;
   mm_mono(slot: number, on: number): void; mm_glide(slot: number, amount: number): void;
   mm_bend_range(slot: number, semitones: number): void; mm_all_notes_off(slot: number): void;
   mm_volume(v: number): void; mm_panic(): void; mm_active_voices(): number; mm_meters_reset(): void;
@@ -66,10 +67,13 @@ class FmProcessor extends AudioWorkletProcessor {
   private pending: number[] = [];
   private peak = 0;
   private blocks = 0;
-  private tempo = 0;
+  private tempos: Float64Array | null = null;   // as last reported
   private latency: number;              // the engine's output is this many frames behind its events
   private needReport = false;           // play, stop or tempo changed: report at the next block
   private ear: Ear | null = null;
+  // What tracks with a MIDI output send this quantum: [slot, event, a, b, frame], and the frame of the block being played.
+  private out: [number, OutputEvent, number, number, number][] = [];
+  private at = 0;
 
   constructor(options: { processorOptions: { module: WebAssembly.Module } }) {
     super();
@@ -83,6 +87,8 @@ class FmProcessor extends AudioWorkletProcessor {
     this.trackReductions = new Float32Array(this.api.mm_max_tracks());
     this.latency = this.api.mm_latency();
     this.player = new Player(this.api, sampleRate);
+    this.player.live = true;
+    this.player.onOutput = (slot, event, a, b) => this.out.push([slot, event, a, b, this.at]);
     this.port.onmessage = e => this.handle(e.data);
   }
 
@@ -140,10 +146,8 @@ class FmProcessor extends AudioWorkletProcessor {
       case 'panic': this.player.stop(); a.mm_panic(); this.needReport = true; break;
       case 'song': {
         const song = m.song as PlayerSong;
-        const tempoChanged = this.player.playing && song.tempo !== this.tempo;
         this.player.setSong(song);
-        this.tempo = song.tempo;
-        if (tempoChanged) this.needReport = true;
+        if (this.player.playing && this.tempos?.join() !== song.tempos.join()) this.needReport = true;
         break;
       }
       case 'play': this.player.play(m.beat, m.preRoll ?? 0); this.needReport = true; a.mm_meters_reset(); break;
@@ -155,7 +159,9 @@ class FmProcessor extends AudioWorkletProcessor {
   // playhead and time recorded notes against what you heard. The frame is
   // when that beat leaves the engine, after its look-ahead.
   private report(frame: number, playing: boolean, beat: number) {
-    this.port.postMessage({ type: 'transport', playing, frame: frame + this.latency, beat, tempo: this.tempo });
+    this.tempos = this.player.tempos;
+    const { tempo, held } = this.player.tempoNow;
+    this.port.postMessage({ type: 'transport', playing, frame: frame + this.latency, beat, tempo, tempos: held ? null : this.tempos });
   }
 
   // The game's band limit and level, on the music (not the metronome).
@@ -183,6 +189,7 @@ class FmProcessor extends AudioWorkletProcessor {
         this.needReport = false;
         this.report(currentFrame + at, this.player.playing, this.player.pos);
       }
+      this.at = currentFrame + at;
       this.player.block();
       if (this.player.wrap) this.report(currentFrame + at + this.player.wrap[0], true, this.player.wrap[1]);
       // The click starts as late as the music, which waits on the look-ahead.
@@ -205,6 +212,10 @@ class FmProcessor extends AudioWorkletProcessor {
         }
         if (this.clickPos >= c.length) this.click = null;
       }
+    }
+    if (this.out.length) {
+      this.port.postMessage({ type: 'output', events: this.out, latency: this.latency });
+      this.out = [];
     }
     if (this.pending.length) {
       this.port.postMessage({ type: 'heard', ids: this.pending, frame: currentFrame + this.latency });

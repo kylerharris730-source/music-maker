@@ -1,25 +1,62 @@
 // Turns a song into the flat, sorted event lists the audio thread plays.
-import { beatsPerBar, quantized, type ControlKind, type Song } from '../song/model.ts';
-import { engineParamId } from './params.ts';
+import { patchFromBase64, playedVelocity, quantized, type AutomationLane, type ControlKind, type Song, type Track } from '../song/model.ts';
+import { barStretches, tempoStretches, type BarStretches, type TempoStretches } from '../song/tempo.ts';
+import { lanePoints } from '../song/curve.ts';
+import { engineParamId, masterParamIndex } from './params.ts';
+import { envelopeKeys, hasInstrumentKey, isInstrumentKey } from './instrument.ts';
+import { fields } from './dx7.ts';
 import { warpName, warpOffset, warpPlan } from './warpmap.ts';
 
 export const controlCode: Record<ControlKind, number> = { sustain: 0, bend: 1, mod: 2 };
 
+// What an automation lane moves in the engine, by lane.kind.
+export const laneKind = { param: 0, master: 1, voice: 2, kit: 3, envelope: 4, glide: 5 } as const;
+export interface PlayerLane {
+  kind: number;
+  slot: number;                  // the master's: -1
+  // param, master: the engine's id. voice: the patch byte. kit: the drum. envelope: which stage.
+  id: number;
+  sub: number;                   // voice: the bits' place in the byte. kit: the drum's control.
+  max: number; mask: number;     // voice: the field's highest value, and its bits
+  points: Float64Array;          // song/curve.ts
+}
+
 export interface PlayerSong {
-  tempo: number;
-  beatsPerBar: number;
-  clickEvery: number;            // beats between metronome clicks
+  tempos: TempoStretches;        // song/tempo.ts
+  bars: BarStretches;
   metronome: boolean;
   loop: { on: boolean; start: number; end: number };
-  // notes: [start, end, slot, pitch, velocity] × n, sorted by start
+  // notes: [start, end, slot, pitch, velocity, chance, key] × n, sorted by start.
+  // The key is the note's own at that place in the song: it decides, with the
+  // player's seed, whether a note with a chance plays (its repeats all as one).
   notes: Float64Array;
   // controls: [beat, slot, kind, value] × n, sorted by beat
   controls: Float64Array;
   // Audio regions: [start, end, slot, engine sample, offset seconds, gain dB, key] × n, sorted by start
   clips: Float64Array;
   slots: number[];               // engine slots the song uses
-  // Each automation lane that is on: its engine parameter and [beat, value] × n, sorted.
-  automation: { slot: number; id: number; points: Float64Array }[];
+  automation: PlayerLane[];      // the lanes that are on
+  // The settings lanes of a whole patch or envelope start from.
+  patches: { slot: number; bytes: Uint8Array }[];
+  envelopes: { slot: number; values: [number, number, number, number] }[];   // seconds, seconds, level, seconds
+  // Tracks that play a MIDI output: whether they sound here as well.
+  outputs: { slot: number; local: boolean }[];
+}
+
+export const noteStride = 7;
+
+// A number for a note at one place in the song, the same each time it is compiled.
+function noteKey(...parts: number[]): number {
+  let h = 0x811c9dc5;
+  for (const p of parts) { h = Math.imul(h ^ (p | 0), 0x01000193); h ^= h >>> 13; }
+  return h >>> 0;
+}
+// Whether the note at index i of a compiled list plays, this time round.
+export function plays(notes: ArrayLike<number>, i: number, seed: number): boolean {
+  if (notes[i + 5] >= 1) return true;
+  let h = Math.imul(notes[i + 6] ^ (seed * 0x9e3779b1), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 2 ** 32 < notes[i + 5];
 }
 
 // clips: [start, end, slot, sample, offset s, gain dB, key, fade in, fade out, fade end] × n.
@@ -52,21 +89,29 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
   const controls: number[][] = [];
   const clips: number[][] = [];
   const slots: number[] = [];
-  const automation: PlayerSong['automation'] = [];
+  const automation: PlayerLane[] = [];
+  const patches: PlayerSong['patches'] = [], envelopes: PlayerSong['envelopes'] = [], outputs: PlayerSong['outputs'] = [];
+  for (const lane of song.automation ?? []) {
+    const id = masterParamIndex.get(lane.param);
+    if (lane.on && lane.points.length && id !== undefined) automation.push({ kind: laneKind.master, slot: -1, id, sub: 0, max: 0, mask: 0, points: lanePoints(lane.points) });
+  }
   for (const track of song.tracks) {
     const slot = slotOf(track.id);
     if (slot < 0) continue;
     slots.push(slot);
     for (const lane of track.automation) {
-      const id = engineParamId(track, lane.param);
-      if (!lane.on || !lane.points.length || id === undefined) continue;
-      automation.push({ slot, id, points: Float64Array.from(lane.points.flatMap(p => [p.beat, p.value])) });
+      const made = lane.on && lane.points.length ? playerLane(track, slot, lane) : null;
+      if (made) automation.push(made);
     }
+    const has = (kind: number) => automation.some(l => l.slot === slot && l.kind === kind);
+    if (has(laneKind.voice)) patches.push({ slot, bytes: patchFromBase64(track.sound.patch) });
+    if (has(laneKind.envelope)) { const s = track.sampler!; envelopes.push({ slot, values: [s.attack, s.decay, s.sustain, s.release] }); }
+    if (track.midiOut) outputs.push({ slot, local: !!track.midiOut.local });
     for (const r of track.regions) {
       const end = r.start + r.length;
       if (r.audio) {
         const info = song.samples.find(s => s.id === r.audio!.sample);
-        const plan = info ? warpPlan(song, r.audio, info) : null;
+        const plan = info ? warpPlan(song, r.audio, info, r) : null;
         const sample = plan ? fileSlotOf(warpName(plan)) : sampleSlotOf(r.audio.sample);
         const offset = plan ? warpOffset(plan, r.audio) : r.audio.offset;
         if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, offset, r.audio.gainDb, 0, r.audio.fadeIn ?? 0, r.audio.fadeOut ?? 0, end]);
@@ -80,7 +125,12 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
           if (n.start < 0 || n.start >= r.loopLength) continue;
           const start = passStart + Math.max(0, quantized(n.start, r.quantize));
           if (start >= passEnd) continue;
-          notes.push([start, Math.min(start + n.length, passEnd), slot, n.pitch, n.velocity]);
+          const velocity = playedVelocity(n, r.quantize), chance = n.chance ?? 1;
+          const key = chance < 1 ? noteKey(r.id, n.id, Math.round(passStart * 960)) : 0;
+          // Repeats share the note's length.
+          const count = n.ratchet ?? 1, each = n.length / count;
+          for (let k = 0; k < count && start + k * each < passEnd; k++)
+            notes.push([start + k * each, Math.min(start + (k + 1) * each, passEnd), slot, n.pitch, velocity, chance, key]);
         }
         for (const c of r.controls) {
           if (c.beat < 0 || c.beat >= r.loopLength) continue;
@@ -98,30 +148,34 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
   crossfade(clips);
   clips.forEach((c, i) => { c[6] = i + 1; });
   return {
-    tempo: song.tempo,
-    beatsPerBar: beatsPerBar(song),
-    clickEvery: 4 / song.timeSignature[1],
+    tempos: tempoStretches(song),
+    bars: barStretches(song),
     metronome: song.metronome,
     loop: { ...song.loop },
     notes: Float64Array.from(notes.flat()),
     controls: Float64Array.from(controls.flat()),
     clips: Float64Array.from(clips.flat()),
     slots,
-    automation,
+    automation, patches, envelopes, outputs,
   };
 }
 
-// A lane's value at a beat: straight lines between points, flat outside them.
-export function laneValue(points: ArrayLike<number>, beat: number): number {
-  const n = points.length / 2;
-  if (!n) return 0;
-  if (beat <= points[0]) return points[1];
-  if (beat >= points[(n - 1) * 2]) return points[(n - 1) * 2 + 1];
-  let lo = 0, hi = n - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (points[mid * 2] <= beat) lo = mid; else hi = mid;
+function playerLane(track: Track, slot: number, lane: AutomationLane): PlayerLane | null {
+  const base = { slot, sub: 0, max: 0, mask: 0, points: lanePoints(lane.points) };
+  if (!isInstrumentKey(lane.param)) {
+    const id = engineParamId(track, lane.param);
+    return id === undefined ? null : { ...base, kind: laneKind.param, id };
   }
-  const b0 = points[lo * 2], v0 = points[lo * 2 + 1], b1 = points[hi * 2], v1 = points[hi * 2 + 1];
-  return b1 > b0 ? v0 + (v1 - v0) * (beat - b0) / (b1 - b0) : v1;
+  if (!hasInstrumentKey(track, lane.param)) return null;
+  if (lane.param === 'glide') return { ...base, kind: laneKind.glide, id: 0 };
+  if (lane.param.startsWith('voice.')) {
+    const f = fields.get(lane.param.slice(6));
+    return f && track.sound.patch ? { ...base, kind: laneKind.voice, id: f.byte, sub: f.shift, max: f.max, mask: (1 << f.bits) - 1 } : null;
+  }
+  if (lane.param.startsWith('kit.')) {
+    const [part, index] = lane.param.slice(4).split('.').map(Number);
+    return { ...base, kind: laneKind.kit, id: part, sub: index };
+  }
+  const stage = envelopeKeys.indexOf(lane.param);
+  return stage < 0 || !track.sampler ? null : { ...base, kind: laneKind.envelope, id: stage };
 }

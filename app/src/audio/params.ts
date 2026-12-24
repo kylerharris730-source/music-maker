@@ -1,6 +1,9 @@
 // Every mixer and effect control, in the engine's order (engine/src/api.cpp).
 // The song stores only values that differ from these defaults.
 
+import { hasInstrumentKey, instrumentKeys, instrumentSpec, instrumentValue, isInstrumentKey } from './instrument.ts';
+import type { Track } from '../song/model.ts';
+
 export interface ParamSpec {
   key: string;
   name: string;
@@ -172,8 +175,9 @@ export const masterParamIndex = new Map(masterParams.map((s, i) => [s.key, i]));
 const mixIndex = new Map(mixParams.map((s, i) => [s.key, i]));
 const firstSpecs = new Map(trackParams.map(s => [s.key, s]));
 const instanceSpecs = new Map<string, ParamSpec>();
-// The spec for any track key, an effect instance's ("eq2.low") included.
+// The spec for any track key, an effect instance's ("eq2.low") and its instrument's included.
 export function trackSpec(key: string): ParamSpec {
+  if (isInstrumentKey(key)) return instrumentSpec(key) as ParamSpec;
   const known = firstSpecs.get(key) ?? instanceSpecs.get(key);
   if (known) return known;
   const dot = key.indexOf('.');
@@ -267,19 +271,25 @@ export function formatParam(s: ParamSpec, v: number): string {
 export function trackValue(t: { volumeDb: number; pan: number; fx: Record<string, number> }, key: string): number {
   if (key === 'volume') return t.volumeDb;
   if (key === 'pan') return t.pan;
+  if (isInstrumentKey(key)) return instrumentValue(t as Track, key);
   return t.fx[key] ?? trackSpec(key)?.def ?? 0;
 }
 export function masterValue(song: { master: Record<string, number> }, key: string): number {
   return song.master[key] ?? masterSpec(key)?.def ?? 0;
 }
-// What automation can move on a track: the fader, pan, sends and every
-// effect knob in its chain.
+// What automation can move on a track: the fader, pan, sends, every effect
+// knob in its chain, and its instrument's settings.
 const movable = (s: ParamSpec) => s.key !== 'trim' && s.key !== 'mute' && !s.options && !s.choices && !s.track;
-export function automatableFor(t: { chain?: string[]; sends?: unknown[] }): ParamSpec[] {
+export const masterAutomatable = masterParams.filter(movable);
+// Whether a track has a setting for automation to move.
+export function canAutomate(t: Track, key: string): boolean {
+  return isInstrumentKey(key) ? hasInstrumentKey(t, key) && !!instrumentSpec(key) : engineParamId(t, key) !== undefined && !!trackSpec(key);
+}
+export function automatableFor(t: { kind: Track['kind']; chain?: string[]; sends?: unknown[] }): ParamSpec[] {
   const sends = t.sends?.length ?? 0;
   const mix = mixParams.filter(s => movable(s) && (!s.key.startsWith('send') || Number(s.key.slice(4)) <= sends));
   return [...mix, ...chainOf(t).flatMap(inst => {
     const type = instanceType(inst);
     return type ? type.params.filter(movable).map(s => trackSpec(`${inst}${s.key.slice(type.id.length)}`)) : [];
-  })];
+  }), ...instrumentKeys(t).map(trackSpec)];
 }

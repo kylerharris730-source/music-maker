@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { engineImports } from '../src/audio/samples-engine.ts';
 import { readFileSync } from 'node:fs';
-import { compileSong } from '../src/audio/compile.ts';
+import { compileSong, noteStride } from '../src/audio/compile.ts';
 import { Player, blockFrames, type EngineCalls } from '../src/audio/player.ts';
 import { run, oneRegion } from './helpers.ts';
 import type { Song } from '../src/song/model.ts';
@@ -202,7 +202,7 @@ test('a lane that is off, or empty, sends nothing', () => {
 test('swing delays every second sixteenth and keeps the beat', () => {
   const { song, regionId } = oneRegion([0, 0.25, 0.5, 0.75, 1].map(start => ({ pitch: 36, start, length: 0.1 })));
   const s = run({ ...song, tempo: 120 }, { type: 'updateRegion', id: regionId, props: { quantize: { swing: 1 } } });
-  const starts = Array.from(compileSong(s, () => 0).notes).filter((_, i) => i % 5 === 0);
+  const starts = Array.from(compileSong(s, () => 0).notes).filter((_, i) => i % noteStride === 0);
   // Full swing puts the off-beat sixteenth three quarters of the way through its pair.
   assert.deepEqual(starts.map(x => +x.toFixed(4)), [0, 0.375, 0.5, 0.875, 1]);
 });

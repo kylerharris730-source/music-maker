@@ -3,7 +3,8 @@
 // track's level.
 import { renderSong, type EngineExports, type Rendered } from './render.ts';
 import { blockFrames } from './player.ts';
-import { beatsPerBar, type Song } from '../song/model.ts';
+import type { Song } from '../song/model.ts';
+import { barNumber, barStart, beatAfter } from '../song/tempo.ts';
 
 export interface Measurement {
   seconds: number;
@@ -68,13 +69,11 @@ export function bandBalance(r: Pick<Rendered, 'left' | 'right' | 'rate'>): Recor
 }
 
 export async function measureSong(module: WebAssembly.Module, song: Song, range: { start: number; end: number }, yieldEvery = 0): Promise<Measurement> {
-  const bar = beatsPerBar(song);
   const tracks = song.tracks.length;
   const peak = new Float64Array(tracks), sum = new Float64Array(tracks);
   let blocks = 0, loudest = -120, reduction = 0;
   // Short-term loudness, read once per bar-ish; grouped into sections later.
   const shortTerm: { beat: number; lufs: number }[] = [];
-  const framesPerBeat = 44100 * 60 / song.tempo;
   const onBlock = (e: EngineExports, frame: number) => {
     if (frame < 0) return;
     const p = new Float32Array(e.memory.buffer, e.mm_track_peaks(), Math.max(1, tracks));
@@ -82,9 +81,9 @@ export async function measureSong(module: WebAssembly.Module, song: Song, range:
     blocks++;
     const m = new Float32Array(e.memory.buffer, e.mm_meters(), 8);
     if (m[2] > reduction) reduction = m[2];
-    const beat = range.start + frame / framesPerBeat;
+    const beat = beatAfter(song, range.start, frame / 44100);
     if (beat < range.end && (blocks % 32 === 0)) {
-      if (m[4] > -70) { shortTerm.push({ beat, lufs: m[4] }); if (beat - range.start > 3 * 60 / song.tempo) loudest = Math.max(loudest, m[4]); }
+      if (m[4] > -70) { shortTerm.push({ beat, lufs: m[4] }); if (frame > 3 * 44100) loudest = Math.max(loudest, m[4]); }
     }
   };
   const r = await renderSong(module, song, { start: range.start, end: range.end, onBlock, yieldEvery });
@@ -92,12 +91,12 @@ export async function measureSong(module: WebAssembly.Module, song: Song, range:
   const marks = song.markers.filter(m => m.beat >= range.start && m.beat < range.end).sort((a, b) => a.beat - b.beat);
   const edges: { name: string; at: number }[] = marks.length
     ? [...(marks[0].beat > range.start ? [{ name: '(start)', at: range.start }] : []), ...marks.map(m => ({ name: m.name, at: m.beat }))]
-    : Array.from({ length: Math.ceil((range.end - range.start) / (8 * bar)) }, (_, i) => ({ name: `bars ${Math.floor((range.start + i * 8 * bar) / bar) + 1}-`, at: range.start + i * 8 * bar }));
+    : Array.from({ length: Math.ceil((barNumber(song, range.end) - barNumber(song, range.start)) / 8 - 1e-6) }, (_, i) => ({ name: 'bars-', at: barStart(song, barNumber(song, range.start) + i * 8) }));
   const sections = edges.map((s, i) => {
     const to = edges[i + 1]?.at ?? range.end;
     const inside = shortTerm.filter(x => x.beat >= s.at + 1 && x.beat < to);    // skip the first beat: the window still holds the last section
     const lufs = inside.length ? 10 * Math.log10(inside.reduce((a, x) => a + 10 ** (x.lufs / 10), 0) / inside.length) : -70;
-    const bars = `${Math.floor(s.at / bar) + 1}-${Math.ceil(to / bar)}`;
+    const bars = `${Math.floor(barNumber(song, s.at) + 1e-6) + 1}-${Math.ceil(barNumber(song, to) - 1e-6)}`;
     return { name: s.name.endsWith('-') ? `bars ${bars}` : s.name, bars, shortTermLufs: Math.round(lufs * 10) / 10 };
   });
   const db = (x: number) => x > 0 ? Math.round(20 * Math.log10(x) * 10) / 10 : -120;
