@@ -13,6 +13,7 @@ export interface TopBarActions {
   capture(): void;
   songs(): void;
   exportSong(): void;
+  audioSettings(): void;
   toggleLibrary(): void;
 }
 
@@ -28,6 +29,7 @@ export class TopBar {
   private play: HTMLButtonElement;
   private rec: HTMLButtonElement;
   private loop: HTMLButtonElement;
+  private punch: HTMLButtonElement;
   private metronome: HTMLButtonElement;
   private countIn: HTMLButtonElement;
   private write: HTMLButtonElement;
@@ -57,6 +59,8 @@ export class TopBar {
     songs.addEventListener('click', () => actions.songs());
     const exportButton = h('button.icon-button', { title: 'Export to Cinderlift, WAV or MIDI (Ctrl+E)', 'aria-label': 'Export' }, icon('export'));
     exportButton.addEventListener('click', () => actions.exportSong());
+    const settings = h('button.icon-button', { title: 'Audio settings: devices, buffer, recording format and latency', 'aria-label': 'Audio settings' }, icon('gear'));
+    settings.addEventListener('click', () => actions.audioSettings());
 
     this.undo = h('button.icon-button', { 'aria-label': 'Undo' }, icon('undo')) as HTMLButtonElement;
     this.redo = h('button.icon-button', { 'aria-label': 'Redo' }, icon('redo')) as HTMLButtonElement;
@@ -67,11 +71,20 @@ export class TopBar {
     toStart.addEventListener('click', () => actions.toStart());
     this.play = h('button.icon-button.play', { title: 'Play or stop (Space)', 'aria-label': 'Play' }, icon('play')) as HTMLButtonElement;
     this.play.addEventListener('click', () => actions.playStop());
-    this.rec = h('button.icon-button.rec', { title: 'Record on the selected track (R)', 'aria-label': 'Record' }, icon('record')) as HTMLButtonElement;
+    this.rec = h('button.icon-button.rec', { 'aria-label': 'Record' }, icon('record')) as HTMLButtonElement;
     this.rec.addEventListener('click', () => actions.record());
     this.loop = h('button.icon-button.toggle-icon', { title: 'Loop (L on the ruler strip, or click it)', 'aria-label': 'Loop' }, icon('loop')) as HTMLButtonElement;
     this.loop.title = 'Loop the yellow range: drag in the strip above the timeline to set it';
     this.loop.addEventListener('click', () => state.do({ type: 'setLoop', on: !state.song.loop.on }, state.song.loop.on ? 'Loop off' : 'Loop on'));
+    this.punch = h('button.icon-button.toggle-icon', { 'aria-label': 'Punch in and out' }, icon('punch')) as HTMLButtonElement;
+    this.punch.addEventListener('click', () => {
+      // The loop uses the same range, so one gives way to the other.
+      const on = !(state.song.punch && !state.song.loop.on);
+      state.history.begin(on ? 'Punch on' : 'Punch off');
+      state.do({ type: 'setSong', punch: on });
+      if (on && state.song.loop.on) state.do({ type: 'setLoop', on: false });
+      state.history.commit();
+    });
     this.metronome = h('button.icon-button.toggle-icon', { title: 'Metronome', 'aria-label': 'Metronome' }, icon('metronome')) as HTMLButtonElement;
     this.metronome.addEventListener('click', () => state.do({ type: 'setSong', metronome: !state.song.metronome }, 'Metronome'));
     this.countIn = h('button.toggle.count-in', { title: 'Count in one bar before recording' }, '1 bar') as HTMLButtonElement;
@@ -133,10 +146,10 @@ export class TopBar {
       h('span.voices-box', { title: 'Notes sounding' }, this.voices), this.loudness, gameEar);
     const status = h('div.status', {}, this.delayText, this.midiText);
     this.element = h('header.topbar', {},
-      h('div.song-box', {}, songs, exportButton, h('div.song-name', {}, this.title, this.saveText)),
+      h('div.song-box', {}, songs, exportButton, settings, h('div.song-name', {}, this.title, this.saveText)),
       this.library,
       h('div.group.undo-group', {}, this.undo, this.redo),
-      h('div.group.transport', {}, toStart, this.play, this.rec, capture, this.write, this.loop, this.metronome, this.countIn),
+      h('div.group.transport', {}, toStart, this.play, this.rec, capture, this.write, this.loop, this.punch, this.metronome, this.countIn),
       h('div.lcd', {}, h('div.lcd-pos', {}, this.bars, this.time),
         h('label.lcd-tempo', {}, this.tempo, h('span', {}, 'BPM')), this.signature),
       h('div.grow'),
@@ -163,6 +176,10 @@ export class TopBar {
     this.play.setAttribute('aria-label', playing ? 'Stop' : 'Play');
     this.play.classList.toggle('on', playing && !s.recording);
     this.rec.classList.toggle('on', s.recording);
+    const onto = s.recordTracks.map(t => t.name);
+    this.rec.title = s.recording ? 'Stop recording (R)' : onto.length ? `Record on ${onto.join(', ')} (R)\n${s.armed.size ? 'The armed tracks' : 'The selected track. Arm tracks with ● to record several at once'}` : 'Record (R)';
+    this.punch.setAttribute('aria-pressed', String(!!song.punch && !song.loop.on));
+    this.punch.title = `Punch: record only inside the range in the strip above the timeline (the one the loop uses)${song.punch && song.loop.on ? '. Off while the loop is on' : ''}`;
     this.loop.setAttribute('aria-pressed', String(song.loop.on));
     this.metronome.setAttribute('aria-pressed', String(song.metronome));
     this.countIn.setAttribute('aria-pressed', String(song.countIn));

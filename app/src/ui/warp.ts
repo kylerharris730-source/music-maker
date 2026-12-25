@@ -12,6 +12,7 @@ import { samples, sampleRate } from '../audio/samples.ts';
 import { guessTempo, onsets } from '../audio/sampletools.ts';
 import { heardAudio, warps } from '../audio/warp.ts';
 import { barsBetween, secondsBetween, tempoAt } from '../song/tempo.ts';
+import { clipParts, clipWindow, compStretches, type ClipPart } from '../song/takes.ts';
 import { clipBeatsAt, clipSourceTime, clipTimeToBeat, isStretched, type AudioClip, type Region, type Song, type WarpMarker } from '../song/model.ts';
 import type { AppState } from './state';
 
@@ -24,9 +25,22 @@ function retimed(song: Song, r: Region, audio: Partial<AudioClip>): { length: nu
   return { length, audio };
 }
 
+// The recording a clip plays most of, and which stretch of it, in frames.
 export function recordingOf(song: Song, r: Region) {
-  const info = song.samples.find(s => s.id === r.audio?.sample);
-  return info ? { info, audio: samples.get(info.file) } : null;
+  const part = clipParts(song, r).reduce<ClipPart | null>((a, b) => a && a.length >= b.length ? a : b, null);
+  const info = part && song.samples.find(s => s.id === part.audio.sample);
+  if (!part || !info) return null;
+  const audio = samples.get(info.file), from = Math.max(0, Math.round(part.audio.offset * sampleRate));
+  const to = Math.min(audio?.frames ?? 0, Math.round(clipSourceTime(song, part.audio, part.length, part.start) * sampleRate));
+  return { info, audio, from, to };
+}
+
+// The hits a clip plays, in its own time (seconds, as its offset and warp markers count).
+function clipHits(song: Song, r: Region): number[] {
+  const c = r.audio!, [a, b] = clipWindow(song, r);
+  const fileOf = (id: number) => song.samples.find(s => s.id === id)?.file ?? '';
+  if (!c.takes) return hitsOf(fileOf(c.sample)).filter(t => t >= a && t <= b);
+  return compStretches(c, a, b).flatMap(s => s.take ? hitsOf(fileOf(s.take.sample)).map(t => t - s.take!.from + s.take!.at).filter(t => t >= s.from && t < s.to) : []);
 }
 
 // Follow tempo on: the clip's own tempo is guessed (from its hits, or its
@@ -36,9 +50,7 @@ export function followTempo(st: AppState, r: Region, on: boolean) {
   if (on === isStretched(r.audio)) return;
   if (on) {
     const rec = recordingOf(st.song, r);
-    const from = Math.round(r.audio.offset * sampleRate);
-    const to = rec?.audio ? Math.min(rec.audio.frames, from + Math.round(secondsBetween(st.song, r.start, r.start + r.length) * sampleRate)) : 0;
-    const bpm = (rec?.audio && to - from > sampleRate ? guessTempo(rec.audio, from, to) : null) ?? tempoAt(st.song, r.start);
+    const bpm = (rec?.audio && rec.to - rec.from > sampleRate ? guessTempo(rec.audio, rec.from, rec.to) : null) ?? tempoAt(st.song, r.start);
     const t = retimed(st.song, r, { bpm, warp: undefined });
     st.do({ type: 'updateRegion', id: r.id, props: { length: t.length, audio: t.audio } }, 'Follow tempo');
   } else {
@@ -77,7 +89,7 @@ export function lineUpHits(st: AppState, r: Region) {
   const end = clipSourceTime(st.song, audio, r.length, r.start);
   const startBeat = clipTimeToBeat(audio, audio.offset);
   const markers: WarpMarker[] = [{ time: audio.offset, beat: startBeat }];
-  for (const t of hitsOf(rec.info.file)) {
+  for (const t of clipHits(st.song, r)) {
     if (t <= audio.offset + 0.01 || t >= end) continue;
     const songBeat = r.start + clipBeatsAt(st.song, audio, t, r.start);
     const beat = Math.round(songBeat * 4) / 4 - r.start + startBeat;
@@ -199,6 +211,33 @@ export class WarpStrip {
     ]);
   }
 
+  // One recording of the clip. True while its stretched version is still being made.
+  private drawPart(ctx: CanvasRenderingContext2D, p: ClipPart, r: Region, pxPerBeat: number, hgt: number): boolean {
+    const song = this.state.song, heard = heardAudio(song, p.audio, p);
+    if (!heard || !samples.has(heard.file)) return false;
+    const mid = hgt / 2 + 4, span = hgt - 18, left = this.xOf(p.start - r.start, r), wide = p.length * pxPerBeat;
+    if (wide < 0.5) return heard.pending;
+    // Through a tempo change the recording takes up more or less room from one pixel to the next.
+    const uneven = !!song.tempoMap?.length;
+    const frameAt = (px: number) => heard.from + secondsBetween(song, p.start, p.start + Math.max(0, px - left) / pxPerBeat) * sampleRate;
+    const framesPerPx = Math.max(1e-6, (frameAt(left + wide) - heard.from) / wide);
+    const bucket = samples.bucketSize(framesPerPx);
+    const peaks = samples.peaks(heard.file, framesPerPx)!;
+    const gain = 10 ** (p.audio.gainDb / 20);
+    ctx.fillStyle = heard.pending ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.75)';
+    for (let px = Math.floor(left); px < left + wide; px++) {
+      const f0 = uneven ? frameAt(px) : heard.from + (px - left) * framesPerPx;
+      const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((uneven ? frameAt(px + 1) : f0 + framesPerPx) / bucket));
+      if (b0 < 0) continue;
+      if (b0 * 2 >= peaks.length) break;
+      let lo = 0, hi = 0;
+      for (let b = b0; b < b1 && b * 2 < peaks.length; b++) { if (peaks[b * 2] < lo) lo = peaks[b * 2]; if (peaks[b * 2 + 1] > hi) hi = peaks[b * 2 + 1]; }
+      const y0 = mid - Math.min(1, hi * gain) * span / 2, y1 = mid - Math.max(-1, lo * gain) * span / 2;
+      ctx.fillRect(px, y0, 1, Math.max(1, y1 - y0));
+    }
+    return heard.pending;
+  }
+
   draw() {
     const { ctx, w, h: hgt } = context2d(this.canvas);
     ctx.clearRect(0, 0, w, hgt);
@@ -219,38 +258,14 @@ export class WarpStrip {
         ctx.fillRect(Math.round(this.xOf(b, r)) + 0.5, 0, 1, hgt);
       }
     }
-    // The clip as it plays.
-    const heard = heardAudio(song, c, r);
-    const mid = hgt / 2 + 4, span = hgt - 18;
-    if (heard && samples.has(heard.file)) {
-      // Through a tempo change the recording takes up more or less room from one pixel to the next.
-      const uneven = !!song.tempoMap?.length;
-      const frameAt = (px: number) => heard.from + secondsBetween(song, r.start, r.start + Math.max(0, px - this.pad) / pxPerBeat) * sampleRate;
-      const framesPerPx = Math.max(1e-6, (frameAt(w - this.pad) - heard.from) / (w - 2 * this.pad));
-      const bucket = samples.bucketSize(framesPerPx);
-      const peaks = samples.peaks(heard.file, framesPerPx)!;
-      const gain = 10 ** (c.gainDb / 20);
-      ctx.fillStyle = heard.pending ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.75)';
-      for (let px = Math.floor(this.pad); px < w - this.pad; px++) {
-        const f0 = uneven ? frameAt(px) : heard.from + (px - this.pad) * framesPerPx;
-        const b0 = Math.floor(f0 / bucket), b1 = Math.max(b0 + 1, Math.floor((uneven ? frameAt(px + 1) : f0 + framesPerPx) / bucket));
-        if (b0 < 0) continue;
-        if (b0 * 2 >= peaks.length) break;
-        let lo = 0, hi = 0;
-        for (let b = b0; b < b1 && b * 2 < peaks.length; b++) { if (peaks[b * 2] < lo) lo = peaks[b * 2]; if (peaks[b * 2 + 1] > hi) hi = peaks[b * 2 + 1]; }
-        const y0 = mid - Math.min(1, hi * gain) * span / 2, y1 = mid - Math.max(-1, lo * gain) * span / 2;
-        ctx.fillRect(px, y0, 1, Math.max(1, y1 - y0));
-      }
-    }
+    // The clip as it plays: the takes of a comp one after another.
+    let pending = false;
+    for (const p of clipParts(song, r)) pending = this.drawPart(ctx, p, r, pxPerBeat, hgt) || pending;
     // Hits along the top.
-    const rec = recordingOf(song, r);
-    if (rec?.audio) {
-      ctx.fillStyle = 'rgba(120, 200, 255, 0.7)';
-      for (const t of hitsOf(rec.info.file)) {
-        const b = clipBeatsAt(song, c, t, r.start);
-        if (b < 0 || b > r.length) continue;
-        ctx.fillRect(Math.round(this.xOf(b, r)), 0, 1, 5);
-      }
+    ctx.fillStyle = 'rgba(120, 200, 255, 0.7)';
+    for (const t of clipHits(song, r)) {
+      const b = clipBeatsAt(song, c, t, r.start);
+      if (b >= 0 && b <= r.length) ctx.fillRect(Math.round(this.xOf(b, r)), 0, 1, 5);
     }
     // Warp markers.
     this.markerBeats(r).forEach((b, i) => {
@@ -264,7 +279,7 @@ export class WarpStrip {
     });
     ctx.font = '11px "Segoe UI", sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    const note = heard?.pending || warps.busy && isStretched(c) ? 'stretching…'
+    const note = pending || warps.busy && isStretched(c) ? 'stretching…'
       : !isStretched(c) ? 'plays at its own speed · double-click to pin a beat' : '';
     if (note) ctx.fillText(note, this.pad + 2, hgt - 5);
   }

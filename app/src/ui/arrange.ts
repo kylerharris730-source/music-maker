@@ -12,7 +12,9 @@ import { apply, duplicateTrack, regionNotesInSong, type Command, type RegionPlac
 import { barAt, barCeil, barRound, barsBetween, barStart, secondsBetween, signatureAt } from '../song/tempo.ts';
 import { lanePoints, laneValue } from '../song/curve.ts';
 import { audioSound, clipBeatsAt, clipSourceTime, findRegion, findTrack, folderTracks, isBus, linkedWith, maxTempo, minTempo, samplerSound, type Folder, type Region, type Section, type Song, type Track } from '../song/model.ts';
-import { clipPart, heardAudio } from '../audio/warp.ts';
+import { heardAudio, regionPart } from '../audio/warp.ts';
+import { clipParts, clipReach, type ClipPart } from '../song/takes.ts';
+import { joinTakes } from './takes';
 import { dragType as sampleDragType } from './samplebrowser';
 import { resampleToTrack, sliceDragType, sliceToTimeline } from './padtools';
 import { newBusFor, outputMenu } from './effects';
@@ -123,7 +125,7 @@ export class Arrange {
     this.element.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.lanes.addEventListener('focus', () => { state.focus = 'arrange'; });
     state.on(why => {
-      if (why === 'song' || why === 'load' || why === 'view' || why === 'selection') this.syncHeaders();
+      if (why === 'song' || why === 'load' || why === 'view' || why === 'selection' || why === 'transport') this.syncHeaders();
       this.draw();
     });
     this.syncHeaders();
@@ -250,7 +252,7 @@ export class Arrange {
   tick() { for (const row of this.headerRows.values()) row.tick(); }
 
   meter(levels: Map<number, number>) {
-    for (const [id, row] of this.headerRows) row.meter(levels.get(id) ?? 0);
+    for (const [id, row] of this.headerRows) row.meter(levels.get(id) ?? 0);   // an armed one shows its input too
   }
 
   addTrack() {
@@ -504,7 +506,7 @@ export class Arrange {
     ctx.fillStyle = '#1e2026';
     ctx.fillRect(0, 0, w, loopStrip);
     const lx0 = this.xOf(song.loop.start), lx1 = this.xOf(song.loop.end);
-    ctx.fillStyle = song.loop.on ? 'rgba(255,186,73,0.85)' : 'rgba(255,255,255,0.16)';
+    ctx.fillStyle = song.loop.on ? 'rgba(255,186,73,0.85)' : song.punch ? 'rgba(255,95,86,0.8)' : 'rgba(255,255,255,0.16)';
     roundRect(ctx, lx0, 2, lx1 - lx0, loopStrip - 4, 3);
     ctx.fill();
     // Bars and beats, with the tempo and time-signature changes beside the bar numbers.
@@ -726,7 +728,7 @@ export class Arrange {
       if (y < loopStrip) {
         const lx0 = this.xOf(song.loop.start), lx1 = this.xOf(song.loop.end);
         // With the loop off its old range is only a hint: a drag draws a new one.
-        const mode = !song.loop.on ? 'new' : Math.abs(x - lx0) < 6 ? 'start' : Math.abs(x - lx1) < 6 ? 'end' : x > lx0 && x < lx1 ? 'move' : 'new';
+        const mode = !song.loop.on && !song.punch ? 'new' : Math.abs(x - lx0) < 6 ? 'start' : Math.abs(x - lx1) < 6 ? 'end' : x > lx0 && x < lx1 ? 'move' : 'new';
         this.drag = { kind: 'loop', mode, x0: x, start: song.loop.start, end: song.loop.end, moved: false };
         this.state.history.begin('Loop range');
         return;
@@ -752,7 +754,7 @@ export class Arrange {
         const song = this.state.song;
         const lx0 = this.xOf(song.loop.start), lx1 = this.xOf(song.loop.end);
         if (y >= c.clientHeight - sectionStrip) { const hit = this.sectionAt(x); c.style.cursor = !hit ? 'default' : hit.part === 'body' ? 'grab' : 'ew-resize'; return; }
-        c.style.cursor = y < loopStrip ? (song.loop.on && (Math.abs(x - lx0) < 6 || Math.abs(x - lx1) < 6) ? 'ew-resize' : 'pointer')
+        c.style.cursor = y < loopStrip ? ((song.loop.on || song.punch) && (Math.abs(x - lx0) < 6 || Math.abs(x - lx1) < 6) ? 'ew-resize' : 'pointer')
           : this.markerAt(x, y) ? 'grab' : 'text';
         return;
       }
@@ -916,14 +918,31 @@ export class Arrange {
     });
     // Notes being recorded.
     const rec = this.recorder;
-    if (s.recording && rec.trackId !== null && this.rowOfTrack(rec.trackId) >= 0) {
-      const i = this.rowOfTrack(rec.trackId);
+    for (const part of s.recording ? rec.parts : []) {
+      const i = this.rowOfTrack(part.trackId);
+      if (i < 0) continue;
       const y = this.rowTop(i), tall = this.rowHeight(i);
       ctx.fillStyle = '#ff6b5e';
-      for (const [pitch, p] of rec.pending) {
+      for (const [pitch, p] of part.pending) {
         const x0 = this.xOf(p.beat), x1 = Math.max(x0 + 2, this.xOf(s.playhead < p.beat ? song.loop.end : s.playhead));
         const ny = y + 18 + (1 - (pitch - 24) / 84) * (tall - 26);
         ctx.fillRect(x0, ny, x1 - x0, 2.5);
+      }
+    }
+    // Audio being recorded, as it comes in.
+    for (const a of rec.audio) {
+      const i = this.rowOfTrack(a.trackId), n = a.bars.length;
+      if (i < 0 || !n) continue;
+      const y = this.rowTop(i) + 3, tall = this.rowHeight(i) - 6, mid = y + tall / 2;
+      const x0 = this.xOf(a.bars[0]), x1 = this.xOf(a.bars[n - 3]);
+      ctx.fillStyle = '#4a2325';
+      ctx.fillRect(x0, y, Math.max(2, x1 - x0), tall);
+      ctx.fillStyle = '#ff8f86';
+      for (let k = 0; k < n; k += 3) {
+        const x = this.xOf(a.bars[k]);
+        if (x < -2 || x > w) continue;
+        const y0 = mid - Math.min(1, a.bars[k + 2]) * tall / 2, y1 = mid - Math.max(-1, a.bars[k + 1]) * tall / 2;
+        ctx.fillRect(x, y0, k + 3 < n ? Math.max(1, this.xOf(a.bars[k + 3]) - x) : 1, Math.max(1, y1 - y0));
       }
     }
     // Marquee.
@@ -960,7 +979,7 @@ export class Arrange {
     const rect = this.regionRect(i, r);
     if (rect.x > w || rect.x + rect.w < 0 || rect.y > this.lanes.clientHeight || rect.y + rect.h < 0) return;
     const selected = this.state.selectedRegions.has(r.id);
-    const recording = this.state.recording && r.id === this.recorder.regionId;
+    const recording = this.state.recording && this.recorder.isInto(r.id);
     const base = recording ? '#ff5f56' : color;
     // Body: the first pass solid, repeats lighter.
     const passW = Math.min(r.loopLength, r.length) * this.zoom;
@@ -980,7 +999,14 @@ export class Arrange {
     }
     ctx.fillStyle = withAlpha(base, selected ? 0.85 : 0.6);
     ctx.fillRect(rect.x, rect.y, rect.w, 15);
-    if (r.audio && rect.h >= 34) { this.drawWave(ctx, r, rect, w, selected); this.drawFades(ctx, r, rect); }
+    if (r.audio && rect.h >= 34) {
+      const parts = clipParts(this.state.song, r);
+      parts.forEach((p, k) => this.drawWave(ctx, p, r.audio!.takes ? { x: this.xOf(p.start), y: rect.y, w: p.length * this.zoom, h: rect.h } : rect, w, selected, k > 0));
+      // Where one take hands over to another.
+      ctx.fillStyle = withAlpha(base, 0.95);
+      for (const p of parts) if (p.joins) ctx.fillRect(Math.round(this.xOf(p.start)), rect.y + 15, 1, rect.h - 15);
+      this.drawFades(ctx, r, rect);
+    }
     // Notes, scaled to the region's pitch range.
     const notes = regionNotesInSong(r);
     if (notes.length && rect.h >= 26) {
@@ -1002,9 +1028,11 @@ export class Arrange {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#0d0e10';
     const name = `${r.link !== undefined ? '⛓ ' : ''}${r.name || t.name}`;
+    const takes = r.audio?.takes && rect.w > 90 ? `${r.audio.takes.length} takes` : '', badge = takes ? ctx.measureText(takes).width + 8 : 0;
+    if (badge) ctx.fillText(takes, rect.x + rect.w - badge, rect.y + 8);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(rect.x, rect.y, rect.w - 4, 15);
+    ctx.rect(rect.x, rect.y, rect.w - 4 - badge, 15);
     ctx.clip();
     ctx.fillText(name, Math.max(rect.x, 0) + 5, rect.y + 8);
     ctx.restore();
@@ -1014,12 +1042,14 @@ export class Arrange {
     ctx.stroke();
   }
 
-  // An audio region's recording: min and max per pixel column.
-  private drawWave(ctx: CanvasRenderingContext2D, r: Region, rect: { x: number; y: number; w: number; h: number }, w: number, selected: boolean) {
-    const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
+  // One of a clip's recordings: min and max per pixel column.
+  private drawWave(ctx: CanvasRenderingContext2D, r: ClipPart, rect: { x: number; y: number; w: number; h: number }, w: number, selected: boolean, quiet: boolean) {
+    if (rect.x > w || rect.x + rect.w < 0 || rect.w < 0.5) return;
+    const info = this.state.song.samples.find(s => s.id === r.audio.sample);
     const top = rect.y + 17, span = rect.h - 19, mid = top + span / 2;
-    const heard = heardAudio(this.state.song, r.audio!, r);
+    const heard = heardAudio(this.state.song, r.audio, r);
     if (!info || !heard || !samples.has(heard.file)) {
+      if (quiet) return;          // said once for the clip
       ctx.fillStyle = 'rgba(255,255,255,0.4)';
       ctx.font = '11px "Segoe UI", sans-serif';
       ctx.fillText(!info || samples.missing.has(info.file) ? 'sample file missing' : 'loading…', Math.max(rect.x, 0) + 5, mid);
@@ -1031,7 +1061,7 @@ export class Arrange {
     const framesPerPx = Math.max(1e-6, (frameAt(rect.x + rect.w) - heard.from) / rect.w);
     const bucket = samples.bucketSize(framesPerPx);
     const peaks = samples.peaks(heard.file, framesPerPx)!;
-    const gain = 10 ** (r.audio!.gainDb / 20);
+    const gain = 10 ** (r.audio.gainDb / 20);
     const from = Math.max(0, Math.floor(rect.x)), to = Math.min(w, Math.ceil(rect.x + rect.w));
     ctx.fillStyle = selected ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.7)';
     for (let px = from; px < to; px++) {
@@ -1255,6 +1285,8 @@ export class Arrange {
         }) },
         ...(hit?.region.audio ? [{ label: 'Remove fades', disabled: !hit.region.audio.fadeIn && !hit.region.audio.fadeOut,
           action: () => s.do({ type: 'updateRegion', id: hit.region.id, props: { audio: { fadeIn: 0, fadeOut: 0 } } }, 'Remove fades') }] : []),
+        ...(hit?.region.audio?.takes ? [{ label: 'Choose between takes', hint: `${hit.region.audio.takes.length} takes`, action: () => s.openEditor(hit.region.id) },
+          { label: 'Join takes into one recording', hint: 'as heard', action: () => void joinTakes(s, hit.region) }] : []),
         null,
         { label: 'Split at playhead', hint: 'Ctrl+T', disabled: !any, action: () => this.split() },
         looped
@@ -1279,7 +1311,7 @@ export class Arrange {
   private async chopClip(r: Region) {
     const s = this.state;
     const info = s.song.samples.find(x => x.id === r.audio?.sample);
-    const part = r.audio && clipPart(s.song, r.audio, r);
+    const part = regionPart(s.song, r);
     if (!info || !part) { s.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     try {
       const id = await s.sampling.useInSampler(part, r.name || info.name, info.source, null, 'chop');
@@ -1360,9 +1392,10 @@ export class Arrange {
       let start = Math.min(r.start + r.length - min, free ? Math.max(0, raw) : this.snap(raw));
       if (r.audio) {
         // Trimming a recording's start: what it plays moves with the edge, back to the recording's own start at most.
-        start = Math.max(start, r.start + clipBeatsAt(base, r.audio, 0, r.start));
+        const reach = clipReach(r.audio);
+        start = Math.max(start, r.start + clipBeatsAt(base, r.audio, reach, r.start));
         const shift = start - r.start;
-        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: Math.max(0, clipSourceTime(base, r.audio, shift, r.start)) } } }]);
+        s.history.preview([{ type: 'updateRegion', id: r.id, props: { start, length: r.length - shift, audio: { offset: Math.max(reach, clipSourceTime(base, r.audio, shift, r.start)) } } }]);
         return;
       }
       // The notes move against the region's start, so a linked one goes on its own.
@@ -1544,6 +1577,7 @@ class TrackHeader {
   private id: number;
   private name: HTMLElement;
   private sound: HTMLElement;
+  private arm: HTMLButtonElement;
   private mute: HTMLButtonElement;
   private solo: HTMLButtonElement;
   private volume: HTMLInputElement;
@@ -1557,6 +1591,8 @@ class TrackHeader {
     this.stripe = h('div.stripe');
     this.name = h('div.track-name', { title: 'Double-click to rename' });
     this.sound = h('button.track-sound', { title: 'Choose this track’s sound in the library' });
+    this.arm = h('button.ms.arm', { title: 'Arm for recording: Record takes down every armed track at once (Ctrl+click: only this one)', 'aria-label': 'Arm for recording' }, '●') as HTMLButtonElement;
+    this.arm.addEventListener('click', e => state.toggleArm(id, e.ctrlKey || e.metaKey));
     this.mute = h('button.ms', { title: 'Mute', 'aria-label': 'Mute' }, 'M') as HTMLButtonElement;
     this.solo = h('button.ms', { title: 'Solo', 'aria-label': 'Solo' }, 'S') as HTMLButtonElement;
     this.volume = h('input.track-volume', { type: 'range', min: '-40', max: '6', step: '0.5', 'aria-label': 'Volume' }) as HTMLInputElement;
@@ -1567,7 +1603,7 @@ class TrackHeader {
     this.element = h('div.track-header', {},
       this.stripe,
       h('div.track-main', {},
-        h('div.track-top', {}, this.name, this.mute, this.solo, more),
+        h('div.track-top', {}, this.name, this.arm, this.mute, this.solo, more),
         h('div.track-mid', {}, this.sound),
         h('div.track-bottom', {}, this.volume, this.pan)),
       h('div.track-level', {}, this.level), sizer);
@@ -1636,6 +1672,7 @@ class TrackHeader {
     if (this.sound.textContent !== soundText) this.sound.textContent = soundText;
     this.mute.setAttribute('aria-pressed', String(t.mute));
     this.solo.setAttribute('aria-pressed', String(t.solo));
+    this.arm.setAttribute('aria-pressed', String(this.state.armed.has(t.id)));
     this.element.classList.toggle('bus', t.kind === 'bus');
     this.sound.title = t.kind === 'bus' ? 'Show what plays into this bus' : t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
     this.updateSliders(t);
@@ -1653,7 +1690,9 @@ class TrackHeader {
     this.pan.title = `${pan === 0 ? 'Pan centre' : `Pan ${Math.round(Math.abs(pan) * 100)}% ${pan < 0 ? 'left' : 'right'}`}${panAuto ? ' at the playhead (automated)' : ''}`;
   }
 
-  meter(peak: number) {
+  meter(out: number) {
+    const t = this.state.armed.has(this.id) ? this.track() : null;
+    const peak = Math.max(out, t ? this.state.inputs.level(t) : 0);
     const db = 20 * Math.log10(Math.max(peak, 1e-5));
     this.level.style.height = `${Math.max(0, Math.min(100, (db + 48) / 48 * 100))}%`;
     this.level.classList.toggle('hot', peak > 0.9);

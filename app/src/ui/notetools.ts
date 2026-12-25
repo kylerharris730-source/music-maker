@@ -8,6 +8,7 @@ import { onsets } from '../audio/sampletools.ts';
 import { regionNotesInSong, type Command, type NoteChange } from '../song/commands.ts';
 import { clipBeatsAt, clipSourceTime, findRegion, linkedWith, type Groove, type Note, type Region } from '../song/model.ts';
 import { barAt } from '../song/tempo.ts';
+import { clipParts } from '../song/takes.ts';
 import {
   arpeggiate, arpWays, buildChords, builtInGrooves, chordShapes, grooveFrom, humanize, invert, legato, progressionNotes, progressions, scaleChord, strum, type ArpWay, type Edit,
 } from '../song/tools.ts';
@@ -217,10 +218,12 @@ export function grooveMenu(state: AppState, anchor: HTMLElement, regions: () => 
 function hitsOf(state: AppState, r: Region): { beat: number; velocity: number }[] {
   const song = state.song, zero = barAt(song, r.start).start;
   if (!r.audio) return regionNotesInSong({ ...r, quantize: { ...r.quantize } }).map(x => ({ beat: x.start - zero, velocity: x.note.velocity }));
-  const audio = samples.of(song, r.audio.sample);
-  if (!audio) throw new Error('This clip’s audio is not loaded');
-  const from = Math.floor(clipSourceTime(song, r.audio, 0, r.start) * sampleRate), to = Math.min(audio.frames, Math.ceil(clipSourceTime(song, r.audio, r.length, r.start) * sampleRate));
-  return onsets(audio, Math.max(0, from), to).map(o => ({ beat: r.start + clipBeatsAt(song, r.audio!, o.frame / sampleRate, r.start) - zero, velocity: 40 + 80 * o.strength }));
+  return clipParts(song, r).flatMap(p => {
+    const audio = samples.of(song, p.audio.sample);
+    if (!audio) throw new Error('This clip’s audio is not loaded');
+    const from = Math.floor(p.audio.offset * sampleRate), to = Math.min(audio.frames, Math.ceil(clipSourceTime(song, p.audio, p.length, p.start) * sampleRate));
+    return onsets(audio, Math.max(0, from), to).map(o => ({ beat: p.start + clipBeatsAt(song, p.audio, o.frame / sampleRate, p.start) - zero, velocity: 40 + 80 * o.strength }));
+  });
 }
 
 // Saves how a region is played, notes or a recording, as a groove for others.

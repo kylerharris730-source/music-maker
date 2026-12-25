@@ -6,6 +6,7 @@ import { drumKits, type DrumKit } from '../audio/drumkits.ts';
 import { pitchesTo808, pitchesToKit } from '../audio/drums.ts';
 import { drumSound, findTrack, newSampler, samplerSound, type Slice, type Song, type Track } from '../song/model.ts';
 import { barAt } from '../song/tempo.ts';
+import { clipSamples } from '../song/takes.ts';
 import type { Command } from '../song/commands.ts';
 import { contextMenu, type MenuItem } from './inline';
 import { loadKit } from './padtools';
@@ -25,7 +26,7 @@ export function kitName(song: Song, t: Track | null): string | null {
 // (undo brings them back).
 function dropUnused(st: AppState) {
   const h = st.history;
-  const used = new Set(h.song.tracks.flatMap(t => [...(t.sampler?.slices.map(x => x.sample) ?? []), t.sampler?.sample, ...(t.sampler?.zones?.map(z => z.sample) ?? []), ...t.regions.map(r => r.audio?.sample)]));
+  const used = new Set(h.song.tracks.flatMap(t => [...(t.sampler?.slices.map(x => x.sample) ?? []), t.sampler?.sample, ...(t.sampler?.zones?.map(z => z.sample) ?? []), ...t.regions.flatMap(r => r.audio ? clipSamples(r.audio) : [])]));
   for (const s of h.song.samples) if (s.source?.startsWith(tag) && !used.has(s.id)) h.do({ type: 'removeSample', id: s.id });
 }
 

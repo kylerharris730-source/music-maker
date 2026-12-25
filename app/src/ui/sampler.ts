@@ -6,17 +6,20 @@ import { h } from '../dom';
 import { control, type Control } from './knob';
 import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog } from './inline';
 import { noteName } from '../piano';
-import { Mic } from '../audio/mic.ts';
-import { clipPart } from '../audio/warp.ts';
+import type { Mic } from '../audio/mic.ts';
+import { regionPart } from '../audio/warp.ts';
+import { audioSetting } from '../audio/settings.ts';
+import { deviceSelect, meterBar, type DeviceSelect } from './devices';
+import { TakesEditor } from './takes';
 import { WarpStrip, followTempo, recordingOf, setClipBpm } from './warp';
 import { chopToMidi, loadKit, padToOwnTrack, resampleIntoSampler, saveKit, sliceDragType } from './padtools';
 import { files } from '../storage';
 import { kitButton } from './kits';
 import { drumNames, padName } from '../audio/drums.ts';
-import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
+import { samples, sampleRate, evenSlices, slicesAt, tidyChannels, type SampleAudio } from '../audio/samples.ts';
 import { guessTempo, keyOf, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
-import { beatsFor, secondsBetween } from '../song/tempo.ts';
-import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, type Region, type SamplerSettings, type Slice, type Track } from '../song/model.ts';
+import { secondsBetween } from '../song/tempo.ts';
+import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, type Region, type SamplerSettings, type Slice, type Track, type TrackInput } from '../song/model.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
@@ -67,61 +70,47 @@ function trimSilence(a: SampleAudio): SampleAudio {
   return { channels: a.channels.map(c => c.slice(start, end)), frames: end - start };
 }
 
-// One microphone for the whole app, opened on first use.
-let micShared: Mic | null = null;
-function micFor(state: AppState): Mic {
-  micShared ??= new Mic(state.engine.context);
-  return micShared;
-}
-
-function meterBar() {
-  const fill = h('div.mic-level-fill');
-  const el = h('div.mic-level', { title: 'Input level' }, fill);
-  return { el, set: (peak: number) => {
-    const db = 20 * Math.log10(Math.max(peak, 1e-5));
-    fill.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
-    fill.classList.toggle('hot', peak > 0.9);
-  } };
-}
-
-// The record button, input choice and level meter shared by both panels.
+// The record button, input choice and level meter for recording into a sampler.
 class MicControls {
   readonly element: HTMLElement;
   readonly button: HTMLButtonElement;
-  private inputs: HTMLSelectElement;
+  private device: DeviceSelect;
   private meter = meterBar();
   private time = h('span.mic-time');
   private timer = 0;
-  constructor(private state: AppState, label: string, private onToggle: () => void) {
+  private held: { name: string; mic: Mic } | null = null;
+  constructor(private state: AppState, label: string, onToggle: () => void) {
     this.button = h('button.record-sample', { title: label }, h('span.dot'), 'Record') as HTMLButtonElement;
-    this.button.addEventListener('click', () => this.onToggle());
-    this.inputs = h('select.mic-input', { 'aria-label': 'Input', title: 'Which input to record' }, h('option', { value: '' }, 'Default input')) as HTMLSelectElement;
-    this.inputs.addEventListener('focus', () => void this.listInputs());
-    this.inputs.addEventListener('change', () => { localStorage.setItem('mic.input', this.inputs.value); if (micFor(state).open) void this.open(); });
-    this.element = h('div.mic-controls', {}, this.button, this.inputs, this.meter.el, this.time);
+    this.button.addEventListener('click', onToggle);
+    this.device = deviceSelect('audioinput', () => 'Usual input', () => audioSetting.input, name => { audioSetting.input = name; state.inputs.restart(); state.notify('transport'); });
+    this.element = h('div.mic-controls', {}, this.button, this.device.element, this.meter.el, this.time);
+    state.inputs.listeners.add(() => { if (this.held) this.meter.set(Math.max(0, ...this.held.mic.levels.slice(0, 2))); });
   }
-  private async listInputs() {
-    const list = await Mic.inputs();
-    const keep = this.inputs.value || localStorage.getItem('mic.input') || '';
-    this.inputs.replaceChildren(h('option', { value: '' }, 'Default input'),
-      ...list.filter(d => d.deviceId && d.deviceId !== 'default').map(d => h('option', { value: d.deviceId }, d.label || 'Input')));
-    this.inputs.value = keep;
+  get recording() { return this.held !== null; }
+  update() { this.device.update(); }
+  async start() {
+    const name = audioSetting.input, mic = await this.state.inputs.hold(name);
+    try { mic.start(); } catch (err) { this.state.inputs.release(name); throw err; }
+    this.held = { name, mic };
+    this.button.classList.add('on');
+    this.button.lastChild!.textContent = 'Stop';
+    const t0 = performance.now();
+    clearInterval(this.timer);
+    this.timer = window.setInterval(() => { this.time.textContent = `${((performance.now() - t0) / 1000).toFixed(1)} s`; }, 100);
   }
-  async open() {
-    const mic = micFor(this.state);
-    await mic.openInput(localStorage.getItem('mic.input') || undefined);
-    mic.onLevel = p => this.meter.set(p);
-    void this.listInputs();
-  }
-  recording(on: boolean) {
-    this.button.classList.toggle('on', on);
-    this.button.lastChild!.textContent = on ? 'Stop' : 'Record';
+  async stop(): Promise<SampleAudio | null> {
+    const held = this.held;
+    if (!held) return null;
+    this.held = null;
     clearInterval(this.timer);
     this.time.textContent = '';
-    if (on) {
-      const t0 = performance.now();
-      this.timer = window.setInterval(() => { this.time.textContent = `${((performance.now() - t0) / 1000).toFixed(1)} s`; }, 100);
-    }
+    this.meter.set(0);
+    this.button.classList.remove('on');
+    this.button.lastChild!.textContent = 'Record';
+    try {
+      const take = await held.mic.stop();
+      return take && take.audio.frames >= 256 ? { frames: take.audio.frames, channels: tidyChannels(take.audio.channels.slice(0, 2)) } : null;
+    } finally { this.state.inputs.release(held.name); }
   }
 }
 
@@ -585,23 +574,15 @@ export class SamplerPanel {
 
   private async toggleRecord() {
     const st = this.state;
-    const mic = micFor(st);
     try {
-      if (mic.recording) {
-        const take = await mic.stop();
-        this.mic.recording(false);
-        if (!take || take.audio.frames < 256) { st.toast('Nothing was recorded'); return; }
-        const n = st.song.samples.filter(s => s.source === 'Microphone').length + 1;
-        this.range = null;
-        await st.sampling.useInSampler(trimSilence(take.audio), `Recording ${n}`, 'Microphone', this.track?.id ?? null);
-        return;
-      }
-      if (!mic.open) await this.mic.open();
-      mic.start();
-      this.mic.recording(true);
+      if (!this.mic.recording) { await this.mic.start(); return; }
+      const audio = await this.mic.stop();
+      if (!audio) { st.toast('Nothing was recorded'); return; }
+      const n = st.song.samples.filter(s => s.source === 'Microphone').length + 1;
+      this.range = null;
+      await st.sampling.useInSampler(trimSilence(audio), `Recording ${n}`, 'Microphone', this.track?.id ?? null);
     } catch (err) {
-      this.mic.recording(false);
-      st.toast(`Microphone: ${(err as Error).message}`);
+      st.toast(`Could not record: ${(err as Error).message}`);
     }
   }
 
@@ -870,8 +851,9 @@ export class AudioPanel {
   readonly element: HTMLElement;
   private state: AppState;
   private body = h('div.audio-body');
-  private mic: MicControls;
-  private take: { trackId: number; playFrom: number } | null = null;
+  private record: HTMLElement;
+  private updateRecord: () => void = () => {};
+  private takes: TakesEditor | null = null;
   private controls: Control[] = [];
   private built = '';
   private strip: WarpStrip | null = null;
@@ -879,7 +861,7 @@ export class AudioPanel {
 
   constructor(state: AppState) {
     this.state = state;
-    this.mic = new MicControls(state, 'Record from the microphone onto this track, from the playhead, as the song plays', () => void this.toggleRecord());
+    this.record = this.recordGroup();
     this.element = h('div.audio-panel', {}, this.body);
     state.on(() => this.update());
   }
@@ -897,16 +879,69 @@ export class AudioPanel {
     return selected ?? null;
   }
 
+  // How this track records: its input, arming, and hearing yourself.
+  private recordGroup(): HTMLElement {
+    const st = this.state;
+    const set = (input: Partial<TrackInput>, label: string) => {
+      const t = this.track;
+      if (!t) return;
+      const next = { ...t.input, ...input };
+      for (const k of ['device', 'channels', 'monitor'] as const) if (!next[k]) delete next[k];
+      st.do({ type: 'updateTrack', id: t.id, props: { input: Object.keys(next).length ? next : null } }, label);
+    };
+    const record = h('button.record-sample', { title: 'Record from the playhead as the song plays (R)' }, h('span.dot'), 'Record') as HTMLButtonElement;
+    record.addEventListener('click', () => st.record());
+    const arm = h('button.toggle', { title: 'Armed: Record takes this track down together with every other armed one, and its input is open so you can set its level' }, 'Arm') as HTMLButtonElement;
+    arm.addEventListener('click', () => { const t = this.track; if (t) st.toggleArm(t.id); });
+    const monitor = h('button.toggle', { title: 'Hear the input through this track’s effects while the track is armed. Use headphones: speakers would feed back into the microphone' }, 'Hear input') as HTMLButtonElement;
+    monitor.addEventListener('click', () => set({ monitor: !this.track?.input?.monitor }, 'Hear input'));
+    const device = deviceSelect('audioinput', () => audioSetting.input ? `Usual input (${audioSetting.input})` : 'Usual input', () => this.track?.input?.device ?? '', name => set({ device: name || undefined, channels: undefined }, 'Input'));
+    const channels = h('select.channel-select', { 'aria-label': 'Input channels', title: 'Which of the device’s channels to record: two make a stereo recording' }) as HTMLSelectElement;
+    channels.addEventListener('change', () => set({ channels: channels.value ? channels.value.split(',').map(Number) : undefined }, 'Input channels'));
+    const meter = meterBar();
+    let shown = '';
+    st.inputs.listeners.add(() => { const t = this.track; if (t) meter.set(st.inputs.level(t)); });
+    this.updateRecord = () => {
+      const t = this.track;
+      if (!t) return;
+      record.classList.toggle('on', st.recording);
+      record.lastChild!.textContent = st.recording ? 'Stop' : 'Record';
+      const armed = st.armed.has(t.id);
+      arm.setAttribute('aria-pressed', String(armed));
+      monitor.setAttribute('aria-pressed', String(!!t.input?.monitor));
+      if (!armed) meter.set(0);
+      device.update();
+      // Every channel by itself, and each pair, once the device says how many it has.
+      const count = st.inputs.micOf(t)?.channels ?? 2, now = t.input?.channels?.join(',') ?? '';
+      const list = [['', 'First two'], ...Array.from({ length: count }, (_, i) => [String(i + 1), `Channel ${i + 1}`]),
+        ...Array.from({ length: Math.floor(count / 2) }, (_, i) => [`${i * 2 + 1},${i * 2 + 2}`, `Channels ${i * 2 + 1}+${i * 2 + 2}`])];
+      if (now && !list.some(([v]) => v === now)) list.push([now, `Channel${now.includes(',') ? 's' : ''} ${now.replace(',', '+')}`]);
+      const key = JSON.stringify(list);
+      if (key !== shown) { shown = key; channels.replaceChildren(...list.map(([v, text]) => h('option', { value: v }, text))); }
+      if (channels.value !== now) channels.value = now;
+    };
+    return h('div.sampler-group.record-group', {},
+      h('div.caption', {}, 'Record onto this track'),
+      h('div.row', {}, record, arm, monitor, meter.el),
+      h('div.row', {}, device.element, channels),
+      h('p.muted-text', {}, 'Recording over a clip adds a take to it, and with the loop on every time round is another take. Headphones keep the song out of the recording.'));
+  }
+
+  // While the song plays: the playhead over the takes.
+  tick() { this.takes?.redraw(); }
+
   update() {
     const t = this.track;
     if (!t) return;
+    this.updateRecord();
     const r = this.clip;
-    const key = `${t.id}:${r?.id}:${r?.audio?.sample}:${this.state.song.samples.length}`;
-    if (key === this.built) { for (const c of this.controls) c.update(); this.updateInfo(); this.strip?.draw(); return; }
+    const key = `${t.id}:${r?.id}:${r?.audio?.sample}:${!!r?.audio?.takes}:${r?.name}:${this.state.song.samples.length}`;
+    if (key === this.built) { for (const c of this.controls) c.update(); this.updateInfo(); this.strip?.draw(); this.takes?.draw(); return; }
     this.built = key;
     const st = this.state;
     this.controls = [];
     this.strip = null;
+    this.takes = null;
     const importButton = h('button', { title: 'Import audio files onto this track at the playhead' }, 'Import file…');
     importButton.addEventListener('click', async () => {
       const list = await st.sampling.pick();
@@ -914,10 +949,6 @@ export class AudioPanel {
       try { await st.sampling.toTimeline(await Promise.all(list.map(f => st.sampling.readFile(f))), st.playhead, t.id); }
       catch (err) { st.toast(`Could not import: ${(err as Error).message}`); }
     });
-    const recordRow = h('div.sampler-group', {},
-      h('div.caption', {}, 'Record onto this track'),
-      this.mic.element,
-      h('p.muted-text', {}, 'Plays the song from the playhead and records the input; press Stop (or Space) to finish. Headphones keep the song out of the take.'));
     let clipGroup: HTMLElement;
     if (r?.audio) {
       const gain = control({
@@ -945,9 +976,11 @@ export class AudioPanel {
         h('option', { value: 'beats' }, 'Beats'), h('option', { value: 'tones' }, 'Tones')) as HTMLSelectElement;
       mode.addEventListener('change', () => { const c = this.clip; if (c) st.do({ type: 'updateRegion', id: c.id, props: { audio: { stretch: mode.value as 'beats' | 'tones' } } }, 'Stretch mode'); });
       this.strip = new WarpStrip(st, () => this.clip);
+      this.takes = r.audio.takes ? new TakesEditor(st, () => this.clip) : null;
       clipGroup = h('div.sampler-group', {},
         h('div.caption', {}, `Clip “${r.name || 'untitled'}”`),
         h('div.clip-info'),
+        ...(this.takes ? [this.takes.element] : []),
         h('div.knobs', {}, gain.element, fadeIn.element, fadeOut.element, semis.element, fine.element),
         h('div.row.tempo-row', {},
           h('label.check', { title: 'Stretch the clip to stay in time with the song as its tempo changes' }, follow, 'Follow tempo'),
@@ -960,7 +993,7 @@ export class AudioPanel {
     } else {
       clipGroup = h('div.sampler-group', {}, h('div.caption', {}, 'Clip'), h('p.muted-text', {}, 'Click a clip to see it here. Drop audio files on the timeline, or double-click this track’s row to import.'));
     }
-    this.body.replaceChildren(h('div.row', {}, importButton), h('div.audio-groups', {}, clipGroup, recordRow));
+    this.body.replaceChildren(h('div.row', {}, importButton), h('div.audio-groups', {}, clipGroup, this.record));
     this.updateInfo();
   }
 
@@ -968,9 +1001,9 @@ export class AudioPanel {
     const r = this.clip;
     const box = this.body.querySelector('.clip-info');
     if (!box || !r?.audio) return;
-    const info = this.state.song.samples.find(s => s.id === r.audio!.sample);
+    const info = this.state.song.samples.find(s => s.id === r.audio!.sample), takes = r.audio.takes;
     const len = secondsBetween(this.state.song, r.start, r.start + r.length);
-    box.textContent = `${info?.name ?? 'missing sample'} · from ${r.audio.offset.toFixed(2)} s · ${len.toFixed(2)} s long`;
+    box.textContent = takes ? `${takes.length} takes · ${len.toFixed(2)} s long · drag along a take to hear that stretch of it` : `${info?.name ?? 'missing sample'} · from ${r.audio.offset.toFixed(2)} s · ${len.toFixed(2)} s long`;
     const stretched = isStretched(r.audio);
     const follow = this.body.querySelector('.follow-tempo') as HTMLInputElement | null;
     const bpm = this.body.querySelector('.clip-bpm') as HTMLInputElement | null;
@@ -986,8 +1019,7 @@ export class AudioPanel {
   private detect(r: Region): string {
     const rec = recordingOf(this.state.song, r);
     if (!rec?.audio || !r.audio) return '';
-    const from = Math.round(r.audio.offset * sampleRate);
-    const to = Math.min(rec.audio.frames, from + Math.round(secondsBetween(this.state.song, r.start, r.start + r.length) * sampleRate));
+    const { from, to } = rec;
     const key = `${rec.info.file}:${from}:${to}`;
     let text = this.detected.get(key);
     if (text === undefined) {
@@ -1004,65 +1036,13 @@ export class AudioPanel {
     const st = this.state;
     const r = this.clip;
     const info = r?.audio && st.song.samples.find(s => s.id === r.audio!.sample);
-    const part = r?.audio && clipPart(st.song, r.audio, r);
+    const part = r && regionPart(st.song, r);
     if (!r) return;
     if (!info || !part) { st.toast('This clip’s audio is not loaded, so there is nothing to chop'); return; }
     const id = await st.sampling.useInSampler(part, r.name || info.name, info.source, null, mode);
     st.selectTrack(id);
     st.history.setView({ panel: 'sound' });
   }
-
-  // Recording a take: the song plays from the playhead while the input is
-  // recorded; the take lands where it was played, less the round trip through
-  // the sound card (an estimate; drag the clip to fine-tune).
-  private async toggleRecord() {
-    const st = this.state;
-    const mic = micFor(st);
-    const t = this.track;
-    try {
-      if (mic.recording && this.take) {
-        const takeInfo = this.take;
-        this.take = null;
-        const take = await mic.stop();
-        if (st.engine.playing) st.stop();
-        this.mic.recording(false);
-        if (!take || take.audio.frames < 256) { st.toast('Nothing was recorded'); return; }
-        const ctx = st.engine.context;
-        const roundTrip = (ctx.baseLatency + (ctx.outputLatency || 0)) * sampleRate + Number(localStorage.getItem('mic.offsetMs') ?? 10) / 1000 * sampleRate;
-        let beat = st.engine.beatAtFrame(take.startFrame - roundTrip) ?? takeInfo.playFrom;
-        let audio = take.audio;
-        if (beat < 0) {
-          // Count-in before the song's start: drop it.
-          const cut = Math.min(audio.frames - 1, Math.round(secondsBetween(st.song, beat, 0) * sampleRate));
-          audio = { channels: audio.channels.map(c => c.slice(cut)), frames: audio.frames - cut };
-          beat = 0;
-        }
-        const n = st.song.samples.filter(s => s.source === 'Microphone').length + 1;
-        const add = await st.sampling.store(audio, `Take ${n}`, 'Microphone');
-        const h = st.history;
-        h.begin('Record audio');
-        const sample = h.do(add)!;
-        const id = h.do({ type: 'addRegion', trackId: takeInfo.trackId, region: { name: `Take ${n}`, start: beat, length: beatsFor(st.song, audio.frames / sampleRate, beat), audio: { sample, offset: 0 } } });
-        h.commit();
-        if (id !== undefined) { st.selectedRegions = new Set([id]); st.notify('selection'); }
-        return;
-      }
-      if (!t) return;
-      if (!mic.open) await this.mic.open();
-      this.take = { trackId: t.id, playFrom: st.playhead };
-      mic.start();
-      this.mic.recording(true);
-      if (!st.engine.playing) st.play();
-    } catch (err) {
-      this.take = null;
-      this.mic.recording(false);
-      st.toast(`Microphone: ${(err as Error).message}`);
-    }
-  }
-
-  // Space while a take records stops it.
-  get recording() { return this.take !== null; }
-  stopRecording() { if (this.take) void this.toggleRecord(); }
 }
 
 export function regionAudio(state: AppState, regionId: number) {

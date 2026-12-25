@@ -11,6 +11,7 @@ import type { Sound } from '../library';
 import type { Command, NoteInput } from '../song/commands.ts';
 import { barAt, barCeil, barNumber, barStart, signatureAt, tempoAt } from '../song/tempo.ts';
 import { builtInGrooves } from '../song/tools.ts';
+import { clipParts, clipSamples } from '../song/takes.ts';
 import { audioSound, drumSound, findRegion, findTrack, linkedWith, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
 import { balance, keyOf, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
@@ -170,7 +171,7 @@ export class ClaudeBridge {
       master: song.master,
       ...(song.automation?.length ? { masterAutomation: song.automation.map(l => `${l.param} (${l.points.length} points${l.on ? '' : ', off'})`) } : {}),
       tracks: song.tracks.map(t => ({
-        id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}), ...(t.color ? { color: t.color } : {}), ...(t.midiOut ? { midiOut: t.midiOut } : {}),
+        id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}), ...(t.color ? { color: t.color } : {}), ...(t.midiOut ? { midiOut: t.midiOut } : {}), ...(t.input ? { input: t.input } : {}),
         sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
         ...(t.chain ? { chain: t.chain } : {}), ...(t.output !== undefined ? { output: t.output } : {}), ...(t.sends ? { sends: t.sends } : {}),
         ...(t.kind === 'sampler' && kitName(song, t) ? { kitName: kitName(song, t) } : {}),
@@ -183,7 +184,7 @@ export class ClaudeBridge {
           return {
             id: r.id, name: r.name || undefined, start: r.start, length: r.length, ...(r.loopLength < r.length ? { loopLength: r.loopLength } : {}),
             bars: this.bars(r.start, regionEnd(r)), ...(r.link !== undefined ? { link: r.link } : {}), ...(r.color ? { color: r.color } : {}),
-            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), ...(r.audio.bpm !== undefined ? { bpm: r.audio.bpm, stretch: r.audio.stretch ?? 'beats', ...(r.audio.warp?.length ? { warp: r.audio.warp } : {}) } : {}), ...(r.audio.pitch ? { pitch: r.audio.pitch } : {}), seconds: Math.round(clipSourceTime(song, r.audio, r.length, r.start) * 1000 - r.audio.offset * 1000) / 1000 } } : { notes: r.notes.length }),
+            ...(r.audio ? { audio: { sample: r.audio.sample, offset_s: r.audio.offset, gainDb: r.audio.gainDb, ...(r.audio.fadeIn ? { fadeIn: r.audio.fadeIn } : {}), ...(r.audio.fadeOut ? { fadeOut: r.audio.fadeOut } : {}), ...(r.audio.bpm !== undefined ? { bpm: r.audio.bpm, stretch: r.audio.stretch ?? 'beats', ...(r.audio.warp?.length ? { warp: r.audio.warp } : {}) } : {}), ...(r.audio.pitch ? { pitch: r.audio.pitch } : {}), ...(r.audio.takes ? { takes: r.audio.takes.map(k => ({ id: k.id, name: k.name, sample: k.sample })), heard: clipParts(song, r).map(p => ({ take: p.take, from: +p.start.toFixed(3), to: +(p.start + p.length).toFixed(3) })) } : {}), seconds: Math.round(clipSourceTime(song, r.audio, r.length, r.start) * 1000 - r.audio.offset * 1000) / 1000 } } : { notes: r.notes.length }),
             ...(pitches.length ? { range: `${pitchName(Math.min(...pitches))}-${pitchName(Math.max(...pitches))}` } : {}),
           };
         }),
@@ -352,7 +353,8 @@ export class ClaudeBridge {
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
           + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{name? (what the pad is, e.g. "Kick": shown in the step grid),start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
-          + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. The samples tool reports a recording\'s tempo and key. '
+          + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. '
+          + 'Takes: a clip may hold several recordings of the same part (addTakes{trackId,sample,passes:[{beat,from,length}],name?} lays one over whatever clips the track has there; from and length are seconds of the sample). The song tool lists a clip\'s takes and which is heard where. compTake{id,take,from?,to?} chooses a take over song beats from..to, or throughout (take 0: silence); updateTake{id,take,name}, removeTake{id,take}. setSong{punch:true} keeps recording to the loop range while the loop is off; updateTrack props.input {device?,channels?:[1] or [1,2],monitor?} sets what an audio track records. Recording itself is started by the person, not from here. The samples tool reports a recording\'s tempo and key. '
           + '"$n" in a later command stands for the id command n created.',
       };
     },
@@ -390,7 +392,7 @@ export class ClaudeBridge {
           samples: this.song.samples.map(s => ({
             id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, source: s.source ?? null,
             loaded: samples.has(s.file),
-            usedBy: this.song.tracks.filter(t => t.sampler?.sample === s.id || t.regions.some(r => r.audio?.sample === s.id)).map(t => t.name),
+            usedBy: this.song.tracks.filter(t => t.sampler?.sample === s.id || t.regions.some(r => r.audio && clipSamples(r.audio).includes(s.id))).map(t => t.name),
           })),
         };
       }

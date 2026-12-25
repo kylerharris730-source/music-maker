@@ -5,7 +5,7 @@ import { confirmDialog } from './inline';
 import { download } from './voice';
 import type { AppState } from './state';
 import { boostedForGame, gameBoost, gameBoostDb, renderSong, renderStems, songEnd, stemsOf, type Rendered } from '../audio/render.ts';
-import { encodeWav, halveRate } from '../audio/wav.ts';
+import { convertRate, encodeWav, halveRate, type Bits } from '../audio/wav.ts';
 import { encodeM4a } from '../audio/m4a.ts';
 import { addMidi, exportMidi, importMidi } from '../song/midi.ts';
 import { barNumber } from '../song/tempo.ts';
@@ -173,6 +173,21 @@ export async function exportDialog(state: AppState) {
   if (game && !folder) toGame.setAttribute('disabled', '');
 
   // ---- files ----
+  // The format of WAV files and stems; the choice is kept.
+  const pick = (label: string, key: string, def: string, list: [string, string][]) => {
+    const el = h('select', { 'aria-label': label }, ...list.map(([v, text]) => h('option', { value: v }, text))) as HTMLSelectElement;
+    el.value = localStorage.getItem(key) ?? def;
+    if (!el.value) el.value = def;
+    el.addEventListener('change', () => localStorage.setItem(key, el.value));
+    return el;
+  };
+  const rateSelect = pick('Sample rate', 'export.rate', '44100', [['44100', '44.1 kHz'], ['48000', '48 kHz (video)']]);
+  const bitSelect = pick('Bit depth', 'export.bits', '24', [['16', '16-bit'], ['24', '24-bit'], ['32', '32-bit float']]);
+  const wavOf = (r: Rendered, bits = Number(bitSelect.value) as Bits, loop = false) => {
+    const rate = Number(rateSelect.value);
+    return encodeWav([convertRate(r.left, r.rate, rate, loop), convertRate(r.right, r.rate, rate, loop)], rate, bits);
+  };
+  const format = () => `${Number(rateSelect.value) / 1000} kHz, ${bitSelect.selectedOptions[0].textContent}`;
   const save = async (name: string, bytes: Uint8Array, filter: { name: string; extensions: string[] }) => {
     if (!files) { download(name, bytes); return name; }
     return files.save({ name, bytes, filters: [filter] });
@@ -183,9 +198,9 @@ export async function exportDialog(state: AppState) {
       try {
         say('Rendering…');
         const r = await render(false);
-        const bytes = encodeWav([r.left, r.right], r.rate, 24);
+        const bytes = wavOf(r);
         const path = await save(`${fileName(song.title)}.wav`, bytes, { name: 'WAV audio', extensions: ['wav'] });
-        say(path ? `Saved ${path}` : 'Not saved.', measured(r) + ' · 44.1 kHz, 24-bit, with its tail');
+        say(path ? `Saved ${path}` : 'Not saved.', measured(r) + ` · ${format()}, with its tail`);
       } catch (err) { say(`Export failed: ${(err as Error).message}`); } finally { setBusy(false); }
     },
   }, 'WAV…');
@@ -196,9 +211,9 @@ export async function exportDialog(state: AppState) {
       try {
         say('Rendering the loop…');
         const r = await render(true);
-        const bytes = encodeWav([r.left, r.right], r.rate, 24);
+        const bytes = wavOf(r, undefined, true);
         const path = await save(`${fileName(song.title)} loop.wav`, bytes, { name: 'WAV audio', extensions: ['wav'] });
-        say(path ? `Saved ${path}` : 'Not saved.', measured(r) + ' · 44.1 kHz, 24-bit, loops seamlessly');
+        say(path ? `Saved ${path}` : 'Not saved.', measured(r) + ` · ${format()}, loops seamlessly`);
       } catch (err) { say(`Export failed: ${(err as Error).message}`); } finally { setBusy(false); }
     },
   }, 'Seamless loop WAV…');
@@ -235,15 +250,15 @@ export async function exportDialog(state: AppState) {
         const out = await renderStems(state.engine.module, state.song, stems,
           { start: range.start, end: range.end, yieldEvery: 400, limiter, onProgress: f => { progress.value = f; } },
           async (i, r) => {
-            const bytes = encodeWav([r.left, r.right], r.rate, limiter ? 24 : 32);
+            const bytes = limiter ? wavOf(r) : wavOf(r, 32);
             if (dir) await files!.writeInto({ dir, name: names[i], bytes });
             else download(names[i], bytes);
             say(`Saved ${i + 1} of ${stems.length}: ${names[i]}`);
           });
         say(`Saved ${stems.length} stems${dir ? ` in ${dir}` : ''}.`,
           `${seconds(out.seconds)} each, from ${range.what}. ` + (limiter
-            ? '44.1 kHz 24-bit, each through the master limiter, so together they are louder than the mix.'
-            : '44.1 kHz 32-bit float without the master limiter: together they add up to the mix, and peaks over full scale are kept.'),
+            ? `${format()}, each through the master limiter, so together they are louder than the mix.`
+            : `${Number(rateSelect.value) / 1000} kHz 32-bit float without the master limiter: together they add up to the mix, and peaks over full scale are kept.`),
           dir ? h('button.small', { onclick: () => void files!.revealFolder(dir!) }, 'Show the folder') : '');
       } catch (err) { say(`Export failed: ${(err as Error).message}`); } finally { setBusy(false); }
     },
@@ -260,6 +275,7 @@ export async function exportDialog(state: AppState) {
   const filesPage = h('section.export-section', {},
     h('h3', {}, 'Audio and MIDI'),
     h('div.row', {}, wavButton, loopButton, midiButton),
+    h('div.export-options', {}, h('label', {}, 'Rate', rateSelect), h('label', {}, 'Depth', bitSelect), h('span', {}, 'for WAV files and stems (stems without the limiter are always 32-bit float)')),
     h('h3', {}, 'Stems'),
     h('p', {}, 'Each track you hear as its own WAV, all the same length and starting together, to mix or master elsewhere. Muted tracks, tracks left out by a solo, and empty tracks are skipped.'),
     h('div.row', {}, stemsButton, stemOptions));

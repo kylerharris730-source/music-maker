@@ -9,6 +9,11 @@ import { audioSound, findTrack, padCount, samplerSound, type SampleInfo, type So
 import type { Command, SamplerValues } from '../song/commands.ts';
 import type { AppState } from './state';
 import type { Session } from './songs';
+import type { TakeWriter } from '../recorder.ts';
+import { WavStream } from '../audio/wav.ts';
+import { joinChunks } from '../audio/mic.ts';
+import { audioSetting } from '../audio/settings.ts';
+import { secondsBetween } from '../song/tempo.ts';
 
 export interface AudioFile { name: string; bytes: Uint8Array }
 
@@ -61,7 +66,7 @@ export class Sampling {
     const id = this.session.id;
     if (!id) throw new Error('No song is open');
     const audio = await this.decode(file.bytes);
-    await files.writeSample(id, info.file, wavBytes(audio));
+    await files.writeSample(id, info.file, wavBytes(audio, audioSetting.bits));
     samples.set(info.file, audio);
     this.state.notify('song');
     const off = info.frames ? Math.abs(audio.frames - info.frames) / info.frames : 0;
@@ -99,9 +104,80 @@ export class Sampling {
     const id = this.session.id;
     if (!id) throw new Error('No song is open');
     const file = as ?? sampleFileName(name);
-    await files.writeSample(id, file, wavBytes(audio));
+    await files.writeSample(id, file, wavBytes(audio, as ? 16 : audioSetting.bits));
     samples.set(file, audio);
     return { type: 'addSample', sample: { name: name.slice(0, 60), file, frames: audio.frames, channels: audio.channels.length, ...(source ? { source } : {}) } };
+  }
+
+  // A file for a recording, written to the song folder as it is made, so a
+  // crash or a power cut loses a moment of it and not the take.
+  async writer(name: string, count: number): Promise<TakeWriter> {
+    const id = () => { if (!this.session.id) throw new Error('No song is open'); return this.session.id; };
+    const file = sampleFileName(name), stream = new WavStream(count, sampleRate, audioSetting.bits);
+    await files.partStart(id(), file, stream.header());
+    const chunks: { frame: number; channels: Float32Array[] }[] = [];
+    let next = -1, failed: Error | null = null;
+    let writing: Promise<unknown> = Promise.resolve();
+    const append = (channels: Float32Array[]) => {
+      const bytes = stream.write(channels);
+      writing = writing.then(() => files.partAppend(id(), file, bytes)).catch(err => { failed ??= err as Error; });
+    };
+    return {
+      place: (trackId, beat) => { writing = writing.then(() => files.partPlace(id(), file, JSON.stringify({ trackId, beat }))).catch(() => {}); },
+      write: (frame, channels) => {
+        // Silence for anything the input missed, so the file keeps time.
+        if (next >= 0 && frame > next) append(channels.map(() => new Float32Array(frame - next)));
+        next = frame + channels[0].length;
+        chunks.push({ frame, channels });
+        append(channels);
+      },
+      finish: async () => {
+        await writing;
+        const take = joinChunks(chunks);
+        if (!take || take.audio.frames < 256) { await files.partDrop(id(), file); return null; }
+        const channels = tidyChannels(take.audio.channels), audio = { channels, frames: take.audio.frames };
+        if (failed || channels.length !== count) {
+          // The disk could not keep up, or both sides are the same: written again in one go.
+          await files.writeSample(id(), file, wavBytes(audio, audioSetting.bits));
+          await files.partDrop(id(), file).catch(() => {});
+        } else await files.partFinish(id(), file, stream.header());
+        samples.set(file, audio);
+        return { name: name.slice(0, 60), file, frames: audio.frames, channels: channels.length, source: 'Microphone', startFrame: take.startFrame };
+      },
+      drop: () => { void writing.then(() => files.partDrop(id(), file)).catch(() => {}); },
+    };
+  }
+
+  // Recordings that a crash cut short go back where they were being made.
+  async recover() {
+    const id = this.session.id;
+    if (!id) return;
+    const found = await files.recoverParts(id).catch(() => []);
+    if (!found.length || this.session.id !== id) return;
+    const h = this.state.history;
+    const read: { file: string; place: string | null; audio: SampleAudio }[] = [];
+    for (const { file, place } of found) {
+      try { read.push({ file, place, audio: readSampleWav(await files.readSample(id, file)) }); } catch (err) { console.warn('Could not read a recovered recording', file, err); }
+    }
+    if (!read.length || this.session.id !== id) return;
+    h.begin('Recover recording');
+    try {
+      for (const { file, audio, place: text } of read) {
+        let place: { trackId: number; beat: number } | null = null;
+        try { place = JSON.parse(text ?? 'null'); } catch { /* it goes at the start */ }
+        samples.set(file, audio);
+        const sample = h.do({ type: 'addSample', sample: { name: 'Recovered take', file, frames: audio.frames, channels: audio.channels.length, source: 'Microphone' } })!;
+        const track = findTrack(h.song, place?.trackId ?? null);
+        const trackId = track?.kind === 'audio' ? track.id : h.do({ type: 'addTrack', sound: audioSound, kind: 'audio', name: 'Recovered recording' })!;
+        const beat = place?.beat ?? 0, from = beat < 0 ? secondsBetween(h.song, 0, -beat) : 0;
+        h.do({ type: 'addTakes', trackId, sample, passes: [{ beat: Math.max(0, beat), from, length: audio.frames / sampleRate - from }] });
+      }
+      h.commit();
+      this.state.toast(`Recovered ${read.length === 1 ? 'a recording' : `${read.length} recordings`} that was being made when Music Maker closed`);
+    } catch (err) {
+      h.cancel();
+      console.warn('Could not put back a recovered recording', err);
+    }
   }
 
   async readFile(f: File): Promise<AudioFile> { return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }; }

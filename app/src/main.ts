@@ -8,6 +8,8 @@ import { SoundBrowser } from './browser';
 import { Midi } from './midi';
 import { AutomationWriter, MidiLearner } from './ui/moving';
 import { Recorder } from './recorder';
+import { Inputs } from './inputs';
+import { audioSettingsDialog } from './ui/audiosettings';
 import { History } from './song/history.ts';
 import { findTrack, newSong, serializeSong, type Song } from './song/model.ts';
 import { AppState, soundOf } from './ui/state';
@@ -21,6 +23,7 @@ import { usesSteps } from './audio/drums.ts';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
 import { updatesButton, showWhatsNew } from './ui/updates';
+import { connectButton } from './ui/connect';
 import { Session, saveAsDialog, songsDialog } from './ui/songs';
 import { relinkDialog } from './ui/relink';
 import { icon } from './ui/icons';
@@ -29,6 +32,7 @@ import { ClaudeBridge } from './claude/bridge';
 import { Sampling } from './ui/sampling';
 import { SamplerPanel, AudioPanel } from './ui/sampler';
 import { samples } from './audio/samples.ts';
+import { clipParts } from './song/takes.ts';
 
 declare global {
   interface Window {
@@ -48,6 +52,7 @@ async function boot() {
   const session = new Session(history);
   const sampling = new Sampling(state, session);
   state.sampling = sampling;
+  state.inputs = new Inputs(state);
   state.writer = new AutomationWriter(state);
   state.learner = new MidiLearner(state);
   const midi = new Midi();
@@ -56,7 +61,7 @@ async function boot() {
     const out = findTrack(state.song, trackId)?.midiOut;
     if (out) midi.send(out, event, a, b, time);
   };
-  const notes = new Notes(engine, () => state.selectedTrack?.id ?? null);
+  const notes = new Notes(engine, () => state.playedTracks);
   const recorder = new Recorder(state, notes);
   const patchToSound = new Map<string, Sound>();
   const firstSound = () => soundOf(sounds[0]);
@@ -80,6 +85,8 @@ async function boot() {
     setTimeout(() => t.remove(), 3500);
   };
   session.onError = state.toast;
+  session.beforeLeaving = () => recorder.settle();
+  if (engine.outputProblem) setTimeout(() => state.toast(engine.outputProblem!), 500);
 
   // --- Views ------------------------------------------------------------------
   const browser = new SoundBrowser(sounds, sounds[0], sound => {
@@ -117,29 +124,29 @@ async function boot() {
   samples.onLoad = () => { engine.sync(state.song); state.notify('song'); };
 
   const playStop = () => {
-    if (audioPanel.recording) audioPanel.stopRecording();
-    else if (state.recording) recorder.stop();
+    if (state.recording) void recorder.stop(true);
     else if (engine.playing) state.stop();
     else state.play();
   };
   const record = () => {
-    if (state.recording) { recorder.stop(); return; }
-    let t = state.selectedTrack;
-    if (!t) {
+    if (state.recording) { void recorder.stop(); return; }
+    if (!state.song.tracks.length) {
       const id = state.do({ type: 'addTrack', sound: soundOf(browser.selected) });
       if (id === undefined) return;
       state.selectTrack(id);
-      t = state.selectedTrack;
     }
-    recorder.start(t!.id);
+    const onto = state.recordTracks;
+    if (!onto.length) { state.toast('A bus has nothing to record: select or arm another track'); return; }
+    void recorder.start(onto.map(t => t.id));
   };
+  state.record = record;
   const toStart = () => {
     const s = state.song;
     state.setPlayhead(s.loop.on && state.playhead > s.loop.start ? s.loop.start : 0);
     if (!engine.playing) state.history.setView({ scrollBeat: 0 });
   };
   const panic = () => {
-    if (state.recording) recorder.stop();
+    if (state.recording) void recorder.stop(true);
     notes.releaseAll();
     keyboard.piano.releaseTyped();
     keyboard.setSustain(false);
@@ -196,6 +203,7 @@ async function boot() {
     playStop, record, toStart, capture: () => recorder.recall(),
     songs: () => void openSongs(),
     exportSong: () => void exportDialog(state),
+    audioSettings: () => audioSettingsDialog(state, async () => { await recorder.settle(); return session.flush(); }),
     toggleLibrary: () => setLibrary(!libraryShown),
   });
   session.onStatus = text => topbar.setSaveState(text);
@@ -247,7 +255,7 @@ async function boot() {
   };
   maximize.addEventListener('click', () => setMax(!root.classList.contains('panel-max')));
   setMax(false);
-  const bottom = h('section.bottom', {}, splitter, h('div.tabs', { role: 'tablist' }, ...tabs.map(t => t.b), maximize), panelBody);
+  const bottom = h('section.bottom', {}, splitter, h('div.tabs', { role: 'tablist' }, ...tabs.map(t => t.b), connectButton(), maximize), panelBody);
   let bottomHeight = Number(localStorage.getItem('bottomHeight') ?? 330);
   const setBottom = (px: number) => {
     bottomHeight = Math.max(180, Math.min(innerHeight - 260, px));
@@ -296,7 +304,7 @@ async function boot() {
   let samplesSeen: unknown = null;
   history.onChange = (song, why) => {
     engine.sync(song);
-    if (why === 'load' || song.samples !== samplesSeen) { samplesSeen = song.samples; void sampling.ensureLoaded(song); }
+    if (why === 'load' || song.samples !== samplesSeen) { samplesSeen = song.samples; const loaded = sampling.ensureLoaded(song); if (why === 'load') void loaded.then(() => sampling.recover()); }
     if (why === 'load') {
       state.selectedRegions.clear();
       state.selectedNotes.clear();
@@ -304,6 +312,7 @@ async function boot() {
       if (engine.playing) engine.stop();
       state.writer.drop();
       recorder.capture.clear();
+      state.armed.clear();
       engine.locate(song.view.playhead);
     }
     session.changed();
@@ -337,16 +346,17 @@ async function boot() {
       const beat = engine.beatAt(performance.now());
       if (beat !== null) {
         state.playhead = beat;
+        recorder.tick(beat);
         arrange.follow(beat);
         arrange.draw();
         arrange.tick();
         const panel = state.song.view.panel;
-        if (panel === 'editor') { if (stepsShown()) grid.tick(); else roll.draw(); }
+        if (panel === 'editor') { if (stepsShown()) grid.tick(); else if (shownPanel === audioPanel.element) audioPanel.tick(); else roll.draw(); }
         if (panel === 'effects') effectsPanel.tick();
         if (panel === 'mixer') mixer.tick();
         if (panel === 'automation') automation.tick();
         if (panel === 'keyboard') keyboard.tick();
-        if (panel === 'sound') { soundPanel.tick(); kitPanel.tick(); samplerPanel.tick(); }
+        if (panel === 'sound') { soundPanel.tick(); kitPanel.tick(); samplerPanel.tick(); audioPanel.tick(); }
         topbar.tick();
       }
     }
@@ -423,7 +433,7 @@ async function boot() {
   // --- The song ---------------------------------------------------------------------
   await session.start(firstSound());
   // The window asks before it closes; it stays open if the song could not be saved.
-  window.appEvents?.onFlush(async () => ({ ok: await session.flush(), error: session.saveError }));
+  window.appEvents?.onFlush(async () => { await recorder.settle(); return { ok: await session.flush(), error: session.saveError }; });
   window.addEventListener('beforeunload', () => { void session.flush(); });
 
   // Browsers start audio only after a click or key press.
@@ -436,7 +446,7 @@ async function boot() {
   const claude = new ClaudeBridge({ state, session, firstSound, openEditor: id => state.openEditor(id) });
   window.claudeBridge?.onCall((tool, args) => claude.call(tool, args));
 
-  (window as unknown as { musicMaker: object }).musicMaker = { midi, claude, demo, engine, notes, browser, sounds, state, session, recorder, arrange, roll, grid, keyboard, mixer, effectsPanel, automation, kitPanel, serialize: serializeSong };
+  (window as unknown as { musicMaker: object }).musicMaker = { midi, claude, demo, engine, notes, browser, sounds, state, session, recorder, arrange, roll, grid, keyboard, mixer, effectsPanel, automation, kitPanel, samples, clipParts, serialize: serializeSong };
 }
 
 boot().catch(err => {

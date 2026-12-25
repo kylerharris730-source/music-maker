@@ -23,6 +23,7 @@ export class Session {
   static snapshotEvery = 10 * 60 * 1000;
   onStatus: (text: string) => void = () => {};
   onError: (text: string) => void = () => {};
+  beforeLeaving: () => Promise<unknown> = async () => {};     // ends a recording, so it is saved too
 
   constructor(history: History) {
     this.history = history;
@@ -45,6 +46,7 @@ export class Session {
 
   // Before another song replaces this one: its changes must be on disk first.
   private async mustSave() {
+    await this.beforeLeaving();
     if (!await this.flush()) throw new Error(`The open song could not be saved (${this.lastError}), so it stays open. Try again, or copy your work somewhere safe.`);
   }
 

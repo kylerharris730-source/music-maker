@@ -8,6 +8,7 @@ import type { Engine } from '../engine';
 import type { Sound } from '../library';
 import type { Sampling } from './sampling';
 import type { Midi } from '../midi';
+import type { Inputs } from '../inputs';
 import type { AutomationWriter, MidiLearner } from './moving';
 
 export type Focus = 'arrange' | 'roll' | 'browser' | 'other';
@@ -31,11 +32,14 @@ export class AppState {
   focus: Focus = 'arrange';
   playhead = 0;                // live while playing; view.playhead when stopped
   recording = false;
+  readonly armed = new Set<number>();   // tracks the Record button records on; none: the selected one
   writing = false;             // moving a knob while playing records it as automation
   automationOf: 'track' | 'song' = 'track';    // what the automation panel shows
   writer!: AutomationWriter;   // set by main
   learner!: MidiLearner;       // set by main
   midi!: Midi;                 // set by main
+  inputs!: Inputs;             // set by main
+  record: () => void = () => {};   // set by main: starts or ends a recording
   private listeners = new Set<(why: Why) => void>();
 
   constructor(history: History, engine: Engine, sounds: Sound[]) {
@@ -52,6 +56,26 @@ export class AppState {
   get editingRegion() {
     const id = this.song.view.editingRegion;
     return id === null ? null : findRegion(this.song, id);
+  }
+  toggleArm(id: number, only = false) {
+    const on = !this.armed.has(id);
+    if (only) this.armed.clear();
+    if (on) this.armed.add(id); else this.armed.delete(id);
+    this.notify('transport');
+  }
+  // The tracks Record would record on.
+  get recordTracks(): Track[] {
+    const armed = this.song.tracks.filter(t => this.armed.has(t.id) && t.kind !== 'bus');
+    const t = this.selectedTrack;
+    return armed.length ? armed : t && t.kind !== 'bus' ? [t] : [];
+  }
+  // The tracks your keys play: the selected one, layered with every other armed one when it is armed itself.
+  get playedTracks(): number[] {
+    const t = this.selectedTrack;
+    if (!t) return [];
+    const armed = this.song.tracks.filter(x => this.armed.has(x.id) && x.kind !== 'audio' && x.kind !== 'bus').map(x => x.id);
+    const silent = t.kind === 'audio' || t.kind === 'bus';
+    return this.armed.has(t.id) || silent && armed.length ? [...(silent ? [] : [t.id]), ...armed.filter(id => id !== t.id)] : [t.id];
   }
   // The bar a beat is in; by default, the one at the playhead.
   barAt(beat = this.playhead) { return barAt(this.song, Math.max(0, beat)); }
