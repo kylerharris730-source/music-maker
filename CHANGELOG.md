@@ -3,6 +3,10 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.6.1
+
+- Connect AI is one click: press Connect beside Claude, ChatGPT or both, then restart that app. Both can stay connected and work on the same song. Nothing to paste, and Disconnect takes it out again. The steps for doing it by hand are still there.
+
 ## 0.6.0
 
 - Connect AI, at the right of the panel tabs: let Claude or ChatGPT work on the open song. It shows the steps and has a Copy button for everything you paste. Nothing else to install.
