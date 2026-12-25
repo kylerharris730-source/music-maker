@@ -310,7 +310,7 @@ at 1280 × 720:
 | The song title was cut to a few characters | Reorganize the top bar so it fits narrow windows. Done |
 | Effects need a lot of scrolling | Collapsible, draggable effect modules. Collapsible done; dragging comes with reorderable effects |
 | The export dialog is mostly about Cinderlift | General audio export first; game export on its own tab. Done |
-| Audio and MIDI recording work differently | One Record button that records every armed track |
+| Audio and MIDI recording work differently | One Record button that records every armed track. Done |
 
 Also: panels that detach, custom keyboard shortcuts, saved layouts and a
 searchable command palette.
@@ -378,8 +378,7 @@ searchable command palette.
     reorderable effects in 0.4.
   - Export opens on a Files tab (WAV, loop, MIDI, stems); Cinderlift has its
     own tab, and the last tab used comes back.
-  - Not done: one Record button for every armed track. That is part of the
-    recording work in 0.6.
+  - One Record button for every armed track came with the recording work in 0.6.
 
 ### 0.3 progress
 
@@ -500,6 +499,34 @@ searchable command palette.
   are checked, but no real controller or synth has been connected yet.
 - Later, perhaps: MIDI clock to external synths, and humanize and arpeggio as
   effects that leave the notes alone.
+
+### 0.6 progress
+
+- Done: arming, on every track that plays or records. Record takes down every
+  armed track at once, notes and audio, or the selected one when none is
+  armed. Arming is not saved, so opening a song never opens a microphone.
+- Done: an input and its channels per track, a level meter while armed, and
+  monitoring through the track's effects.
+- Done: takes and comping. Recording over a clip, or round the loop, adds
+  takes to it. The takes editor in the Audio panel chooses between them by
+  dragging along them. Clips with takes still move, split, trim, stretch and
+  warp as before, and can be joined into one recording.
+- Done: punch in and out, over the loop range while the loop is off.
+- Done: audio settings: input, output, buffer, recording format, and a
+  measured round trip for the devices in use.
+- Done: 16-bit, 24-bit or 32-bit float recordings and samples, and exports at
+  44.1 or 48 kHz in any of them.
+- Done: recordings are written to disk as they are made and come back after a
+  crash.
+- Tested with the app's own output fed back in as its microphone: hits land
+  within about 2 ms of their beats. Measure has not been tried on a real
+  microphone and speakers yet.
+- Not done: ASIO. Chromium has no way to it, so it waits for a native audio
+  engine. An ASIO interface works through its ordinary Windows driver.
+- Not done: a project sample rate. The FM engine and its reference tests are
+  44.1 kHz, so songs stay at that and only exports are converted.
+- Not done: playing long recordings straight from disk. They are held in
+  memory, about 21 MB a minute in stereo.
 
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;

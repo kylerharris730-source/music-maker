@@ -3,6 +3,18 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.6.0
+
+- Connect AI, at the right of the panel tabs: let Claude or ChatGPT work on the open song. It shows the steps and has a Copy button for everything you paste. Nothing else to install.
+- Record several tracks at once: arm them with ● and press Record. Notes and audio, all in one go and one undo step. With nothing armed, Record takes the selected track as before.
+- Takes: recording over an audio clip keeps the old one and adds a take, and with the loop on every time round is another. Open the clip to drag along the parts you like best; they cross over smoothly. Join them into one recording when you are done.
+- Punch: record only inside the range in the strip above the timeline. The song plays into it, and carries on after it.
+- Pick the input and its channels for each track, see its level while it is armed, and turn on Hear input to play through the track's effects.
+- Audio settings, in the top bar: input, output, buffer size, and Measure, which times the delay through your sound card so recordings line up.
+- Recordings and imported samples are kept in 24-bit, or 16-bit or 32-bit float if you choose. WAV exports can be 48 kHz, and 16, 24 or 32-bit.
+- Recordings are written to disk as you play. If the app or the computer goes down halfway, the recording is back in the song next time.
+- Audio clips now start on their exact place in the song, up to 1.5 ms closer than before, so split clips join without a seam. Clips that began earlier are heard through the count-in and after it.
+
 ## 0.5.0
 
 - Sections: name stretches of the song on the ruler, then drag them to reorder, copy or delete them with everything in them. Insert or cut empty bars across the whole song.
