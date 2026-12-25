@@ -1,269 +1,162 @@
 # Music Maker
 
-A music app of our own: a six-operator FM synth that plays the M-VAVE FM-1's
-128 factory sounds and Yamaha's DX7 ROM1A, and a song editor with tracks,
-regions, a piano roll, recording, drums, a mixer with effects and automation, a
-sound editor, export into Cinderlift, and a Claude interface. `PLAN.md` has the
-full plan; milestones 1 to 5 are done.
+**A better way to make AI music: the Claude or ChatGPT you already use, working inside a real music studio.**
 
-## Download (Windows)
+Most AI music tools hand you a finished recording. If the chorus is wrong, you
+roll again. Music Maker gives an ordinary AI chat the instruments, the mixer and
+the piano roll instead. You say what you want in plain words, and it writes the
+song in front of you: real notes, on real tracks, that you can change.
 
-Get the newest version from the
-[Releases page](https://github.com/kylerharris730-source/music-maker/releases/latest):
+[**Download for Windows**](https://github.com/kylerharris730-source/music-maker/releases/latest) · [Connect your AI](#connect-your-ai) · [The full studio](#a-full-studio-with-or-without-the-ai) · [Guide](docs/guide.md)
 
-- **Music-Maker-Setup-x.y.z.exe** (recommended): double-click it and Music
-  Maker installs for you alone (no administrator password) and opens, with a
-  desktop and Start menu shortcut. It updates itself: new versions download in
-  the background and install the next time it restarts. The version button at
-  the top right says when one is ready and has **Restart and update**; untick
-  *Update automatically* there to be asked first.
-- **Music-Maker-x.y.z-portable.exe**: one file that runs from anywhere (a USB
-  stick, Downloads) with nothing installed. It is slower to start, as it
-  unpacks itself each time, and it does not update itself: it tells you when a
-  new version is out.
+## Hear it
 
-Both are unsigned, so the first time Windows may show *Windows protected your
-PC*: click **More info**, then **Run anyway**. Some antivirus programs (Avast's
-CyberCapture, for one) hold a new download for a minute to check it the first
-time.
+Each of these started as a plain request in a chat. Click one to play it.
 
-Songs live in `Documents\Music Maker`, whichever copy you run.
+[![Play Frostfield](docs/images/frostfield.svg)](https://cdn.jsdelivr.net/gh/kylerharris730-source/music-maker@main/docs/audio/frostfield.mp3)
 
-## Make a release
+**Made with Claude**, asked for "icy vibes", with "lydian stuff going on and not
+a simple 4 chord loop". It wrote the chords, the harp arpeggios, the flute melody
+and the key changes.
 
-Add the version's notes to `CHANGELOG.md` (a `## x.y.z` section: they become
-the release notes and the app's *What's new* note after it updates), then bump
-the version and push its tag. GitHub Actions builds both .exe files and
-publishes the release, which installed copies pick up within a few hours (or at
-their next start):
+[![Play Frostfield - Figure Eight](docs/images/frostfield-figure-eight.svg)](https://cdn.jsdelivr.net/gh/kylerharris730-source/music-maker@main/docs/audio/frostfield-figure-eight.mp3)
 
-```
-npm version patch
-git push --follow-tags
-```
+**Made with ChatGPT**, asked to "try a chop of frostfield". It cut the song above
+into samples and rebuilt them as a new, faster one.
 
-`npm run dist` builds the same files locally into `release/` without
-publishing.
+[![Play Ember chop](docs/images/ember-chop.svg)](https://cdn.jsdelivr.net/gh/kylerharris730-source/music-maker@main/docs/audio/ember-chop.mp3)
 
-## Run it from the source
+**Made with Claude**, asked to "make a beat chopping up some of these samples",
+from a folder of free, public-domain instrument recordings.
 
-```
-npm install
-npm start
-```
+![Frostfield open in Music Maker: seven tracks on the timeline, and the string chords named above the piano roll](docs/images/frostfield.png)
 
-**Desktop shortcut:** `npm run shortcut` builds the app and puts a *Music
-Maker* shortcut on the desktop that opens it with a double-click, with no
-terminal. It opens the last build, so after changing the code run
-`npm run build` (or `npm start`) once to update it.
+*Frostfield in the app. Every note the AI wrote is there to move, mute or rewrite.*
 
-`npm start` builds the engine and opens the desktop window. It needs
-Emscripten at `~/emsdk` (or `EMSDK` set) and MinGW `g++` on the path.
+## Why it works better
 
-`npm run dev` serves the same app in a browser at http://localhost:5199 for
-quick interface work. Browsers block MIDI there unless you allow it.
+- **You can fix one thing.** "The lead is harsh, soften it" changes the lead and
+  leaves the rest of the song alone.
+- **It works from the song, not a guess.** The AI reads every note, the key and
+  the chord in each bar. It measures loudness, balance and clashing notes, and it
+  can listen to a passage if your AI app accepts audio.
+- **Nothing is lost.** Each change is one undo step. You watch it happen, and
+  Ctrl+Z takes it back.
+- **You keep the whole project.** Export the song as WAV, separate stems or MIDI,
+  or finish it by hand.
+- **No extra music subscription.** Music Maker is free to download and has no
+  credits to buy. It uses the Claude or ChatGPT account you already have, within
+  that plan's limits.
 
-## Songs
+## Someone to ask, too
 
-Songs save themselves as you work: there is no Save button. Each song is a
-folder in `Documents\Music Maker` holding `song.json`, plain JSON you can read,
-diff or back up. Every time a song is opened, its previous file is copied to
-`backups/` (the last 20 are kept). The folder icon at top left lists your songs.
+You don't have to hand over the writing. Keep the song yours and use the AI like
+a producer sitting next to you. It can see what you have written, so its advice
+is about your song:
 
-- **Tracks:** each has its own sound, volume, pan, mute and solo. Click a
-  track's sound name, or pick from the library, to change it.
-- **Regions:** drag to move (Alt+drag copies), drag the right edge to resize,
-  the top-right corner to repeat, the left edge to trim. Double-click an empty
-  lane for a new one; double-click a region to open it in the piano roll.
-- **Piano roll:** Ctrl+click or double-click to add a note, drag to move,
-  drag a note's end to resize, double-click a note to delete it. The lane below
-  edits velocity, vibrato, bend and pedal. Quantize is kept apart from what you
-  played, so you can change its strength later.
-- **Recording:** R records on the selected track, with a one-bar count-in and
-  metronome if they are on. With the loop on, each pass layers into the same
-  region. Notes are timed by what you heard, so audio delay does not make them late.
-  **Capture** (Shift+R) gets back what you just played without recording.
-- **The ruler:** drag the top strip for the loop. Right-click for tempo changes,
-  time signatures, markers and empty bars. The bottom strip holds sections:
-  double-click to name one, drag it to move everything in it (Alt: a copy).
-- **Linked copies:** Ctrl+Alt+drag. A change to one changes them all.
-- **Piano roll tools:** humanize, strum, legato, arpeggiate, chords and
-  grooves are under **Tools**; **Ghosts** shows other tracks' notes. Right-click
-  a note for its chance of playing and quick repeats. Regions selected
-  together in the timeline are edited together.
-- **Automation:** right-click any knob to automate it, or press the Write
-  button and move it while the song plays. Drag the dot in the middle of a
-  line to bend it. The Song tab has the tempo and the master.
+- **Chord progressions:** "What chords am I using, and where could they go after
+  bar 8?" · "Give me three ways to make this loop less predictable."
+- **Theory, on your own notes:** "Why does bar 12 sound sour?" · "What makes this
+  sound Lydian?"
+- **Arrangement:** "The build falls flat. What is it missing?" · "What should
+  drop out in the second verse?"
+- **Sound and mix:** "Why is the low end muddy?" · "Which sound would suit this
+  melody?"
 
-## Drums
+Take the advice and play it yourself, or say "show me" and it writes the idea in
+for you to keep or undo.
 
-A drum track (**+ Track → Drum track**) plays the FM-1's 808 kit from a step
-grid. The **Kit** tab sets each drum; the kick has presets (Classic 808, Long
-boom, Deep sub, Tight punch, Click, Thud, Tuned high, Trap 808, Hard techno,
-Fuzz, Folded, Lo-fi), matched in loudness so switching does not jump in level.
+## Connect your AI
 
-## Samples
+You set this up once, and it takes a couple of minutes. There is nothing else to
+install and no settings file to edit.
 
-**Audio tracks** play recordings on the timeline. Drop audio files (WAV, MP3,
-OGG, FLAC, M4A, AIFF) onto the lanes, double-click an empty audio lane, or use
-**+ Track → Audio track**. Clips move, trim from either edge and split like
-note regions; the **Clip** tab sets a clip's gain and records the microphone
-onto the track from the playhead.
+1. **Install Music Maker** from the
+   [latest release](https://github.com/kylerharris730-source/music-maker/releases/latest)
+   and open it. Choose **Setup**: it keeps itself up to date and works with every
+   AI app below. (It isn't signed, so Windows may say *Windows protected your PC*:
+   click **More info**, then **Run anyway**.)
+2. **Click Connect AI**, at the right of the panel tabs. It shows the steps for
+   your AI app, with a **Copy** button beside everything you need to paste.
+3. **Keep Music Maker open** while you chat.
 
-**Sampler tracks** (**+ Track → Sampler track**, or **Chop in a sampler** on a
-clip's menu) have two modes in the **Sampler** tab:
+You need your AI's desktop app: a chat in a browser tab can't reach programs on
+your computer.
 
-- **Chop**: the sample cut across 16 pads, played by notes C4–D#5 (keys
-  A W S E D F T G Y H U J K O L P at the default octave). **At hits** cuts at
-  the 16 strongest hits, **16 even** / **8 even** cut evenly. Drag a slice
-  edge (it snaps to a zero crossing; Shift for free), click an empty spot to
-  add a pad there, Delete clears one. Each pad has its own pitch, gain and
-  reverse. **One-shot** plays the whole slice whatever the note length;
-  **Choke** stops the last pad when a new one starts.
-- **Classic**: one sample pitched across the keyboard from its root note
-  (**Find pitch** detects it), with start and end, loop and reverse.
+<details open>
+<summary><b>Claude desktop app</b></summary>
 
-Both have gain and an attack/decay/sustain/release envelope. **Wave** and
-**Spectrum** switch the view to a spectrogram; Ctrl+wheel zooms. **Record**
-takes a sample from the microphone (silence trimmed off the ends).
+1. Open **Settings → Desktop app** and click **Manage** next to Extensions. (In
+   older versions: **Settings → Extensions**.)
+2. Click **Advanced settings**, then **Install Extension…**
+3. Paste the file's path from Music Maker into the *File name* box and click
+   **Open**.
+4. Click **Install**, then start a new chat.
+</details>
 
-Samples are stored in the song folder, in `samples/`, as 16-bit WAV.
+<details open>
+<summary><b>ChatGPT desktop app</b></summary>
 
-A free sample library is in `Documents\Sample Libraries\VCSL`: the Versilian
-Community Sample Library, CC0 (public domain, fine in the game with no credit
-needed), about 4,200 WAVs, regrouped from the original instrument families
-into Keys (pianos, harpsichords, organs), Mallets (with kalimbas and mbiras),
-Wind, Strings, Percussion (kicks, snares, toms and timpani, hand drums,
-cymbals and gongs, shakers and tambourines, hits and clicks), TX81Z (three
-FM patches) and Sound Effects. Most file names carry their note
-("Xylo_Hard_C4"); the sampler reads it for the root, checked against the pitch
-it hears, since some sets number octaves one lower.
+1. Open **Settings → MCP servers → Add server** and choose **STDIO**.
+2. Copy the values across from Music Maker, including the environment variable.
+3. Save, then choose **Restart**.
 
-## Export (Ctrl+E)
+If you also use Codex in a terminal, its one-line command (below) does the same
+job: the two share their setup.
+</details>
 
-**Export to Cinderlift** renders the loop range, or the whole song when the loop
-is off, as a seamless loop: the reverb and notes still ringing at the end carry
-on over the start, so it repeats with no click. It writes the game's two files,
-`res/music/<track>.wav` (stereo, 22,050 Hz, 16-bit) and `web/music/<track>.m4a`,
-for the `title`, `game` or `boss` track. It finds the Cinderlift folder on the
-Desktop (or asks), asks before replacing a track, and first copies the old files
-to `Documents\Music Maker\Game music backups`. A development build of the
-game plays the new WAV at once; rebuild to embed it in the executable.
+<details>
+<summary><b>Claude Code or Codex in a terminal</b></summary>
 
-**Hear it as the game** (in the Export window) plays everything at the game's
-22,050 Hz, which holds nothing above 11 kHz, and its 18% music level. A badge
-by the meters shows while it is on; click it to turn it off.
+Copy the command from the **Claude Code or Codex** tab in Music Maker and run it
+once.
+</details>
 
-Also: **WAV** (44.1 kHz, 24-bit, with its tail), **Seamless loop WAV**, and
-**MIDI** (every track as heard, drums on channel 10). **Import MIDI…** in the
-Songs window adds a MIDI file's parts to the open song as new tracks.
+The portable version of Music Maker works with the Claude desktop app only. If an
+AI app loses Music Maker after an update, restart that app.
 
-## Claude interface
+**Then try:**
 
-A Claude session can work on the song open in the app: read it, write parts,
-pick sounds, set effects and mixes, measure the result, play it, and export it
-to the game. Each change is one undo step named "Claude: …", so you watch it
-happen and Ctrl+Z takes back a whole step.
+> Look at the song open in Music Maker. Write me a mellow 8-bar loop at 85 BPM
+> with electric piano, bass and soft drums, and avoid the usual four chords.
 
-Use `listen` with an audio-capable MCP client to audition the mix without
-moving the playhead or playing through the speakers. The default is four bars
-of mono WAV at 22.05 kHz. Pick a range with `start_bar` and `end_bar` (both
-inclusive, up to 30 seconds), isolate a `track` by name or id, or request
-`stereo: true` for 44.1 kHz. The CLI can save the audio to a new file, e.g.
+Then say what you like and what you don't, the way you would to a bandmate, and
+it reworks the song.
 
-```powershell
-node scripts/claude-call.mjs listen '{"start_bar":5,"end_bar":8,"stereo":true}' preview.wav
-```
+## A full studio, with or without the AI
 
-For text-only clients and precise measurements, `analyze` reports
-loudness overall and by section, peaks and limiting, the
-balance across eight frequency bands, each track's level, the key, notes
-outside it, and notes that rub (minor seconds, major sevenths, minor ninths,
-long tritones).
+Music Maker is a complete music program (a DAW). Everything the AI does, you can
+do by hand, and none of it needs an AI or an account.
 
-**Setup:** the app must be open. A Claude Code session started in this folder
-picks up the server from `.mcp.json` (approve it when asked). Elsewhere:
+![Figure Eight open in Music Maker: colour-coded tracks above a sample cut across 16 pads](docs/images/figure-eight.png)
 
-```
-claude mcp add music-maker -- node C:\path\to\music-maker\mcp\server.mjs
-```
-
-The tools: `song`, `notes`, `write_part`, `edit` (any song command, see
-`app/src/song/commands.ts`), `sounds`, `controls`, `listen`, `analyze`, `transport`,
-`undo`, `songs`, `export_game`, `samples` (import audio files by path,
-analyze a sample's levels, pitch, tempo and hits, look at it as a spectrogram
-or waveform image, and chop a sampler's pads). `node scripts/claude-call.mjs <tool> [json]`
-calls one by hand.
-
-How it connects: `mcp/server.mjs` speaks MCP over stdio and forwards each call
-to a port the app opens on 127.0.0.1 only, with a random token, both written to
-`%APPDATA%\music-maker\claude-bridge.json` while the app runs. The page runs
-the call (`app/src/claude/bridge.ts`).
-
-## Keys
-
-| Key | Does |
+| Part | What it has |
 | --- | --- |
-| A W S E D F T G Y H U J K O L P ; ' | Piano keys, from C |
-| Z / X | Octave down / up |
-| C / V | Softer / harder |
-| Tab (hold) | Sustain pedal |
-| Space | Play / stop |
-| R | Record / stop |
-| Shift+R | Capture what was just played |
-| Enter | Back to the start (or the loop start) |
-| Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
-| Delete | Delete selected regions or notes |
-| Ctrl+C, X, V, D | Copy, cut, paste at the playhead, duplicate |
-| Ctrl+Shift+D | Linked copy of the selected regions |
-| Ctrl+J | Merge the selected regions, or write out a looped one |
-| Ctrl+T | Split regions at the playhead |
-| Ctrl+A | Select all (regions or notes, whichever panel you clicked last) |
-| Arrows (piano roll) | Transpose (Shift: octave), move by the snap (Shift: bar) |
-| Up / Down (library) | Previous / next sound |
-| Ctrl+F | Search sounds |
-| Ctrl+O | Songs |
-| Ctrl+E | Export |
-| Ctrl+wheel | Zoom |
-| Esc | Stop all sound |
+| **Instruments** | 160 FM synth sounds (the M-VAVE FM-1's 128 and Yamaha's DX7 set) with a full sound editor, an 808 drum machine, and nine more drum kits, five of them recorded |
+| **Sampler** | Chop any recording across 16 pads, or pitch one across the keyboard. Each pad has its own pitch, envelope, filter and choke group. Waveform and spectrogram views |
+| **Recording** | Several tracks at once, notes and audio together. Loop to stack up takes and swipe together the best parts, or punch in over one spot. A crash doesn't lose the recording |
+| **Audio clips** | Drop in WAV, MP3, FLAC, OGG, M4A or AIFF. Clips can follow the song's tempo, change pitch, and be warped onto the beat |
+| **Writing** | Piano roll with chord names, scale lock, ghost notes, ready-made chord progressions, an arpeggiator, strum, humanize and grooves, and a step grid for drums |
+| **Arranging** | Song sections you can drag around, linked copies, tempo and time-signature changes, markers and folders |
+| **Mixing** | Effects in any order, a six-band EQ, buses, sends, sidechain compression, and a master with limiter and loudness meter |
+| **Automation** | Draw a curve for almost any knob, or record yourself turning it |
+| **Playing** | MIDI keyboards and knobs, your computer's keys, MIDI out to other synths, and Capture for the take you forgot to record |
+| **Sample browser** | Search your own folders by name, tempo and key, and drag sounds into the song |
+| **Export** | WAV, seamless loops, stems and MIDI, and MIDI import |
 
-Letters always play notes, as in GarageBand's Musical Typing, so shortcuts
-use the keys the piano does not.
+Songs save themselves as you work, in `Documents\Music Maker`, as folders of plain
+files with the last 20 versions kept.
 
-MIDI keyboards are picked up when plugged in: notes, sustain, mod wheel, pitch
-bend and program change. Right-click a knob on screen to set a hardware knob for
-it; a track's ⋯ menu has a MIDI output for playing an external synth.
+The [guide](docs/guide.md) covers all of it, with every
+[keyboard shortcut](docs/guide.md#keys).
 
-**Engine** (in the Sound tab) switches a track's arithmetic. *FM-1* follows
-the FM-1's published synth, 14-bit, with a little grit. *Clean* is Google
-MSFA's 24-bit maths with the two features MSFA lacks added.
+## More
 
-## Checks
-
-| Command | Checks |
-| --- | --- |
-| `npm test` | All of the below except the smoke test |
-| `npm run test:app` | Songs, commands, undo, the song player against the real engine |
-| `npm run test:engine` | Every voice against Google MSFA and FM1 Open, then a stress test natively and as WebAssembly, which must match bit for bit |
-| `npm run smoke` | Opens the desktop window on a throwaway profile: plays all 160 sounds, edits a song, closes at once, reopens it and checks it is byte-for-byte the same; then plays the whole demo in real time with no dropouts allowed while it drives the Claude tools over the real port and exports into a stand-in Cinderlift folder |
-| `npm run check` | TypeScript types |
-
-The engine tests download the reference synths (pinned by hash) into
-`build/reference/`. FM1 Open's maths files there are GPL; they are compiled
-into the tests only, never the engine.
-
-## Layout
-
-| Folder | What |
-| --- | --- |
-| `engine/src` | The C++11 FM engine, no dependencies. Same code for the app, tests and later the game |
-| `engine/tests`, `engine/tools` | Comparisons with the reference synths; voice level measurement |
-| `engine/licenses` | Where engine code came from, and its licence |
-| `app/src/song` | The song format, its commands and undo history |
-| `app/src/audio` | The audio thread: engine, song player, metronome |
-| `app/src/ui` | Arrange view, piano roll, panels, songs list, export |
-| `app/src/claude`, `mcp/` | The Claude interface: the tools in the app, and the MCP server |
-| `app/tests` | Tests for the above |
-| `electron/` | The desktop shell and song folders on disk |
-| `banks/` | Sound banks and their sources; see `banks/README.md` |
-| `scripts/` | Build, test and download scripts |
+- [What's new](CHANGELOG.md) and [what's planned](PLAN.md)
+- [Development](docs/development.md): run it from the source, the tests, and how
+  the code is laid out
+- Music Maker began as the way to score a game, Cinderlift, so it can also write
+  a seamless loop straight into the game's folder.
+- Recorded drum kits are CC0:
+  [credits](app/public/kits/CREDITS.md). Where the synth came from:
+  [engine notices](engine/licenses/NOTICE.md) and [sound banks](banks/README.md).

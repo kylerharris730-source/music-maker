@@ -1,0 +1,67 @@
+# Development
+
+## Run it from the source
+
+```
+npm install
+npm start
+```
+
+**Desktop shortcut:** `npm run shortcut` builds the app and puts a *Music
+Maker* shortcut on the desktop that opens it with a double-click, with no
+terminal. It opens the last build, so after changing the code run
+`npm run build` (or `npm start`) once to update it.
+
+`npm start` builds the engine and opens the desktop window. It needs
+Emscripten at `~/emsdk` (or `EMSDK` set) and MinGW `g++` on the path.
+
+`npm run dev` serves the same app in a browser at http://localhost:5199 for
+quick interface work. Browsers block MIDI there unless you allow it.
+
+## Checks
+
+| Command | Checks |
+| --- | --- |
+| `npm test` | All of the below except the smoke test |
+| `npm run test:app` | Songs, commands, undo, the song player against the real engine |
+| `npm run test:engine` | Every voice against Google MSFA and FM1 Open, then a stress test natively and as WebAssembly, which must match bit for bit |
+| `npm run smoke` | Opens the desktop window on a throwaway profile: plays all 160 sounds, edits a song, closes at once, reopens it and checks it is byte-for-byte the same; records with the app's own output as its microphone and checks every hit lands on its beat, and that a recording cut short by a crash comes back; then plays the whole demo in real time with no dropouts allowed while it drives the Claude tools over the real port and exports into a stand-in Cinderlift folder |
+| `npm run check` | TypeScript types |
+| `npm run test:dist` | After `npm run dist`: the packaged app answers an AI app over stdio, started exactly as its Connect AI window says |
+
+The engine tests download the reference synths (pinned by hash) into
+`build/reference/`. FM1 Open's maths files there are GPL; they are compiled
+into the tests only, never the engine.
+
+## Layout
+
+| Folder | What |
+| --- | --- |
+| `engine/src` | The C++11 FM engine, no dependencies. Same code for the app, tests and later the game |
+| `engine/tests`, `engine/tools` | Comparisons with the reference synths; voice level measurement |
+| `engine/licenses` | Where engine code came from, and its licence |
+| `app/src/song` | The song format, its commands and undo history |
+| `app/src/audio` | The audio thread: engine, song player, metronome |
+| `app/src/ui` | Arrange view, piano roll, panels, songs list, export |
+| `app/src/claude`, `mcp/` | The Claude interface: the tools in the app, and the MCP server |
+| `app/tests` | Tests for the above |
+| `electron/` | The desktop shell and song folders on disk |
+| `banks/` | Sound banks and their sources; see [`banks/README.md`](../banks/README.md) |
+| `docs/` | The guide, this page, and the README's songs and pictures |
+| `scripts/` | Build, test and download scripts |
+
+## Make a release
+
+Add the version's notes to `CHANGELOG.md` (a `## x.y.z` section: they become
+the release notes and the app's *What's new* note after it updates), then bump
+the version and push its tag. GitHub Actions builds both .exe files and
+publishes the release, which installed copies pick up within a few hours (or at
+their next start):
+
+```
+npm version patch
+git push --follow-tags
+```
+
+`npm run dist` builds the same files locally into `release/` without
+publishing.
