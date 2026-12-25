@@ -1,10 +1,12 @@
 // Checks the packaged app (npm run dist first) as an AI app would use it. Opens
 // release/win-unpacked on a throwaway profile, reads the values that its
 // Connect your AI window shows, starts the server with exactly those, and asks
-// it for tools/list and the song. No Node.js is on the server's path.
+// it for tools/list and the song. Then it presses both Connect buttons, with
+// made-up Claude and ChatGPT folders in that profile, and has both AIs work on
+// the song at once. No Node.js is on the server's path.
 //   node scripts/test-dist.mjs [screenshot folder]
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -22,6 +24,8 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}: ${what}`); i
 // A packaged copy looks for updates: never let this one fetch and install one.
 mkdirSync(join(profile, 'user'));
 writeFileSync(join(profile, 'user', 'updates.json'), JSON.stringify({ auto: false }));
+const claudeFile = join(profile, 'local', 'Claude-Data', 'claude_test', 'claude_desktop_config.json'), codexFile = join(profile, 'home', '.codex', 'config.toml');
+for (const [file, text] of [[claudeFile, '{ "preferences": { "kept": true } }'], [codexFile, 'model = "kept"\n']]) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); }
 const { ELECTRON_RUN_AS_NODE: _, ...clean } = process.env;
 const app = spawn(exe, ['--remote-debugging-port=0'], { env: { ...clean, MUSIC_MAKER_PROFILE: profile } });
 const exited = new Promise(r => app.on('exit', r));
@@ -80,6 +84,7 @@ try {
   const shown = await page.run(`(() => {
     document.querySelector('.connect-button').click();
     const dialog = document.querySelector('dialog.connect');
+    dialog.querySelector('.connect-hand').open = true;
     const values = key => [...dialog.querySelectorAll('#connect-' + key + ' code')].map(c => c.textContent);
     const sizes = [...dialog.querySelectorAll('[role=tab]')].map(t => { t.click(); const r = dialog.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(' '); });
     return { claude: values('claude'), chatgpt: values('chatgpt'), terminal: values('terminal'), sizes };
@@ -100,6 +105,27 @@ try {
   const read = JSON.parse(song.content[0].text);
   check(!song.isError && Array.isArray(read.tracks), `song reads "${read.title}": ${read.tracks.length} tracks at ${read.tempo} BPM`);
   check(code === 0, 'and the server stops when the AI app closes it');
+
+  await page.run(`document.querySelector('.connect-hand').open = false`);
+  const cards = () => page.run(`['claude', 'chatgpt'].map(id => { const c = document.querySelector('#connect-card-' + id), b = c.querySelector('button'), r = document.querySelector('dialog.connect').getBoundingClientRect(); return { state: c.querySelector('.connect-state').textContent, button: b.textContent, note: c.querySelector('.connect-note').textContent, at: [r.y, r.height, b.getBoundingClientRect().x, b.getBoundingClientRect().width, c.offsetHeight].join(' ') }; })`);
+  const press = async id => { await page.run(`document.querySelector('#connect-card-${id} button').click()`); await sleep(400); };
+  const before = await cards();
+  await page.shot('cards-before');
+  await press('claude'); await press('chatgpt');
+  const both = await cards();
+  await page.shot('cards-both');
+  check(before.every(c => c.button === 'Connect') && both.every(c => c.state === 'Connected' && c.button === 'Disconnect'), 'both buttons connect, and both stay connected');
+  const claudeConfig = JSON.parse(readFileSync(claudeFile, 'utf8')), entry = claudeConfig.mcpServers['music-maker'], toml = readFileSync(codexFile, 'utf8');
+  check(claudeConfig.preferences.kept && toml.startsWith('model = "kept"') && entry.command === exe && entry.args[0] === server && toml.includes(JSON.stringify(exe)) && toml.includes(JSON.stringify(server)), 'their settings files hold this app and keep the rest');
+  const add = name => [{ method: 'tools/call', params: { name: 'edit', arguments: { commands: [{ type: 'addTrack', kind: 'instrument', soundName: 'E.PIANO 1', name }] } } }, { method: 'tools/call', params: { name: 'song', arguments: {} } }];
+  const work = await Promise.all(['From Claude', 'From ChatGPT'].map(n => askServer(entry.command, entry.args, entry.env, add(n))));
+  const tracks = await page.run('JSON.stringify(window.musicMaker.state.song.tracks.map(t => t.name))');
+  check(work.every(w => !w.replies.some(r => r.isError)) && tracks.includes('From Claude') && tracks.includes('From ChatGPT'), `both AIs change the open song at once: ${tracks}`);
+  if (work.some(w => w.replies[0].isError)) console.log(work.map(w => w.replies[0].content[0].text));
+  await press('claude');
+  const one = await cards();
+  check(one[0].button === 'Connect' && one[1].button === 'Disconnect' && !readFileSync(claudeFile, 'utf8').includes('music-maker') && readFileSync(codexFile, 'utf8') === toml, 'disconnecting Claude leaves ChatGPT connected');
+  check(new Set([before, both, one].map(s => s.map(c => c.at).join('|'))).size === 1, 'and nothing in the window moves');
   void page.close();
   await Promise.race([exited, sleep(8000)]);
 } catch (err) {

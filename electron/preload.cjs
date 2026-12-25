@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('claudeBridge', {
 // What an AI app needs to reach this one (connect.cjs).
 contextBridge.exposeInMainWorld('aiConnection', {
   get: () => ipcRenderer.sendSync('connect:get'),
+  status: () => ipcRenderer.invoke('connect:status'),
+  set: (id, on) => ipcRenderer.invoke('connect:set', id, on),
   copy: (text) => ipcRenderer.invoke('connect:copy', text),
   showExtension: () => ipcRenderer.invoke('connect:showExtension'),
 });

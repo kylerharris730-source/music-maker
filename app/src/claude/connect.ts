@@ -5,6 +5,14 @@ export interface Connection {
   extension: string | null;    // Music-Maker.mcpb, for the Claude desktop app
 }
 
+// How things stand with one AI app (electron/ai-apps.cjs).
+export interface AiStatus {
+  state: 'missing' | 'off' | 'on' | 'broken' | 'unreadable';
+  file: string | null;         // its settings file
+  extension: boolean;          // Claude has our extension, which does the same job
+}
+export type AiId = 'claude' | 'chatgpt';
+
 export const serverName = 'music-maker';
 // Makes the app's exe run as plain Node.
 export const variable = { name: 'ELECTRON_RUN_AS_NODE', value: '1' };
