@@ -5,7 +5,8 @@ import { samples, type SampleAudio } from './samples.ts';
 import { makeWarp } from './warpmake.ts';
 import { isWarpName, songWarps, warpName, warpOffset, warpPlan, type WarpPlan } from './warpmap.ts';
 import { secondsBetween } from '../song/tempo.ts';
-import type { AudioClip, Song } from '../song/model.ts';
+import type { AudioClip, Region, Song } from '../song/model.ts';
+import { clipParts, joinFade } from '../song/takes.ts';
 
 const keepSpare = 8;
 
@@ -95,7 +96,35 @@ export function heardAudio(song: Song, c: AudioClip, at: { start: number; length
   return { file: info.file, from: Math.round(c.offset * 44100), pending: false };
 }
 
-// A clip's audio as heard over its region, as a new piece of audio (for chopping).
+// A region's audio as heard, as a new piece of audio (for chopping, or joining its takes for good).
+export function regionPart(song: Song, r: Region): SampleAudio | null {
+  if (!r.audio) return null;
+  if (!r.audio.takes) return clipPart(song, r.audio, r);
+  const frames = Math.round(secondsBetween(song, r.start, r.start + r.length) * 44100), fade = Math.round(joinFade * 44100);
+  const parts = clipParts(song, r).flatMap(p => {
+    const audio = clipPart(song, p.audio, p);
+    return audio ? [{ audio, at: Math.round(secondsBetween(song, r.start, p.start) * 44100), joins: p.joins }] : [];
+  });
+  if (!parts.length || frames < 64) return null;
+  const channels = Array.from({ length: Math.max(...parts.map(p => p.audio.channels.length)) }, () => new Float32Array(frames));
+  parts.forEach((p, i) => {
+    const next = parts[i + 1], n = p.audio.frames;
+    // The same equal-power crossing the engine plays where one take runs on under the next.
+    const under = next?.joins ? Math.max(0, p.at + n - next.at) : 0, over = p.joins && i ? Math.max(0, parts[i - 1].at + parts[i - 1].audio.frames - p.at) : 0;
+    channels.forEach((out, k) => {
+      const x = p.audio.channels[Math.min(k, p.audio.channels.length - 1)];
+      for (let j = 0; j < n && p.at + j < frames; j++) {
+        let g = 1;
+        if (j < Math.min(over, fade)) g = Math.sin(j / over * Math.PI / 2);
+        if (n - j < Math.min(under, fade) + 1 && under) g *= Math.sin(Math.min(1, (n - j) / under) * Math.PI / 2);
+        out[p.at + j] += x[j] * g;
+      }
+    });
+  });
+  return { channels, frames };
+}
+
+// One plain clip's audio as heard over the region `at`.
 export function clipPart(song: Song, c: AudioClip, at: { start: number; length: number }): SampleAudio | null {
   const heard = heardAudio(song, c, at);
   const audio = heard && samples.get(heard.file);

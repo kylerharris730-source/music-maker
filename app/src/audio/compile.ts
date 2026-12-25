@@ -6,6 +6,8 @@ import { engineParamId, masterParamIndex } from './params.ts';
 import { envelopeKeys, hasInstrumentKey, isInstrumentKey } from './instrument.ts';
 import { fields } from './dx7.ts';
 import { warpName, warpOffset, warpPlan } from './warpmap.ts';
+import { clipParts } from '../song/takes.ts';
+import { secondsBetween } from '../song/tempo.ts';
 
 export const controlCode: Record<ControlKind, number> = { sustain: 0, bend: 1, mod: 2 };
 
@@ -59,10 +61,11 @@ export function plays(notes: ArrayLike<number>, i: number, seed: number): boolea
   return ((h ^ (h >>> 16)) >>> 0) / 2 ** 32 < notes[i + 5];
 }
 
-// clips: [start, end, slot, sample, offset s, gain dB, key, fade in, fade out, fade end] × n.
-// Fades are in beats; the fade out ends at `fade end`, the region's own end,
-// which stays put when a render cuts `end` short.
-export const clipStride = 10;
+// clips: [start, end, slot, sample, offset s, gain dB, key, fade in, fade out, fade end, fade start] × n.
+// Fades are in beats, from `fade start` and up to `fade end`: the region's own
+// ends, which stay put when only part of it plays (one of its takes, or a
+// render's range).
+export const clipStride = 11;
 
 // Clips that overlap on one track crossfade across the overlap: the earlier
 // one fades out and the later one fades in over it, unless their own fades are
@@ -73,18 +76,31 @@ function crossfade(clips: number[][]) {
     const prev = last.get(c[2]);
     if (prev && c[0] < prev[1]) {
       const overlap = Math.min(prev[1], c[1]) - c[0];
-      prev[8] = Math.max(prev[8], Math.min(overlap, prev[1] - prev[0]));
-      c[7] = Math.max(c[7], Math.min(overlap, c[1] - c[0]));
+      // A part that a longer fade of its region runs through keeps that one.
+      if (!prev[8] || prev[9] === prev[1]) { prev[8] = Math.max(prev[8], Math.min(overlap, prev[1] - prev[0])); prev[9] = prev[1]; }
+      if (!c[7] || c[10] === c[0]) { c[7] = Math.max(c[7], Math.min(overlap, c[1] - c[0])); c[10] = c[0]; }
     }
     if (!prev || c[1] >= prev[1]) last.set(c[2], c);
   }
+}
+
+// What a track does not play while it is being recorded over: from one beat to another.
+export interface Hush { trackId: number; from: number; to: number }
+function hushed(song: Song, clips: number[][], from: number, to: number): number[][] {
+  return clips.flatMap(c => {
+    if (c[1] <= from || c[0] >= to) return [c];
+    const out: number[][] = [];
+    if (c[0] < from) { const a = [...c]; a[1] = from; out.push(a); }
+    if (c[1] > to) { const b = [...c]; b[0] = to; b[4] = c[4] + secondsBetween(song, c[0], to); out.push(b); }
+    return out;
+  });
 }
 
 // sampleSlotOf: where the engine holds a song sample, or -1 while it is not loaded.
 // fileSlotOf: where a stretched or pitch-shifted clip's made version is (-1:
 // not made yet, and the clip is silent until it is).
 export function compileSong(song: Song, slotOf: (trackId: number) => number, sampleSlotOf: (sampleId: number) => number = () => -1,
-  fileSlotOf: (file: string) => number = () => -1): PlayerSong {
+  fileSlotOf: (file: string) => number = () => -1, hush: Hush[] = []): PlayerSong {
   const notes: number[][] = [];
   const controls: number[][] = [];
   const clips: number[][] = [];
@@ -110,11 +126,22 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
     for (const r of track.regions) {
       const end = r.start + r.length;
       if (r.audio) {
-        const info = song.samples.find(s => s.id === r.audio!.sample);
-        const plan = info ? warpPlan(song, r.audio, info, r) : null;
-        const sample = plan ? fileSlotOf(warpName(plan)) : sampleSlotOf(r.audio.sample);
-        const offset = plan ? warpOffset(plan, r.audio) : r.audio.offset;
-        if (track.kind === 'audio' && sample >= 0) clips.push([r.start, end, slot, sample, offset, r.audio.gainDb, 0, r.audio.fadeIn ?? 0, r.audio.fadeOut ?? 0, end]);
+        if (track.kind !== 'audio') continue;
+        const fadeIn = r.audio.fadeIn ?? 0, fadeOut = r.audio.fadeOut ?? 0;
+        let made: number[][] = [];
+        for (const p of clipParts(song, r)) {
+          const info = song.samples.find(s => s.id === p.audio.sample);
+          const plan = info ? warpPlan(song, p.audio, info, p) : null;
+          const sample = plan ? fileSlotOf(warpName(plan)) : sampleSlotOf(p.audio.sample);
+          if (sample < 0) continue;
+          const to = p.start + p.length;
+          // Each part has the region's fades where they reach it.
+          const faded = r.start + fadeIn > p.start + 1e-9 ? fadeIn : 0, fading = end - fadeOut < to - 1e-9 ? fadeOut : 0;
+          made.push([p.start, to, slot, sample, plan ? warpOffset(plan, p.audio) : p.audio.offset, r.audio.gainDb, 0,
+            faded, fading, fading ? end : to, faded ? r.start : p.start]);
+        }
+        for (const x of hush) if (x.trackId === track.id) made = hushed(song, made, x.from, x.to);
+        clips.push(...made);
         continue;
       }
       const kinds = new Set(r.controls.map(c => c.kind));

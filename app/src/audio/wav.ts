@@ -48,31 +48,93 @@ export function halveRate(x: Float32Array, wrap: boolean, kernel = halfbandKerne
 // 16-bit PCM with triangular dither, or 24-bit. A fixed seed: the same song
 // always writes the same file.
 // 32 bits: IEEE float, which keeps peaks over full scale (stems that skip the limiter).
-export function encodeWav(channels: Float32Array[], rate: number, bits: 16 | 24 | 32 = 16): Uint8Array {
-  const frames = channels[0].length, count = channels.length, bytes = bits / 8;
-  const data = frames * count * bytes;
+export type Bits = 16 | 24 | 32;
+export function encodeWav(channels: Float32Array[], rate: number, bits: Bits = 16): Uint8Array {
+  const stream = new WavStream(channels.length, rate, bits);
+  const data = channels[0].length * channels.length * bits / 8;
   const out = new Uint8Array(44 + data);
+  stream.write(channels, out, 44);
+  out.set(stream.header());
+  return out;
+}
+
+// A WAV written piece by piece, as it is recorded: write() turns each piece
+// into bytes, and header() is the file's first 44 bytes for all of them so far.
+export class WavStream {
+  frames = 0;
+  private seed = 0x2545f491;
+  readonly count: number;
+  readonly rate: number;
+  readonly bits: Bits;
+  constructor(count: number, rate: number, bits: Bits) { this.count = count; this.rate = rate; this.bits = bits; }
+  header() { return wavHeader(this.count, this.rate, this.bits, this.frames * this.count * this.bits / 8); }
+
+  write(channels: Float32Array[], out = new Uint8Array(channels[0].length * this.count * this.bits / 8), at = 0): Uint8Array {
+    const { bits, count } = this, frames = channels[0].length;
+    const v = new DataView(out.buffer, out.byteOffset);
+    this.frames += frames;
+    if (bits === 32) {
+      for (let i = 0; i < frames; i++) for (let c = 0; c < count; c++, at += 4) v.setFloat32(at, channels[c][i], true);
+      return out;
+    }
+    let seed = this.seed;
+    const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    const full = bits === 16 ? 32767 : 8388607;
+    for (let i = 0; i < frames; i++) {
+      for (let c = 0; c < count; c++) {
+        const dither = bits === 16 ? rand() - rand() : 0;
+        const s = Math.max(-full - 1, Math.min(full, Math.round(channels[c][i] * full + dither)));
+        if (bits === 16) { v.setInt16(at, s, true); at += 2; }
+        else { out[at] = s & 255; out[at + 1] = (s >> 8) & 255; out[at + 2] = (s >> 16) & 255; at += 3; }
+      }
+    }
+    this.seed = seed;
+    return out;
+  }
+}
+
+function wavHeader(count: number, rate: number, bits: Bits, data: number): Uint8Array {
+  const out = new Uint8Array(44), bytes = bits / 8;
   const v = new DataView(out.buffer);
   const tag = (at: number, s: string) => { for (let i = 0; i < 4; i++) out[at + i] = s.charCodeAt(i); };
   tag(0, 'RIFF'); v.setUint32(4, 36 + data, true); tag(8, 'WAVE');
   tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, bits === 32 ? 3 : 1, true); v.setUint16(22, count, true);
   v.setUint32(24, rate, true); v.setUint32(28, rate * count * bytes, true); v.setUint16(32, count * bytes, true); v.setUint16(34, bits, true);
   tag(36, 'data'); v.setUint32(40, data, true);
-  if (bits === 32) {
-    for (let i = 0, at = 44; i < frames; i++) for (let c = 0; c < count; c++, at += 4) v.setFloat32(at, channels[c][i], true);
-    return out;
-  }
-  let seed = 0x2545f491;
-  const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
-  const full = bits === 16 ? 32767 : 8388607;
-  let at = 44;
-  for (let i = 0; i < frames; i++) {
-    for (let c = 0; c < count; c++) {
-      const dither = bits === 16 ? rand() - rand() : 0;
-      const s = Math.max(-full - 1, Math.min(full, Math.round(channels[c][i] * full + dither)));
-      if (bits === 16) { v.setInt16(at, s, true); at += 2; }
-      else { out[at] = s & 255; out[at + 1] = (s >> 8) & 255; out[at + 2] = (s >> 16) & 255; at += 3; }
+  return out;
+}
+
+// From one rate to another, through a windowed sinc that stops at the lower
+// rate's limit: for exporting at 48 kHz.
+// loop: the end runs on into the start, for a seamless loop.
+export function convertRate(x: Float32Array, from: number, to: number, loop = false): Float32Array {
+  if (from === to) return x;
+  const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
+  const g = gcd(from, to), up = to / g, down = from / g;
+  // One filter per place an output sample can fall between two input samples.
+  const half = 32, cut = Math.min(1, to / from) * 0.94, beta = 9;
+  const i0 = (v: number) => { let s = 1, t = 1; for (let n = 1; n < 30; n++) { t *= (v / (2 * n)) ** 2; s += t; } return s; };
+  const bank = Array.from({ length: up }, (_, phase) => {
+    const k = new Float32Array(2 * half);
+    let sum = 0;
+    for (let j = 0; j < 2 * half; j++) {
+      const t = j - half + 1 - phase / up;
+      const w = Math.abs(t) >= half ? 0 : i0(beta * Math.sqrt(1 - (t / half) ** 2)) / i0(beta);
+      k[j] = (Math.abs(t) < 1e-9 ? cut : Math.sin(Math.PI * cut * t) / (Math.PI * t)) * w;
+      sum += k[j];
     }
+    for (let j = 0; j < k.length; j++) k[j] /= sum;
+    return k;
+  });
+  const out = new Float32Array(Math.round(x.length * to / from));
+  for (let i = 0; i < out.length; i++) {
+    const at = Math.floor(i * down / up), k = bank[i * down % up];
+    let s = 0;
+    for (let j = 0, n = at - half + 1; j < k.length; j++, n++) {
+      if (n >= 0 && n < x.length) s += x[n] * k[j];
+      else if (loop) s += x[(n % x.length + x.length) % x.length] * k[j];
+    }
+    out[i] = s;
   }
   return out;
 }

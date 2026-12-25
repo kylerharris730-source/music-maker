@@ -108,8 +108,10 @@ export class Player {
       // Clips moved, trimmed or removed while playing restart from where they now are.
       if (!old || !sameValues(old.clips, song.clips) || !sameValues(old.tempos, song.tempos)) {
         this.stopClips();
-        this.chaseClips(this.applied);
+        this.chaseClips(this.pos);
       }
+      // Those before the next block have started.
+      this.clipAt = lowerBound(song.clips, clipStride, this.pos);
     }
   }
 
@@ -179,7 +181,9 @@ export class Player {
     this.countInEnd = preRoll > 0 ? beat : -Infinity;
     this.seek(this.pos);
     this.chase(this.pos);
-    if (preRoll === 0) { this.chaseNotes(this.pos); this.chaseClips(this.pos); }
+    // A recording that began before the count-in's bar plays through it, as the bar's own notes do.
+    this.chaseClips(this.pos);
+    if (preRoll === 0) this.chaseNotes(this.pos);
     this.playing = true;
   }
 
@@ -211,25 +215,26 @@ export class Player {
     // is already past the end (the loop was just switched on), jump back now.
     if (loop.on && loop.end > loop.start && limit >= loop.end) {
       const crossing = this.applied < loop.end;
-      if (crossing) this.applyUntil(loop.end);
+      const lead = crossing ? this.framesBetween(this.pos, loop.end) : 0;
+      if (crossing) this.applyUntil(loop.end, loop.end, this.pos);
       this.stopNotes();
       this.countInEnd = -Infinity;   // the count-in is over once the loop comes round
       // Frames of this block's events that fall after the wrap.
-      const over = crossing ? half - this.framesBetween(this.pos, loop.end) : half;
+      const over = half - lead;
       if (this.live) this.draw();
       this.seek(loop.start);
       this.chase(loop.start);
       this.chaseNotes(loop.start);
-      this.chaseClips(loop.start);
-      this.applyUntil(Math.min(this.advance(loop.start, over), loop.end));
+      this.chaseClips(loop.start, lead);
+      this.applyUntil(Math.min(this.advance(loop.start, over), loop.end), Math.min(this.advance(loop.start, over + half), loop.end), loop.start, lead);
       const offset = crossing ? Math.max(0, Math.min(blockFrames - 1, Math.round(half - over))) : 0;
       this.wrap = [offset, loop.start];
       // The beat the next block starts at. A loop shorter than a block stays inside itself.
       this.pos = Math.min(this.advance(loop.start, over + half), loop.end + this.advance(0, half));
       return;
     }
-    this.applyUntil(limit);
     const next = this.advance(this.pos, blockFrames);
+    this.applyUntil(limit, loop.on && limit < loop.end ? Math.min(next, loop.end) : next, this.pos);
     // The tempo was held through the count-in, and starts to change here.
     if (song.tempos.length > 5 && this.pos < this.countInEnd && next >= this.countInEnd) {
       const tempo = stretchTempo(song.tempos, this.countInEnd);
@@ -252,12 +257,12 @@ export class Player {
   }
 
   // Audio regions that began before beat start partway through.
-  private chaseClips(beat: number) {
+  private chaseClips(beat: number, lead = 0) {
     const c = this.song!.clips;
     for (let i = 0; i < c.length && c[i] < beat; i += clipStride) {
       if (c[i + 1] <= beat + 1e-9) continue;
       const from = c[i + 4] + stretchBetween(this.song!.tempos, c[i], beat);
-      this.api.mm_clip_play(c[i + 2], c[i + 6], c[i + 3], Math.round(from * sampleRate), c[i + 5]);
+      this.api.mm_clip_play(c[i + 2], c[i + 6], c[i + 3], Math.round(from * sampleRate - lead), c[i + 5]);
       this.fades(c, i);
       this.clips.push({ slot: c[i + 2], key: c[i + 6], end: c[i + 1] });
     }
@@ -269,11 +274,14 @@ export class Player {
     if (!(fadeIn > 0) && !(fadeOut > 0)) return;
     const at = (beat: number) => (c[i + 4] + stretchBetween(this.song!.tempos, c[i], beat)) * sampleRate;
     this.api.mm_clip_fade(c[i + 2], c[i + 6],
-      at(c[i]), fadeIn > 0 ? at(c[i] + fadeIn) : at(c[i]),
+      at(c[i + 10]), at(c[i + 10] + Math.max(0, fadeIn)),
       fadeOut > 0 ? at(c[i + 9] - fadeOut) : 0, fadeOut > 0 ? at(c[i + 9]) : 0);
   }
 
-  private applyUntil(limit: number) {
+  // Notes start on the nearest block; clips on their very frame, so those up
+  // to clipLimit, the block's end, start now. The block's first frame comes
+  // `lead` frames before the beat `origin`.
+  private applyUntil(limit: number, clipLimit: number, origin: number, lead = 0) {
     const song = this.song!;
     const from = this.applied;
     // Metronome: clicks whose beat falls in [from, limit).
@@ -304,9 +312,11 @@ export class Player {
       this.clips = still;
     }
     const cl = song.clips;
-    while (this.clipAt * clipStride < cl.length && cl[this.clipAt * clipStride] < limit) {
+    while (this.clipAt * clipStride < cl.length && cl[this.clipAt * clipStride] < clipLimit) {
       const i = this.clipAt++ * clipStride;
-      this.api.mm_clip_play(cl[i + 2], cl[i + 6], cl[i + 3], Math.round(cl[i + 4] * sampleRate), cl[i + 5]);
+      // The block begins a moment before the clip: it starts that much further back, so it lands on its very frame.
+      const wait = Math.max(-blockFrames, Math.min(blockFrames, lead + this.framesBetween(origin, cl[i])));
+      this.api.mm_clip_play(cl[i + 2], cl[i + 6], cl[i + 3], Math.round(cl[i + 4] * sampleRate - wait), cl[i + 5]);
       this.fades(cl, i);
       this.clips.push({ slot: cl[i + 2], key: cl[i + 6], end: cl[i + 1] });
     }

@@ -17,6 +17,7 @@ int mm_param_count(); const char* mm_param_key(int); float mm_param_default(int)
 int mm_drum_param_count(int); const char* mm_drum_param_name(int, int); void mm_volume(float);
 void mm_fx_type(int, int, int); int mm_mix_count(); int mm_fx_slot_params(); void mm_output(int, int); void mm_send(int, int, int, int);
 const char* mm_fx_name(int); int mm_fx_param_count(int); const char* mm_fx_param_key(int, int); float mm_fx_param_default(int, int);
+float* mm_input_buffer(); void mm_input(int, int);
 }
 
 // A setting in effect slot `slot`, by its key in that slot's effect type.
@@ -191,6 +192,37 @@ int main(int argc, char** argv) {
         mm_send(0, 0, -1, 0);
         resetTrack(0);
         mm_track_kind(5, 0);
+    }
+
+    // A live input goes through its track's fader and effects, only while it is fed.
+    printf("Live input\n");
+    {
+        bool finite = true;
+        resetTrack(0);
+        render(3, &finite);
+        float* in = mm_input_buffer();
+        double phase = 0;
+        // `level` of a 440 Hz sine on the left only; returns each side's level after it settles.
+        auto feed = [&](float level, float* left, float* right) {
+            double l = 0, r = 0;
+            for (int b = 0; b < 400; b++) {
+                for (int i = 0; i < 64; i++, phase += 2 * 3.14159265358979 * 440 / 44100) { in[i] = level * (float)sin(phase); in[128 + i] = 0; }
+                mm_input(0, 64);
+                mm_render(64);
+                if (b >= 200) for (int i = 0; i < 64; i++) { l += mm_left()[i] * mm_left()[i]; r += mm_right()[i] * mm_right()[i]; }
+            }
+            *left = (float)sqrt(l / 12800); *right = (float)sqrt(r / 12800);
+        };
+        float l, r, faded, unused;
+        feed(0.2f, &l, &r);
+        set(0, "volume", -20);
+        feed(0.2f, &faded, &unused);
+        render(1, &finite);
+        const float after = render(0.2, &finite);
+        char what[200];
+        snprintf(what, sizeof what, "heard on its own side (%.3f, %.4f), through the fader (%.3f), and gone when it stops (%.6f)", l, r, faded, after);
+        check(finite && l > 0.05f && r < l * 0.05f && fabsf(faded / l - 0.1f) < 0.02f && after < 1e-4f, what);
+        resetTrack(0);
     }
 
     // 2d. Sidechain: a compressor keyed by the kick turns the chord down when

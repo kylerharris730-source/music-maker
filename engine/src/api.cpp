@@ -120,7 +120,7 @@ struct Track {
     bool sendPre[kSends];        // before the fader
     float left, right, send;     // gains now; they ramp to the targets over one block
     float sendGain[kSends];
-    float inL[kBlock], inR[kBlock];   // a bus's input for this block
+    float inL[kBlock], inR[kBlock];   // what comes in for this block: a bus's tracks, or a live input
     bool hasInput;
     float keyL[kBlock], keyR[kBlock]; // after the effects, before the fader: what a sidechain hears
     bool keyLive;                // rendered in this block
@@ -248,6 +248,9 @@ API void mm_track_kind(int t, int kind) {
         tr->drums = kind == 1;
         tr->sampled = kind == 2;
         tr->bus = kind == 3;
+        tr->hasInput = false;
+        memset(tr->inL, 0, sizeof tr->inL);
+        memset(tr->inR, 0, sizeof tr->inR);
     });
 }
 
@@ -285,7 +288,8 @@ API void mm_sampler_envelope(int t, float attack, float decay, float sustain, fl
     WITH_TRACK(t, tr->sampler.setEnvelope(attack, decay, sustain, release));
 }
 API void mm_sampler_choke(int t, int on) { WITH_TRACK(t, tr->sampler.setChoke(on != 0)); }
-// Timeline clips on an audio track, by a key the player picks.
+// Timeline clips on an audio track, by a key the player picks. fromFrame may
+// lie before 0, for a clip that starts partway through the block.
 API void mm_clip_play(int t, int key, int sample, int fromFrame, float gainDb) {
     WITH_TRACK(t, {
         wake(*tr);
@@ -511,6 +515,14 @@ static void renderTrack(int index, int n) {
             memcpy(tr2, mono, n * sizeof(float));
         }
     }
+    // A microphone or instrument being listened to through this track's effects.
+    if (!tr.bus && tr.hasInput) {
+        sourceIdle = false;
+        for (int i = 0; i < n; i++) { tl[i] += tr.inL[i]; tr2[i] += tr.inR[i]; }
+        memset(tr.inL, 0, sizeof tr.inL);
+        memset(tr.inR, 0, sizeof tr.inR);
+        tr.hasInput = false;
+    }
 
     const int tail = runChain(tr, n);
     memcpy(tr.keyL, tl, n * sizeof(float));
@@ -632,6 +644,20 @@ static void renderBlock(float* outL, float* outR, int n) {
     }
     meters[0] = peakL;
     meters[1] = peakR;
+}
+
+// A live input for a track: write up to a block (128 frames) into the buffer,
+// left then right, then hand them to the track before rendering that block.
+// They go through its effects, fader and sends.
+static float inputBuffer[2 * kBlock];
+API float* mm_input_buffer() { return inputBuffer; }
+API void mm_input(int track, int frames) {
+    if (track < 0 || track >= kTracks || tracks[track].bus) return;
+    start();
+    Track& tr = tracks[track];
+    if (frames > kBlock) frames = kBlock;
+    for (int i = 0; i < frames; i++) { tr.inL[i] += inputBuffer[i]; tr.inR[i] += inputBuffer[kBlock + i]; }
+    if (!tr.hasInput) { tr.hasInput = true; wake(tr); }
 }
 
 // Renders frames (at most 1024) into mm_left and mm_right; returns the peak

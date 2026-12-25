@@ -182,7 +182,7 @@ void Sampler::clipPlay(int key, int sample, int from, float gain) {
     v->sample = sample;
     v->start = 0;
     v->end = s->frames;
-    v->pos = from < 0 ? 0 : from;
+    v->pos = from;             // before 0: silence until it starts, partway through a block
     v->ratio = 1;
     v->gain = gain;
     // From the very start the sample's own beginning is kept as recorded.

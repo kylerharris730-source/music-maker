@@ -4,6 +4,7 @@
 // name says everything it was made from, so a clip finds the version it needs
 // and clips that need the same one share it.
 import { beatAfter, secondsBetween, tempoWithin, type TempoPoint, type Timed } from '../song/tempo.ts';
+import { clipParts } from '../song/takes.ts';
 import { clipBeatToTime, clipTimeToBeat, isStretched, isWarped, type AudioClip, type SampleInfo, type Song } from '../song/model.ts';
 
 const rate = 44100;
@@ -86,9 +87,11 @@ export function songWarps(song: Song): Map<string, WarpPlan> {
     if (t.kind !== 'audio') continue;
     for (const r of t.regions) {
       if (!r.audio || !isWarped(r.audio)) continue;
-      const info = song.samples.find(s => s.id === r.audio!.sample);
-      const plan = info && warpPlan(song, r.audio, info, r);
-      if (plan) out.set(warpName(plan), plan);
+      for (const p of clipParts(song, r)) {
+        const info = song.samples.find(s => s.id === p.audio.sample);
+        const plan = info && warpPlan(song, p.audio, info, p);
+        if (plan) out.set(warpName(plan), plan);
+      }
     }
   }
   return out;

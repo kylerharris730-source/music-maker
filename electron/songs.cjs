@@ -48,6 +48,11 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
+function partOf(id, file) {
+  if (!/^[^\\/:*?"<>|]+\.wav$/i.test(String(file))) throw new Error('Bad sample file name');
+  return path.join(folderOf(id), 'samples', `${file}.part`);
+}
+
 const handlers = {
   list() {
     fs.mkdirSync(base(), { recursive: true });
@@ -181,6 +186,63 @@ const handlers = {
   readSample(id, file) {
     if (!/^[^\\/:*?"<>|]+\.wav$/i.test(String(file))) throw new Error('Bad sample file name');
     return new Uint8Array(fs.readFileSync(path.join(folderOf(id), 'samples', file)));
+  },
+  // A recording, written as it is made: <name>.wav.part grows in samples/ and
+  // becomes <name>.wav when it is over. One left behind by a crash is still
+  // there next time (recoverParts).
+  partStart(id, file, header) {
+    const p = partOf(id, file);
+    if (!(header instanceof Uint8Array) || header.length !== 44) throw new Error('Bad recording');
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, header);
+  },
+  // Where in the song it is being made, for finding its place after a crash.
+  partPlace(id, file, place) { fs.writeFileSync(`${partOf(id, file)}.json`, String(place)); },
+  partAppend(id, file, bytes) {
+    const p = partOf(id, file);
+    if (!(bytes instanceof Uint8Array)) throw new Error('Bad recording');
+    if (!fs.existsSync(p)) throw new Error('That recording is not being written');
+    fs.appendFileSync(p, bytes);
+  },
+  partFinish(id, file, header) {
+    const p = partOf(id, file);
+    if (!(header instanceof Uint8Array) || header.length !== 44) throw new Error('Bad recording');
+    const f = fs.openSync(p, 'r+');
+    try { fs.writeSync(f, header, 0, 44, 0); fs.fsyncSync(f); } finally { fs.closeSync(f); }
+    fs.renameSync(p, p.slice(0, -'.part'.length));
+    fs.rmSync(`${p}.json`, { force: true });
+  },
+  partDrop(id, file) { for (const end of ['', '.json']) fs.rmSync(partOf(id, file) + end, { force: true }); },
+  // Finishes recordings a crash cut short, and returns their file names and places. Empty ones go.
+  recoverParts(id) {
+    const dir = path.join(folderOf(id), 'samples');
+    let list;
+    try { list = fs.readdirSync(dir).filter(f => /\.wav\.part$/i.test(f)); } catch { return []; }
+    const out = [];
+    for (const name of list) {
+      const p = path.join(dir, name), stat = fs.statSync(p);
+      if (Date.now() - stat.mtimeMs < 1500) continue;      // still being written
+      const f = fs.openSync(p, 'r+');
+      let whole = 0;
+      try {
+        const head = Buffer.alloc(44);
+        if (fs.readSync(f, head, 0, 44, 0) === 44 && head.toString('latin1', 0, 4) === 'RIFF') {
+          const frame = Math.max(1, head.readUInt16LE(32));
+          whole = Math.floor((stat.size - 44) / frame) * frame;
+          head.writeUInt32LE(36 + whole, 4);
+          head.writeUInt32LE(whole, 40);
+          fs.writeSync(f, head, 0, 44, 0);
+          if (whole > 0) fs.ftruncateSync(f, 44 + whole);
+        }
+      } finally { fs.closeSync(f); }
+      let place = null;
+      try { place = fs.readFileSync(`${p}.json`, 'utf8'); } catch { /* it crashed before that was written */ }
+      fs.rmSync(`${p}.json`, { force: true });
+      if (whole <= 0) { fs.rmSync(p, { force: true }); continue; }
+      fs.renameSync(p, p.slice(0, -'.part'.length));
+      out.push({ file: name.slice(0, -'.part'.length), place });
+    }
+    return out;
   },
   // An audio file anywhere on disk, for importing (by Claude, given a path).
   readAudio(file) {

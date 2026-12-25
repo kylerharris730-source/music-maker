@@ -6,7 +6,9 @@ import { compileSong } from './audio/compile.ts';
 import { kitPart, type DrumParam } from './audio/drums.ts';
 import { masterParams, masterValue } from './audio/params.ts';
 import { isInstrumentKey, setKitInfo } from './audio/instrument.ts';
-import { stretchAdvance, type TempoStretches } from './song/tempo.ts';
+import { beatFrom, type Anchor } from './audio/anchors.ts';
+import { audioSetting, latencyHints } from './audio/settings.ts';
+import type { Hush } from './audio/compile.ts';
 import type { OutputEvent } from './audio/player.ts';
 import { mixSetup, paramCount, type ChannelSetup } from './audio/mixsetup.ts';
 import { engineParamId, mixParams, slotParams } from './audio/params.ts';
@@ -30,9 +32,9 @@ export interface Meter {
   reductions: Map<number, number>;   // each track's compression, dB
   scope?: Float32Array;              // the analysed track's last 4096 samples, when one is
 }
-// A beat the engine played at a frame. The song goes on from there at `tempos`,
-// or, through a count-in (null), at the one tempo.
-export interface Anchor { frame: number; beat: number; tempo: number; tempos: TempoStretches | null; playing: boolean }
+// A live input one track listens to: which open input, and which of its channels go left and right.
+export interface Monitor { trackId: number; input: number; left: number; right: number }
+export const maxInputs = 4;      // devices open at once
 
 interface Sent {
   kind: string; patch: string; engine: string; ops: number; mono: boolean; glide: number; bendRange: number;
@@ -108,6 +110,10 @@ export class Engine {
   private sampleSlots = new Map<string, number>();  // sample file -> engine sample slot
   private samplesSent = 0;                          // grows each time a sample reaches the engine
   private anchors: Anchor[] = [];
+  private log: Anchor[] | null = null;              // every anchor since logging began, for a recording
+  private hush: Hush[] = [];
+  private monitored = '';
+  outputProblem: string | null = null;              // the chosen output could not be used
   private noteTimes = new Map<number, number>();
   private outs = new Map<number, boolean>();       // track id with a MIDI output -> it sounds here too
   private nextId = 1;
@@ -134,17 +140,48 @@ export class Engine {
     // The engine, its envelopes and the reference tests all run at 44.1 kHz.
     // latencyHint 0 asks for the smallest buffer the device allows: about
     // 19 ms key to speaker on Windows here, against 50 ms with 'interactive'.
-    const context = new AudioContext({ sampleRate: 44100, latencyHint: 0 });
+    // Audio settings can ask for a larger one.
+    const context = new AudioContext({ sampleRate: 44100, latencyHint: latencyHints[audioSetting.buffer] });
     const [module] = await Promise.all([
       WebAssembly.compileStreaming(fetch('engine.wasm')),
       context.audioWorklet.addModule(workletUrl),
     ]);
     const node = new AudioWorkletNode(context, 'fm-synth', {
-      numberOfInputs: 0, outputChannelCount: [2], processorOptions: { module },
+      numberOfInputs: maxInputs, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { module },
     });
     node.connect(context.destination);
-    return new Engine(context, node, new EngineInfo(module), module);
+    const engine = new Engine(context, node, new EngineInfo(module), module);
+    if (audioSetting.output) await engine.setOutput(audioSetting.output);
+    return engine;
   }
+
+  // Plays through the output with this name; '' for the one Windows uses.
+  async setOutput(name: string) {
+    this.outputProblem = null;
+    try {
+      const list = name ? (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput') : [];
+      const id = name ? list.find(d => d.label === name && d.deviceId !== 'default' && d.deviceId !== 'communications')?.deviceId : '';
+      if (id === undefined) throw new Error('it is not connected');
+      await (this.context as unknown as { setSinkId(id: string): Promise<void> }).setSinkId(id);
+    } catch (err) { this.outputProblem = `Playing through the usual output, not “${name}”: ${(err as Error).message}`; }
+  }
+
+  // An open input into one of the engine's, for monitoring.
+  plug(source: AudioNode, input: number) { source.connect(this.node, 0, input); }
+  unplug(source: AudioNode, input: number) { try { source.disconnect(this.node, 0, input); } catch { /* it was not connected */ } }
+  // The tracks that let you hear their input, through their effects.
+  setMonitors(list: Monitor[]) {
+    const out = list.map(m => ({ slot: this.slotOf(m.trackId), input: m.input, left: m.left, right: m.right })).filter(m => m.slot >= 0);
+    const key = JSON.stringify(out);
+    if (key !== this.monitored) { this.monitored = key; this.send({ type: 'monitors', list: out }); }
+  }
+
+  // What audio tracks leave out while they are recorded over.
+  setHush(song: Song, list: Hush[]) { this.hush = list; this.sync(song); }
+
+  // Keeps every anchor from now on (and the one that holds now), to place a recording by.
+  keepAnchors() { this.log = this.anchors.slice(-1); }
+  takeAnchors(): Anchor[] { return this.log ?? []; }
 
   private send(m: object) { this.node.port.postMessage(m); }
   // The analyser listens to one track after its effects ('master': the mix), or nothing.
@@ -184,10 +221,10 @@ export class Engine {
       if (v !== this.masterSent[id]) { this.masterSent[id] = v; this.send({ type: 'master', id, value: v }); }
     });
 
-    const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent, song.tempoMap, song.signatures, song.automation];
+    const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent, song.tempoMap, song.signatures, song.automation, this.hush];
     if (inputs.some((x, i) => x !== this.compiledFrom[i])) {
       this.compiledFrom = inputs;
-      this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id), file => this.sampleSlots.get(file) ?? -1) });
+      this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id), file => this.sampleSlots.get(file) ?? -1, this.hush) });
     }
   }
 
@@ -399,10 +436,7 @@ export class Engine {
     for (const x of playing) if (x.frame <= frame) a = x;
     return this.beatFrom(a, frame);
   }
-  private beatFrom(a: Anchor, frame: number): number {
-    const seconds = (frame - a.frame) / this.context.sampleRate;
-    return a.tempos && seconds > 0 ? stretchAdvance(a.tempos, a.beat, seconds) : a.beat + seconds * a.tempo / 60;
-  }
+  private beatFrom(a: Anchor, frame: number): number { return beatFrom(a, frame, this.context.sampleRate); }
 
   get delay(): number | null {
     if (!this.delays.length) return null;
@@ -420,6 +454,7 @@ export class Engine {
     } else if (m.type === 'transport') {
       const a: Anchor = { frame: m.frame, beat: m.beat, tempo: m.tempo, tempos: m.tempos, playing: m.playing };
       this.anchors.push(a);
+      this.log?.push(a);
       if (this.anchors.length > 8) this.anchors.shift();
       this.onTransport(a);
     } else if (m.type === 'output') {

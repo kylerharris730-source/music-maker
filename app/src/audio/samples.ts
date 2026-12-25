@@ -2,6 +2,7 @@
 // file, keyed by file name (file names carry a random tag, so two songs never
 // share one by accident). Also what a sampler track asks of the engine.
 import { decodeWav, encodeWav } from './wav.ts';
+import { clipParts } from '../song/takes.ts';
 import { padCount, padNote, samplerSamples, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
 
 export const sampleRate = 44100;
@@ -68,7 +69,7 @@ export function usedSamples(song: Song): SampleInfo[] {
   const ids = new Set<number>();
   for (const t of song.tracks) {
     if (t.kind === 'sampler' && t.sampler) for (const id of samplerSamples(t.sampler)) ids.add(id);
-    if (t.kind === 'audio') for (const r of t.regions) if (r.audio) ids.add(r.audio.sample);
+    if (t.kind === 'audio') for (const r of t.regions) if (r.audio) for (const p of clipParts(song, r)) ids.add(p.audio.sample);
   }
   return song.samples.filter(s => ids.has(s.id));
 }
@@ -90,7 +91,8 @@ export function sampleFileName(name: string): string {
   return `${base}-${tag}.wav`;
 }
 
-export function wavBytes(a: SampleAudio): Uint8Array { return encodeWav(a.channels, sampleRate, 16); }
+// bits: 32 is floating point, which keeps peaks over full scale.
+export function wavBytes(a: SampleAudio, bits: 16 | 24 | 32 = 16): Uint8Array { return encodeWav(a.channels, sampleRate, bits); }
 
 // Reads a stored sample. Files we write are already 44.1 kHz; anything else is
 // resampled (linear: only for hand-placed files).
