@@ -48,7 +48,7 @@ jobs:
             echo "The tag $GITHUB_REF_NAME does not match package.json's version $v"; exit 1
           fi
           node scripts/release-notes.mjs "$v" > notes.md
-          files=("release/Music-Maker-Setup-$v.exe" "release/Music-Maker-Setup-$v.exe.blockmap" "release/Music-Maker-$v-portable.exe" "release/latest.yml")
+          files=("release/Music-Maker-Setup-$v.exe" "release/Music-Maker-Setup-$v.exe.blockmap" "release/Music-Maker-$v-portable.exe" "release/latest.yml" "build/mcpb/Music-Maker.mcpb")
           ls -l "${files[@]}"
           if gh release view "v$v" > /dev/null 2>&1; then
             gh release upload "v$v" "${files[@]}" --clobber

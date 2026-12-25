@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "npm run build && electron .",
-    "build": "node scripts/build-engine.mjs && node scripts/build-library.mjs && vite build",
+    "build": "node scripts/build-engine.mjs && node scripts/build-library.mjs && vite build && npm run mcpb",
+    "mcpb": "node scripts/build-mcpb.mjs",
     "dev": "vite",
     "check": "tsc -p tsconfig.json",
     "references": "node scripts/fetch-references.mjs",
@@ -16,9 +17,11 @@
     "test": "npm run check && npm run test:app && npm run test:engine",
     "shortcut": "npm run build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-shortcut.ps1",
     "icon": "py -3 -I scripts/make-icon.py electron",
-    "dist": "npm run build && electron-builder --win --publish never"
+    "dist": "npm run build && electron-builder --win --publish never",
+    "test:dist": "node scripts/test-dist.mjs"
   },
   "devDependencies": {
+    "@anthropic-ai/mcpb": "^2.1.2",
     "@types/node": "^24.19.5",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
@@ -44,6 +47,19 @@
       "dist/**",
       "electron/**",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "mcp",
+        "to": "mcp",
+        "filter": [
+          "*.mjs"
+        ]
+      },
+      {
+        "from": "build/mcpb/Music-Maker.mcpb",
+        "to": "Music-Maker.mcpb"
+      }
     ],
     "win": {
       "target": [

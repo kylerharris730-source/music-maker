@@ -1,6 +1,7 @@
 // The Claude interface's door into the app. A local HTTP port (127.0.0.1 only)
 // takes tool calls from the MCP server (mcp/server.mjs) and hands them to the
-// page, which runs them against the open song (app/src/claude/bridge.ts).
+// page, which runs them against the open song (app/src/claude/bridge.ts). It
+// also gives this version's list of tools, for a server from an older version.
 //
 // The port and a random token are written to <userData>/claude-bridge.json
 // each time the app starts; a call without the token is refused. The file is
@@ -10,6 +11,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { serverFolder } = require('./connect.cjs');
 
 const bridgeFile = () => path.join(app.getPath('userData'), 'claude-bridge.json');
 
@@ -56,8 +59,13 @@ function startClaudeBridge(getWindow) {
   });
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    if (req.method !== 'POST' || req.url !== '/call') return send(404, { ok: false, error: 'Not found' });
+    const wantsTools = req.method === 'GET' && req.url === '/tools';
+    if (!wantsTools && (req.method !== 'POST' || req.url !== '/call')) return send(404, { ok: false, error: 'Not found' });
     if (req.headers.authorization !== `Bearer ${token}`) return send(403, { ok: false, error: 'Bad token' });
+    if (wantsTools) {
+      try { return send(200, { ok: true, tools: (await import(pathToFileURL(path.join(serverFolder, 'tools.mjs')).href)).tools }); }
+      catch (err) { return send(500, { ok: false, error: err.message }); }
+    }
     let body = '';
     for await (const chunk of req) {
       body += chunk;

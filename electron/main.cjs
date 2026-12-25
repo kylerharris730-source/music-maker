@@ -7,6 +7,7 @@ const { registerSongFiles } = require('./songs.cjs');
 const { registerGameFiles } = require('./game.cjs');
 const { startClaudeBridge } = require('./claude.cjs');
 const { registerUpdates } = require('./updater.cjs');
+const { registerConnect } = require('./connect.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -138,6 +139,124 @@ const smokeScripts = {
     mm.state.stop();
     return { seconds, dropouts, title: mm.state.song.title, tracks: mm.state.song.tracks.map(t => t.name), undo: mm.state.history.undoLabel };
   })()`,
+  // Records with the app's own output coming back in as its microphone, so
+  // where each recording lands can be checked against what it recorded.
+  record: `(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    for (let i = 0; i < 200 && !(window.musicMaker && window.musicMaker.session.id); i++) await sleep(50);
+    const mm = window.musicMaker;
+    if (!mm) return { error: document.body.innerText };
+    const st = mm.state, rec = mm.recorder, ctx = mm.engine.context;
+    const until = async (what, f, ms = 20000) => { const t = performance.now(); while (!f()) { if (performance.now() - t > ms) throw new Error('waited too long for ' + what); await sleep(10); } };
+    const out = {};
+    // First what Chromium offers as a microphone: its made-up one, which beeps.
+    const vox = st.do({ type: 'addTrack', kind: 'audio', sound: { name: 'Audio', source: 'audio', patch: '', engine: 'clean', trimDb: 0 }, name: 'Vox' });
+    st.selectTrack(vox);
+    st.toggleArm(vox);
+    let level = 0;
+    for (let i = 0; i < 40 && !level; i++) { await sleep(100); level = st.inputs.level(st.selectedTrack); }
+    out.beep = level;
+    // Heard through the track, with the song stopped, and not once that is off.
+    let heard = 0;
+    const listen = async ms => { heard = 0; const t0 = performance.now(), meter = mm.engine.onMeter; mm.engine.onMeter = m => { heard = Math.max(heard, m.tracks.get(vox) || 0); meter(m); }; while (performance.now() - t0 < ms) await sleep(20); mm.engine.onMeter = meter; return heard; };
+    st.do({ type: 'updateTrack', id: vox, props: { input: { monitor: true } } });
+    out.monitored = await listen(1500);
+    st.do({ type: 'updateTrack', id: vox, props: { input: null } });
+    await sleep(1000);
+    out.unmonitored = await listen(1200);
+    st.toggleArm(vox);
+    // Then the loop back.
+    const dest = ctx.createMediaStreamDestination(), connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (to, ...rest) { if (to === ctx.destination) connect.call(this, dest); return connect.call(this, to, ...rest); };
+    connect.call(mm.engine.node, dest);
+    navigator.mediaDevices.getUserMedia = async () => dest.stream.clone();
+    document.querySelector('[aria-label="Audio settings"]').click();
+    const dialog = document.querySelector('dialog.audio-settings');
+    [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Measure').click();
+    await until('the measurement', () => /^(Measured|Could not)/.test(dialog.querySelector('.audio-status').textContent));
+    out.measured = dialog.querySelector('.audio-status').textContent;
+    dialog.close();
+    // Rim shots on every beat, recorded on two tracks at once.
+    const drums = st.do({ type: 'addTrack', kind: 'drums', sound: { name: '808', source: 'drums', patch: '', engine: 'clean', trimDb: 0 }, name: 'Drums' });
+    const region = st.do({ type: 'addRegion', trackId: drums, region: { start: 0, length: 32 } });
+    st.do({ type: 'addNotes', regionId: region, notes: Array.from({ length: 32 }, (_, i) => ({ pitch: 37, start: i, length: 0.25, velocity: 110 })) });
+    const two = st.do({ type: 'addTrack', kind: 'audio', sound: { name: 'Audio', source: 'audio', patch: '', engine: 'clean', trimDb: 0 }, name: 'Second' });
+    st.do({ type: 'setSong', tempo: 137, countIn: true });
+    st.do({ type: 'setLoop', on: false });
+    // How far each hit in a clip is from its beat, milliseconds.
+    const offs = trackId => {
+      const track = st.song.tracks.find(t => t.id === trackId), list = [];
+      for (const r of track.regions) for (const p of mm.clipParts(st.song, r)) {
+        const file = st.song.samples.find(s => s.id === p.audio.sample).file, x = mm.samples.get(file).channels[0];
+        const perBeat = 60 / st.song.tempo * 44100;
+        for (let b = Math.ceil(p.start - 1e-6); b < p.start + p.length - 0.2; b++) {
+          const at = Math.round(p.audio.offset * 44100 + (b - p.start) * perBeat);
+          let top = 0;
+          for (let i = Math.max(0, at - 2000); i < at + 4000; i++) top = Math.max(top, Math.abs(x[i] || 0));
+          let i = Math.max(0, at - 2000);
+          while (i < at + 4000 && Math.abs(x[i] || 0) < top * 0.1) i++;
+          list.push(top < 0.001 ? null : +((i - at) / 44.1).toFixed(2));
+        }
+      }
+      return list;
+    };
+    const shape = id => st.song.tracks.find(t => t.id === id).regions.map(r => ({ start: +r.start.toFixed(3), length: +r.length.toFixed(3), takes: r.audio.takes ? r.audio.takes.length : 1 }));
+    const undos = () => st.history.undoLabel;
+    st.toggleArm(vox); st.toggleArm(two);
+    st.setPlayhead(4);
+    st.record();
+    await until('beat 9', () => st.recording && st.playhead > 9);
+    st.record();
+    await until('the end', () => !st.recording && !rec.finishing);
+    out.first = { clips: [shape(vox), shape(two)], offs: offs(vox), undo: undos(), playing: mm.engine.playing };
+    // Round the loop.
+    st.toggleArm(two);
+    st.do({ type: 'setLoop', on: true, start: 12, end: 16 });
+    st.do({ type: 'setSong', countIn: false });
+    st.setPlayhead(12);
+    st.record();
+    await until('three times round', () => rec.audio.length && st.playhead > 14);
+    for (let k = 0; k < 2; k++) { await until('the turn', () => st.playhead < 13); await until('halfway', () => st.playhead > 14); }
+    st.record();
+    await until('the end', () => !st.recording && !rec.finishing);
+    out.loop = { clips: shape(vox), offs: offs(vox) };
+    // Punched into the first clip while the song plays on.
+    st.do({ type: 'setLoop', on: false, start: 6, end: 8 });
+    st.do({ type: 'setSong', punch: true });
+    st.setPlayhead(4);
+    st.record();
+    await until('the punch out', () => rec.finishing);
+    await until('the end', () => !st.recording && !rec.finishing);
+    out.punch = { clips: shape(vox), offs: offs(vox), playing: mm.engine.playing, heard: mm.clipParts(st.song, st.song.tracks.find(t => t.id === vox).regions[0]).map(p => [+p.start.toFixed(3), +(p.start + p.length).toFixed(3)]) };
+    st.stop();
+    st.toggleArm(vox);
+    out.inputsOpen = st.inputs.micOf(st.selectedTrack) !== null;
+    out.id = mm.session.id;
+    await mm.session.flush();
+    // And one the app never gets to finish.
+    if (${JSON.stringify(process.env.MUSIC_MAKER_SMOKE_CRASH || '')}) {
+      st.do({ type: 'setSong', punch: false });
+      await mm.session.flush();
+      st.setPlayhead(20);
+      st.toggleArm(vox);
+      st.record();
+      await until('two beats', () => st.recording && st.playhead > 22);
+      out.crash = true;
+    }
+    return out;
+  })()`,
+  // After a crash: the recording that was being made is back in the song.
+  recovered: `(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    for (let i = 0; i < 200 && !(window.musicMaker && window.musicMaker.session.id); i++) await sleep(50);
+    const mm = window.musicMaker;
+    if (!mm) return { error: document.body.innerText };
+    const find = () => mm.state.song.samples.find(s => s.name === 'Recovered take');
+    for (let i = 0; i < 100 && !find(); i++) await sleep(50);
+    const s = find(), audio = s && mm.samples.get(s.file);
+    const at = mm.state.song.tracks.flatMap(t => t.regions.filter(r => s && r.audio && (r.audio.sample === s.id || (r.audio.takes || []).some(k => k.sample === s.id))).map(r => ({ track: t.name, start: r.start, length: r.length })));
+    return { seconds: s ? s.frames / 44100 : 0, peak: audio ? audio.channels[0].reduce((a, v) => Math.max(a, Math.abs(v)), 0) : 0, at };
+  })()`,
   read: `(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     for (let i = 0; i < 200 && !(window.musicMaker && window.musicMaker.session.id); i++) await sleep(50);
@@ -153,6 +272,7 @@ function smokeTest(win, mode) {
     try {
       const result = await win.webContents.executeJavaScript(smokeScripts[mode]);
       console.log('SMOKE ' + JSON.stringify(result));
+      if (result.crash) process.kill(process.pid);     // as a crash would: nothing gets to clean up
       win.close();     // through the save-before-close handshake
     } catch (err) {
       console.log('smoke test failed:', err);
@@ -179,10 +299,12 @@ app.whenReady().then(() => {
     const types = details?.mediaTypes ?? (details?.mediaType ? [details.mediaType] : []);
     return types.length > 0 && types.every(t => t === 'audio');
   };
+  // Choosing which speakers to play through.
+  const speakers = permission => permission === 'speaker-selection';
   session.defaultSession.setPermissionRequestHandler((_wc, permission, done, details) =>
-    done(midi(permission) || (permission === 'media' && micOnly(details))));
+    done(midi(permission) || speakers(permission) || (permission === 'media' && micOnly(details))));
   session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) =>
-    midi(permission) || (permission === 'media' && micOnly(details)));
+    midi(permission) || speakers(permission) || (permission === 'media' && micOnly(details)));
   registerSongFiles();
   registerGameFiles();
   registerUpdates({ beforeInstall: async () => {
@@ -190,6 +312,7 @@ app.whenReady().then(() => {
     if (!ok && !await goAheadUnsaved(mainWindow, error, 'Install anyway', 'Cancel the update')) throw new Error('Update cancelled: the song could not be saved');
     installing = true;
   } });
+  registerConnect();
   createWindow();
   startClaudeBridge(() => mainWindow);
 });

@@ -1,0 +1,20 @@
+{
+  "manifest_version": "0.3",
+  "name": "music-maker",
+  "display_name": "Music Maker",
+  "version": "0.0.0",
+  "description": "Write and edit the song open in Music Maker: notes, sounds, drums, samples, effects and the mix.",
+  "long_description": "Lets Claude work on the song open in Music Maker, a free music studio for Windows. Ask for a part, a new sound or a better mix in plain words and watch it happen; every change is one undo step.\n\nMusic Maker must be installed and open while you chat. The extension talks only to Music Maker, on this computer.",
+  "author": { "name": "Kyler", "url": "https://github.com/kylerharris730-source" },
+  "repository": { "type": "git", "url": "https://github.com/kylerharris730-source/music-maker.git" },
+  "homepage": "https://github.com/kylerharris730-source/music-maker",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/index.mjs"], "env": {} }
+  },
+  "tools_generated": true,
+  "keywords": ["music", "daw", "composing", "midi", "synth"],
+  "compatibility": { "platforms": ["win32"], "runtimes": { "node": ">=18.0.0" } }
+}

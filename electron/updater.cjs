@@ -135,4 +135,4 @@ async function download() {
   return state;
 }
 
-module.exports = { registerUpdates, newer };
+module.exports = { registerUpdates, newer, kind };

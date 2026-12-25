@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('songFiles', {
   rename: call('rename'), backup: call('backup'), remove: call('remove'), reveal: call('reveal'),
   openFolder: call('openFolder'),
   writeSample: call('writeSample'), readSample: call('readSample'), readAudio: call('readAudio'), listAudio: call('listAudio'),
+  partStart: call('partStart'), partPlace: call('partPlace'), partAppend: call('partAppend'), partFinish: call('partFinish'), partDrop: call('partDrop'), recoverParts: call('recoverParts'),
   saveVersion: call('saveVersion'), versions: call('versions'), readVersion: call('readVersion'), copy: call('copy'),
   chooseAudio: call('chooseAudio'), chooseFolder: call('chooseFolder'),
   saveKit: call('saveKit'), listKits: call('listKits'), readKit: call('readKit'), revealKits: call('revealKits'),
@@ -34,6 +35,13 @@ contextBridge.exposeInMainWorld('claudeBridge', {
       ipcRenderer.send('claude:result', { id: m.id, ok: false, error: err && err.message ? err.message : String(err) });
     }
   }); ipcRenderer.send('claude:ready'); },
+});
+
+// What an AI app needs to reach this one (connect.cjs).
+contextBridge.exposeInMainWorld('aiConnection', {
+  get: () => ipcRenderer.sendSync('connect:get'),
+  copy: (text) => ipcRenderer.invoke('connect:copy', text),
+  showExtension: () => ipcRenderer.invoke('connect:showExtension'),
 });
 
 // Updates from GitHub (updater.cjs).

@@ -4,10 +4,14 @@
 // passes each tool call to the app's local port, whose address and token the
 // app writes to %APPDATA%\music-maker\claude-bridge.json when it starts.
 //
-//   claude mcp add music-maker -- node C:\path\to\music\mcp\server.mjs
-// or the project's .mcp.json, which does the same for sessions in this folder.
+// It reaches AI apps three ways, the first two with no Node.js to install:
+//   - Music-Maker.mcpb, an extension for the Claude desktop app, which has its
+//     own Node (scripts/build-mcpb.mjs);
+//   - the installed app's own exe run as Node with ELECTRON_RUN_AS_NODE=1, on the
+//     copy in its resources\mcp folder. Connect AI in the app shows the values;
+//   - the project's .mcp.json, for Claude Code sessions in this folder.
 //
-// No dependencies: Node 18 or later.
+// No dependencies: Node 18 or later. index.mjs starts it.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -17,7 +21,9 @@ import { tools } from './tools.mjs';
 
 export function bridgeFile() {
   if (process.env.MUSIC_MAKER_BRIDGE) return process.env.MUSIC_MAKER_BRIDGE;
-  const appData = process.env.APPDATA ?? join(homedir(), process.platform === 'darwin' ? 'Library/Application Support' : '.config');
+  // Some AI apps start their servers without APPDATA in the environment.
+  const folder = { win32: 'AppData/Roaming', darwin: 'Library/Application Support' }[process.platform] ?? '.config';
+  const appData = process.env.APPDATA || join(homedir(), folder);
   return join(appData, 'music-maker', 'claude-bridge.json');
 }
 
@@ -25,7 +31,7 @@ export function bridgeFile() {
 export async function callApp(tool, args) {
   let bridge;
   try { bridge = JSON.parse(readFileSync(bridgeFile(), 'utf8')); } catch {
-    throw new Error('Music Maker is not running: open it (the desktop shortcut, or npm start in the music folder), then try again.');
+    throw new Error('Music Maker is not running: open it, then try again.');
   }
   let res;
   try {
@@ -39,6 +45,18 @@ export async function callApp(tool, args) {
   const body = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!body.ok) throw new Error(body.error);
   return body.result;
+}
+
+// The running app's own list of tools, which may be newer than this copy: the
+// Claude extension stays as it was installed while the app updates itself.
+async function currentTools() {
+  try {
+    const bridge = JSON.parse(readFileSync(bridgeFile(), 'utf8'));
+    const res = await fetch(`http://127.0.0.1:${bridge.port}/tools`, { headers: { authorization: `Bearer ${bridge.token}` }, signal: AbortSignal.timeout(2000) });
+    const list = (await res.json()).tools;
+    if (Array.isArray(list) && list.length) return list;
+  } catch { /* not open, or an older app */ }
+  return tools;
 }
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
@@ -64,10 +82,11 @@ async function handle(msg) {
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools });
+      return reply({ tools: await currentTools() });
     case 'tools/call': {
       const name = params?.name;
-      if (!tools.some(t => t.name === name)) return fail(-32602, `Unknown tool ${name}`);
+      const known = list => list.some(t => t.name === name);
+      if (!known(tools) && !known(await currentTools())) return fail(-32602, `Unknown tool ${name}`);
       try {
         const result = await callApp(name, params?.arguments ?? {});
         if (name === 'listen') {
@@ -89,7 +108,7 @@ async function handle(msg) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export function serve() {
   const lines = createInterface({ input: process.stdin });
   lines.on('line', line => {
     if (!line.trim()) return;
@@ -98,3 +117,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     void handle(msg);
   });
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) serve();
