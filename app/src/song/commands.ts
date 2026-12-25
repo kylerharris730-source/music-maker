@@ -5,9 +5,10 @@ import {
   maxTempo, maxTracks, minTempo, newSampler, padCount, playedVelocity, samplerSamples, quantized, regionEnd, tidyFolders,
   type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationLane, type AutomationPoint, type Control, type ControlKind, type Groove, type Marker, type MidiOut, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
-  type Send, type Section, type TempoPoint, routingProblem, drumSound, samplerSound,
+  type Send, type Section, type Take, type TempoPoint, type TrackInput, routingProblem, drumSound, samplerSound, isStretched,
 } from './model.ts';
-import { barRound } from './tempo.ts';
+import { barRound, beatAfter, secondsBetween } from './tempo.ts';
+import { clipSamples, clipWindow, compWith, overlapOf, plainIfOne, tidyComp, withTakes, withoutTake } from './takes.ts';
 import { liftLanes, rebuild, replaceLanes, setOptional, tidySignatures, type LaneClip, type Slice as TimeSlice } from './timeedit.ts';
 import { isInstrumentKey } from '../audio/instrument.ts';
 import { canAutomate, chainOf, classicChain, clampParam, instanceType, masterSpec, maxChain, maxSends, trackSpec } from '../audio/params.ts';
@@ -18,6 +19,7 @@ export type TrackProps = Partial<Pick<Track, 'name' | 'volumeDb' | 'pan' | 'mute
   folder?: number | null;   // into a folder (to the end of its tracks), or out of it with null
   color?: string | null;    // "#rrggbb"; null: the usual one
   midiOut?: MidiOut | null;
+  input?: TrackInput | null;   // null: the usual input
 };
 export type RegionProps = Partial<Pick<Region, 'name' | 'start' | 'length' | 'loopLength'>> & { quantize?: Partial<Quantize>; trackId?: number; audio?: Partial<AudioClip>; color?: string | null };
 export type SectionProps = Partial<Omit<Section, 'id' | 'color'>> & { color?: string | null };
@@ -26,10 +28,12 @@ export interface RegionPlace { id: number; start: number; trackId?: number }
 export type SamplerValues = Partial<Omit<SamplerSettings, 'slices'>> & { slices?: Slice[] };
 // A value of null puts a setting back to its default.
 export type Settings = Record<string, number | null>;
+// One time through a recording: the song beat it starts at, and which part of the sample it is, in seconds.
+export interface Pass { beat: number; from: number; length: number }
 export type NoteChange = { id: number } & Partial<Omit<Note, 'id'>>;
 
 export type Command =
-  | { type: 'setSong'; title?: string; tempo?: number; timeSignature?: [number, number]; metronome?: boolean; countIn?: boolean }
+  | { type: 'setSong'; title?: string; tempo?: number; timeSignature?: [number, number]; metronome?: boolean; countIn?: boolean; punch?: boolean }
   | { type: 'setLoop'; on?: boolean; start?: number; end?: number }
   | { type: 'addMarker'; beat: number; name: string }
   | { type: 'updateMarker'; id: number; beat?: number; name?: string }
@@ -63,6 +67,12 @@ export type Command =
   | { type: 'mergeRegions'; ids: number[] }     // into one; one looped region: its repeats written out
   | { type: 'removeRegions'; ids: number[] }
   | { type: 'splitRegion'; id: number; beat: number }
+  // A recording, put on an audio track where it was played: as takes of the clips already there, and clips of its own elsewhere.
+  | { type: 'addTakes'; trackId: number; sample: number; passes: Pass[]; name?: string }
+  | { type: 'compTake'; id: number; take: number; from?: number; to?: number }   // hear this take, over these song beats or everywhere; 0: none
+  | { type: 'updateTake'; id: number; take: number; name: string }
+  | { type: 'removeTake'; id: number; take: number }
+  | { type: 'flattenTakes'; id: number; sample: number }                         // the clip plays this sample from its start instead
   | { type: 'addNotes'; regionId: number; notes: NoteInput[] }
   | { type: 'updateNotes'; regionId: number; changes: NoteChange[] }
   | { type: 'removeNotes'; regionId: number; ids: number[] }
@@ -150,6 +160,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       }
       if (cmd.metronome !== undefined) next.metronome = cmd.metronome;
       if (cmd.countIn !== undefined) next.countIn = cmd.countIn;
+      if (cmd.punch) next.punch = true; else if (cmd.punch !== undefined) delete next.punch;
       return { song: next };
     }
     case 'setLoop': {
@@ -313,7 +324,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         }
       }
       const midiOut = p.midiOut && { port: String(p.midiOut.port), channel: clamp(Math.round(finite(p.midiOut.channel, 'channel')), 1, 16), ...(p.midiOut.local ? { local: true } : {}) };
-      return mapTrack(song, cmd.id, t => withMidiOut(withColor<Track>({
+      const input = p.input && cleanInput(p.input);
+      return mapTrack(song, cmd.id, t => withInput(withMidiOut(withColor<Track>({
         ...t,
         ...(p.name !== undefined ? { name: p.name.trim() || t.name } : {}),
         ...(p.volumeDb !== undefined ? { volumeDb: clamp(finite(p.volumeDb, 'volume'), -60, 6) } : {}),
@@ -323,7 +335,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         ...(p.mono !== undefined ? { mono: p.mono } : {}),
         ...(p.glide !== undefined ? { glide: clamp(Math.round(p.glide), 0, 99) } : {}),
         ...(p.bendRange !== undefined ? { bendRange: clamp(Math.round(p.bendRange), 0, 24) } : {}),
-      }, p.color), midiOut));
+      }, p.color), midiOut), input));
     }
     case 'setTrackSound':
       return mapTrack(song, cmd.id, t => ({
@@ -367,7 +379,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         ...(p.length !== undefined ? { length: Math.max(minLength, finite(p.length, 'length')) } : {}),
         ...(p.loopLength !== undefined ? { loopLength: Math.max(minLength, finite(p.loopLength, 'loop length')) } : {}),
         ...(p.quantize !== undefined ? { quantize: cleanQuantize({ ...old.quantize, ...p.quantize }) } : {}),
-        ...(p.audio !== undefined && old.audio ? { audio: { ...old.audio, ...p.audio } } : {}),
+        ...(p.audio !== undefined && old.audio ? { audio: { ...(p.audio.sample !== undefined && !p.audio.takes ? { ...old.audio, takes: undefined, comp: undefined } : old.audio), ...p.audio } } : {}),
       };
       // Fades never run past the region, however it was resized.
       if (region.audio) { region.audio = cleanClip(song, region.audio, region.length); region.loopLength = region.length; }
@@ -443,6 +455,29 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return both(left, right);
     }
 
+    case 'addTakes': return addTakes(song, cmd.trackId, cmd.sample, cmd.passes, cmd.name);
+    case 'compTake': return mapClip(song, cmd.id, r => {
+      const c = r.audio!;
+      if (!c.takes) throw new CommandError('That clip has only one take');
+      if (cmd.take && !c.takes.some(t => t.id === cmd.take)) throw new CommandError(`No take ${cmd.take}`);
+      const time = (beat: number) => clipSourceTime(song, c, beat - r.start, r.start);
+      const [a, b] = clipWindow(song, r);
+      const from = cmd.from === undefined ? a : Math.max(a, time(finite(cmd.from, 'from'))), to = cmd.to === undefined ? b : Math.min(b, time(finite(cmd.to, 'to')));
+      // To an edge of the clip means past it too, so drawing the clip out shows more of the same take.
+      return to - from < 1e-6 ? c : { ...c, comp: compWith(c.comp!, cmd.take, from <= a + 1e-6 ? Math.min(from, ...c.takes.map(t => t.at)) : from, to >= b - 1e-6 ? Math.max(to, ...c.takes.map(t => t.at + t.length)) : to) };
+    });
+    case 'updateTake': return mapClip(song, cmd.id, r => ({ ...r.audio!, takes: r.audio!.takes?.map(t => t.id === cmd.take ? { ...t, name: cmd.name.trim().slice(0, 60) || t.name } : t) }));
+    case 'removeTake': return mapClip(song, cmd.id, r => {
+      const c = r.audio!;
+      if (!c.takes?.some(t => t.id === cmd.take)) throw new CommandError(`No take ${cmd.take}`);
+      if (c.takes.length < 2) throw new CommandError('A clip needs one take: delete the clip instead');
+      const next = withoutTake(c, cmd.take);
+      return plainIfOne(song, { ...r, audio: next });
+    });
+    case 'flattenTakes': return mapClip(song, cmd.id, r => {
+      const { gainDb, fadeIn, fadeOut } = r.audio!;
+      return { sample: sampleOf(song, cmd.sample).id, offset: 0, gainDb, fadeIn, fadeOut };
+    });
     case 'addNotes': {
       let nextId = song.nextId;
       const added = cmd.notes.map(n => cleanNote(n, nextId++));
@@ -594,7 +629,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return { song: { ...song, samples: song.samples.map(s => s.id === cmd.id ? { ...s, name: cmd.name.trim() || s.name } : s) } };
     }
     case 'removeSample': {
-      const used = song.tracks.some(t => (t.sampler && samplerSamples(t.sampler).includes(cmd.id)) || t.regions.some(r => r.audio?.sample === cmd.id));
+      const used = song.tracks.some(t => (t.sampler && samplerSamples(t.sampler).includes(cmd.id)) || t.regions.some(r => r.audio && clipSamples(r.audio).includes(cmd.id)));
       if (used) throw new CommandError('That sample is still used by a track');
       return { song: { ...song, samples: song.samples.filter(s => s.id !== cmd.id) } };
     }
@@ -635,23 +670,94 @@ function cleanClip(song: Song, a: Partial<AudioClip> & { sample: number }, lengt
   if (fadeIn + fadeOut > length) { const k = length / (fadeIn + fadeOut); fadeIn *= k; fadeOut *= k; }
   const bpm = a.bpm == null ? undefined : clamp(finite(a.bpm, 'bpm'), 20, 400);
   const pitch = clamp(finite(a.pitch ?? 0, 'pitch'), -24, 24);
+  const takes = a.takes?.length ? a.takes.map((t): Take => {
+    const seconds = sampleOf(song, t.sample).frames / 44100, from = clamp(finite(t.from, 'take from'), 0, seconds);
+    return { id: finite(t.id, 'take id'), name: String(t.name), sample: t.sample, at: finite(t.at, 'take at'), from, length: clamp(finite(t.length, 'take length'), 0, seconds - from) };
+  }) : null;
+  const ends = takes?.flatMap(t => [t.at, t.at + t.length]) ?? [];
   return {
     sample: s.id,
-    offset: clamp(finite(a.offset ?? 0, 'offset'), 0, s.frames / 44100),
+    // With takes, a time on the stretch they share, which can start before 0.
+    offset: takes ? finite(a.offset ?? 0, 'offset') : clamp(finite(a.offset ?? 0, 'offset'), 0, s.frames / 44100),
     gainDb: clamp(finite(a.gainDb ?? 0, 'gain'), -60, 24),
     ...(fadeIn > 1e-6 ? { fadeIn } : {}),
     ...(fadeOut > 1e-6 ? { fadeOut } : {}),
     ...(bpm !== undefined ? { bpm } : {}),
-    ...(bpm !== undefined && a.warp?.length ? { warp: cleanWarp(a.warp, s.frames / 44100) } : {}),
+    ...(bpm !== undefined && a.warp?.length ? { warp: cleanWarp(a.warp, takes ? Math.min(...ends) : 0, takes ? Math.max(...ends) : s.frames / 44100) } : {}),
     ...(Math.abs(pitch) > 1e-4 ? { pitch } : {}),
     ...(a.stretch === 'tones' ? { stretch: 'tones' as const } : {}),
+    ...(takes ? { takes, comp: tidyComp((a.comp?.length ? a.comp : [{ at: 0, take: takes[takes.length - 1].id }])
+      .map(p => ({ at: finite(p.at, 'comp at'), take: takes.some(t => t.id === p.take) ? p.take : 0 }))) } : {}),
   };
+}
+
+function mapClip(song: Song, id: number, f: (r: Region) => Partial<AudioClip> & { sample: number }): { song: Song } {
+  const found = locate(song, id);
+  if (!found?.region.audio) throw new CommandError('No such audio clip');
+  return mapTrack(song, found.track.id, t => ({ ...t, regions: t.regions.map(r => r.id === id ? { ...r, audio: cleanClip(song, f(r), r.length) } : r) }));
+}
+
+// Lays a recording on a track. Clips already there gain it as a take, heard
+// where it was played, and grow over what it covers up to the next clip. Where
+// there is no clip it makes one. Each pass after the first, round a loop, is
+// another take of the same.
+function addTakes(song: Song, trackId: number, sampleId: number, list: Pass[], name = 'Take'): { song: Song; created?: number } {
+  const track = song.tracks.find(t => t.id === trackId);
+  if (track?.kind !== 'audio') throw new CommandError('Recordings go on audio tracks');
+  const seconds = sampleOf(song, sampleId).frames / 44100;
+  const passes = list.map(p => {
+    const from = clamp(finite(p.from, 'from'), 0, seconds);
+    return { beat: Math.max(0, finite(p.beat, 'beat')), from, length: clamp(finite(p.length, 'length'), 0, seconds - from) };
+  }).filter(p => p.length > 1e-3);
+  if (!passes.length) throw new CommandError('Nothing was recorded');
+  let first: number | undefined, nextId = song.nextId, regions = track.regions;
+  passes.forEach((p, i) => {
+    const from = p.beat, to = beatAfter(song, p.beat, p.length);
+    // The take reaches back to the start of the recording, and on to its end, for when its edges are drawn out.
+    const lower = i ? p.from : 0, upper = i < passes.length - 1 ? p.from + p.length : seconds;
+    const grown: Region[] = [];
+    // A stretched clip whose recording now runs at another speed cannot share its time with a new one: it makes way.
+    const fits = (r: Region) => !r.audio || !isStretched(r.audio) || Math.abs(clipSourceTime(song, r.audio, to - r.start, r.start) - clipSourceTime(song, r.audio, from - r.start, r.start) - p.length) < 0.02;
+    for (const r of regions.filter(r => r.audio && overlapOf(r, from, to) > 1e-6 && !fits(r))) {
+      const end = regionEnd(r), pieces: Region[] = [];
+      if (r.start < from - minLength) pieces.push({ ...r, length: from - r.start, loopLength: from - r.start, audio: cleanClip(song, { ...r.audio!, fadeOut: 0 }, from - r.start) });
+      if (end > to + minLength) pieces.push({ ...r, id: pieces.length ? nextId++ : r.id, start: to, length: end - to, loopLength: end - to,
+        audio: cleanClip(song, { ...r.audio!, offset: clipSourceTime(song, r.audio!, to - r.start, r.start), fadeIn: 0 }, end - to) });
+      regions = sortRegions([...regions.filter(x => x !== r), ...pieces]);
+    }
+    const under = regions.filter(r => r.audio && overlapOf(r, from, to) > 1e-6);
+    under.forEach((r, k) => {
+      const c0 = r.audio!;
+      const had = sampleOf(song, c0.sample);
+      const c = withTakes(c0, had.source === 'Microphone' ? 'Take 1' : had.name, had.frames / 44100, c0.takes ? 0 : nextId++);
+      const time = (beat: number) => clipSourceTime(song, c, beat - r.start, r.start);
+      const id = nextId++, a = time(from), b = a + p.length;
+      const take: Take = { id, name: `${name} ${c.takes!.length + 1}`, sample: sampleId, at: a - (p.from - lower), from: lower, length: upper - lower };
+      const others = regions.filter(x => x !== r && x.audio);
+      const start = k || others.some(x => regionEnd(x) > from && x.start < r.start) ? r.start : Math.min(r.start, from);
+      const after = Math.min(...others.filter(x => x.start > r.start + 1e-9).map(x => x.start), Infinity);
+      const end = Math.max(regionEnd(r), Math.min(to, after));
+      const comp = compWith(c.comp!, id, a, b);
+      const next: Region = { ...r, start, length: end - start, loopLength: end - start };
+      grown.push({ ...next, audio: cleanClip(song, { ...c, offset: time(start), takes: [...c.takes!, take], comp }, next.length) });
+      first ??= r.id;
+    });
+    if (!under.length) {
+      const id = nextId++;
+      first ??= id;
+      grown.push({ id, name: '', start: from, length: to - from, loopLength: to - from, quantize: cleanQuantize({}), notes: [], controls: [],
+        audio: cleanClip(song, { sample: sampleId, offset: p.from }, to - from) });
+    }
+    regions = sortRegions([...regions.filter(r => !under.includes(r)), ...grown]);
+  });
+  const next = mapTrack({ ...song, nextId }, trackId, t => ({ ...t, regions }));
+  return { song: next.song, created: first };
 }
 
 // Warp markers in order, each later in both time and beat than the one
 // before (one that is not is dropped), inside the recording.
-function cleanWarp(list: WarpMarker[], seconds: number): WarpMarker[] {
-  const sorted = list.map(m => ({ time: clamp(finite(m.time, 'warp time'), 0, seconds), beat: finite(m.beat, 'warp beat') }))
+function cleanWarp(list: WarpMarker[], from: number, to: number): WarpMarker[] {
+  const sorted = list.map(m => ({ time: clamp(finite(m.time, 'warp time'), from, to), beat: finite(m.beat, 'warp beat') }))
     .sort((a, b) => a.time - b.time);
   const out: WarpMarker[] = [];
   for (const m of sorted) {
@@ -770,6 +876,16 @@ function withMidiOut(t: Track, out: MidiOut | null | undefined): Track {
   if (out === undefined) return t;
   const { midiOut: _, ...rest } = t;
   return out ? { ...rest, midiOut: out } : rest;
+}
+
+function withInput(t: Track, input: TrackInput | null | undefined): Track {
+  if (input === undefined) return t;
+  const { input: _, ...rest } = t;
+  return input && Object.keys(input).length ? { ...rest, input } : rest;
+}
+function cleanInput(i: TrackInput): TrackInput {
+  const channels = i.channels?.slice(0, 2).map(c => clamp(Math.round(finite(c, 'channel')), 1, 32));
+  return { ...(i.device ? { device: String(i.device) } : {}), ...(channels?.length ? { channels } : {}), ...(i.monitor ? { monitor: true } : {}) };
 }
 
 function sectionOf(song: Song, id: number): Section {

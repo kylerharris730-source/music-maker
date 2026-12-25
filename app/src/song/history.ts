@@ -16,6 +16,7 @@ export class History {
   private future: Step[] = [];
   private base: Song | null = null;     // song at begin()
   private baseLabel = '';
+  gesture = 0;                          // grows with each begin(), to tell one gesture from the next
   private lastMerge: string | undefined;
   onChange: (song: Song, why: 'do' | 'undo' | 'redo' | 'preview' | 'view' | 'load') => void = () => {};
 
@@ -53,6 +54,7 @@ export class History {
     if (this.base) this.commit();
     this.base = this.song;
     this.baseLabel = label;
+    this.gesture++;
   }
 
   // Replaces the gesture so far with these commands, applied to the song at begin().
@@ -124,7 +126,7 @@ function keepView(song: Song, current: Song): Song {
 
 export function describe(cmd: Command): string {
   switch (cmd.type) {
-    case 'setSong': return cmd.tempo !== undefined ? 'Tempo' : cmd.title !== undefined ? 'Rename song' : 'Song settings';
+    case 'setSong': return cmd.punch !== undefined ? 'Punch recording' : cmd.tempo !== undefined ? 'Tempo' : cmd.title !== undefined ? 'Rename song' : 'Song settings';
     case 'setLoop': return 'Loop range';
     case 'addMarker': return 'Add marker';
     case 'updateMarker': return 'Edit marker';
@@ -156,6 +158,11 @@ export function describe(cmd: Command): string {
     case 'updateRegion': return 'Edit region';
     case 'removeRegions': return 'Delete region';
     case 'splitRegion': return 'Split region';
+    case 'addTakes': return 'Record audio';
+    case 'compTake': return 'Choose take';
+    case 'updateTake': return 'Rename take';
+    case 'removeTake': return 'Delete take';
+    case 'flattenTakes': return 'Flatten takes';
     case 'addNotes': return 'Add notes';
     case 'updateNotes': return 'Edit notes';
     case 'removeNotes': return 'Delete notes';

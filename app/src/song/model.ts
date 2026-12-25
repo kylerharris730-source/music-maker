@@ -71,7 +71,22 @@ export interface AudioClip {
   warp?: WarpMarker[];        // sorted; both time and beat rise
   pitch?: number;             // semitones, without changing timing
   stretch?: 'beats' | 'tones';  // how: keep hits sharp (default), or keep held notes smooth
+  // Several recordings of the same part (song/takes.ts). They lie side by side
+  // on one stretch of time, in seconds, which is then what `offset` and the
+  // warp markers count in; `comp` says which of them is heard from when on.
+  takes?: Take[];
+  comp?: CompPoint[];         // sorted; the first also covers everything before it
 }
+
+export interface Take {
+  id: number;
+  name: string;
+  sample: number;
+  at: number;                 // where on the shared stretch of time its audio begins, seconds
+  from: number;               // which part of the sample is this take, seconds
+  length: number;
+}
+export interface CompPoint { at: number; take: number }   // take 0: nothing
 
 // A point of the recording (seconds) pinned to a beat of the clip's own grid.
 export interface WarpMarker { time: number; beat: number }
@@ -258,9 +273,16 @@ export interface Track {
   sends?: Send[];              // up to four
   color?: string;              // "#rrggbb"; absent: one picked for it by its id
   midiOut?: MidiOut;           // plays an external synth too
+  input?: TrackInput;          // audio tracks: what it records; absent: the usual input
 }
 
-// A MIDI output, by the name its device gives (devices come and go).
+// Devices are kept by the names they give themselves: they come and go, and their ids change.
+export interface TrackInput {
+  device?: string;             // the input's name, as Windows gives it; absent: the one in Audio settings
+  channels?: number[];         // one (mono) or two (stereo) of its channels, from 1; absent: its first two
+  monitor?: boolean;           // hear it through the track's effects while the track is armed
+}
+// A MIDI output.
 export interface MidiOut { port: string; channel: number; local?: boolean }   // channel 1..16; local: its own sound plays as well
 
 // A folder groups tracks that sit next to each other, and can fold them away
@@ -310,6 +332,7 @@ export interface Song {
   loop: { on: boolean; start: number; end: number };
   metronome: boolean;
   countIn: boolean;
+  punch?: boolean;           // recording keeps to the loop range while the loop is off
   markers: Marker[];
   folders: Folder[];
   tracks: Track[];
@@ -458,6 +481,7 @@ export function parseSong(json: string): Song {
       r.quantize.swing ??= 0;
       r.controls ??= [];
       for (const n of r.notes) seen(n.id);
+      for (const k of r.audio?.takes ?? []) seen(k.id);
     }
   }
   for (const m of song.markers) seen(m.id);
