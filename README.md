@@ -68,52 +68,37 @@ for you to keep or undo.
 
 ## Connect your AI
 
-You set this up once, and it takes a couple of minutes. There is nothing else to
-install and no settings file to edit.
+It takes about a minute, once. There is nothing else to install, no settings file
+to edit and nothing to paste.
 
 1. **Install Music Maker** from the
    [latest release](https://github.com/kylerharris730-source/music-maker/releases/latest)
-   and open it. Choose **Setup**: it keeps itself up to date and works with every
-   AI app below. (It isn't signed, so Windows may say *Windows protected your PC*:
-   click **More info**, then **Run anyway**.)
-2. **Click Connect AI**, at the right of the panel tabs. It shows the steps for
-   your AI app, with a **Copy** button beside everything you need to paste.
-3. **Keep Music Maker open** while you chat.
+   and open it. Choose **Setup**. (It isn't signed, so Windows may say *Windows
+   protected your PC*: click **More info**, then **Run anyway**.)
+2. **Click Connect AI**, at the right of the panel tabs, then **Connect** beside
+   Claude, ChatGPT, or both. They work side by side on the same song.
+3. **Quit that AI app and open it again**, start a new chat, and keep Music Maker
+   open while you talk.
 
-You need your AI's desktop app: a chat in a browser tab can't reach programs on
-your computer.
-
-<details open>
-<summary><b>Claude desktop app</b></summary>
-
-1. Open **Settings → Desktop app** and click **Manage** next to Extensions. (In
-   older versions: **Settings → Extensions**.)
-2. Click **Advanced settings**, then **Install Extension…**
-3. Paste the file's path from Music Maker into the *File name* box and click
-   **Open**.
-4. Click **Install**, then start a new chat.
-</details>
-
-<details open>
-<summary><b>ChatGPT desktop app</b></summary>
-
-1. Open **Settings → MCP servers → Add server** and choose **STDIO**.
-2. Copy the values across from Music Maker, including the environment variable.
-3. Save, then choose **Restart**.
-
-If you also use Codex in a terminal, its one-line command (below) does the same
-job: the two share their setup.
-</details>
+You need the AI's desktop app: a chat in a browser tab can't reach programs on
+your computer. **Disconnect** in the same window takes Music Maker out again.
 
 <details>
-<summary><b>Claude Code or Codex in a terminal</b></summary>
+<summary><b>What Connect changes, and other ways to set it up</b></summary>
 
-Copy the command from the **Claude Code or Codex** tab in Music Maker and run it
-once.
+Connect adds one entry, `music-maker`, to the AI app's own settings file and leaves
+the rest as it was. The version from before is kept beside it, with
+`.before-music-maker` on the end of its name.
+
+- **Claude:** `claude_desktop_config.json`
+- **ChatGPT:** `config.toml` in the `.codex` folder of your user folder. Codex
+  shares it, so it is connected too.
+- **Claude Code:** open **Set it up by hand, or in a terminal** in the Connect AI
+  window, copy its command and run it once. The steps for doing the others by hand
+  are there as well.
+- **The portable version** has no lasting place on your disk to connect to. It
+  works with the Claude app only, through the extension in that same section.
 </details>
-
-The portable version of Music Maker works with the Claude desktop app only. If an
-AI app loses Music Maker after an update, restart that app.
 
 **Then try:**
 

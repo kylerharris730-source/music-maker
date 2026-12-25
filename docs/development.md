@@ -27,7 +27,7 @@ quick interface work. Browsers block MIDI there unless you allow it.
 | `npm run test:engine` | Every voice against Google MSFA and FM1 Open, then a stress test natively and as WebAssembly, which must match bit for bit |
 | `npm run smoke` | Opens the desktop window on a throwaway profile: plays all 160 sounds, edits a song, closes at once, reopens it and checks it is byte-for-byte the same; records with the app's own output as its microphone and checks every hit lands on its beat, and that a recording cut short by a crash comes back; then plays the whole demo in real time with no dropouts allowed while it drives the Claude tools over the real port and exports into a stand-in Cinderlift folder |
 | `npm run check` | TypeScript types |
-| `npm run test:dist` | After `npm run dist`: the packaged app answers an AI app over stdio, started exactly as its Connect AI window says |
+| `npm run test:dist` | After `npm run dist`: the packaged app answers an AI app over stdio, started exactly as its Connect AI window says, and its Connect buttons work with both at once |
 
 The engine tests download the reference synths (pinned by hash) into
 `build/reference/`. FM1 Open's maths files there are GPL; they are compiled

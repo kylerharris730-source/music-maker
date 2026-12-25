@@ -137,9 +137,11 @@ balance across eight frequency bands, each track's level, the key, notes
 outside it, and notes that rub (minor seconds, major sevenths, minor ninths,
 long tritones).
 
-**Setup:** click **Connect AI** at the right of the panel tabs. It shows the steps
-and values for the Claude and ChatGPT desktop apps, Claude Code and Codex; the
-[README](../README.md#connect-your-ai) has them too. Music Maker must be open while
+**Setup:** click **Connect AI** at the right of the panel tabs, then **Connect**
+beside Claude, ChatGPT or both. It adds Music Maker to that app's settings file and
+changes nothing else in it (`electron/ai-apps.cjs`); the
+[README](../README.md#connect-your-ai) has the details, and the window has the steps
+for doing it by hand and for Claude Code. Music Maker must be open while
 you chat. (Working on the source? A Claude Code session started in the repository
 picks up the server from `.mcp.json` by itself.)
 
