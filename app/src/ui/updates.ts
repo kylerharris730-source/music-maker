@@ -4,6 +4,7 @@
 import { h } from '../dom';
 import { icon } from './icons';
 import changelog from '../../../CHANGELOG.md?raw';
+import guide from '../../../docs/guide.md?raw';
 
 // The notes for one version from CHANGELOG.md: its "- " lines.
 export function changesIn(version: string): string[] {
@@ -101,6 +102,21 @@ export function updatesButton(): HTMLElement {
   return b;
 }
 
+// The guide's table of keys, on screen.
+export function keysDialog() {
+  if (document.querySelector('dialog.keys')) return;
+  const rows = guide.split(/^## Keys$/m)[1].split(/^## /m)[0].split(/\r?\n/).filter(l => l.startsWith('| ')).slice(2)
+    .map(l => l.slice(2).split(' | ').map(c => c.replace(/\s*\|$/, '').trim()));
+  const dialog = h('dialog.keys', { 'aria-label': 'Keyboard shortcuts' },
+    h('div.songs-head', {}, h('h2', {}, 'Keyboard shortcuts'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
+    h('dl.key-list', {}, ...rows.flatMap(([key, does]) => [h('dt', {}, key), h('dd', {}, does)])));
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.addEventListener('keydown', e => e.stopPropagation());
+  dialog.addEventListener('keyup', e => e.stopPropagation());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 export function updatesDialog() {
   const u = window.appUpdates;
   const status = h('p.update-status', { role: 'status', 'aria-live': 'polite' });
@@ -115,7 +131,7 @@ export function updatesDialog() {
 
   const dialog = h('dialog.updates', { 'aria-label': 'About and updates' },
     h('div.songs-head', {}, title, h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
-    where, status, autoLabel, h('div.row', {}, actButton, checkButton, pageButton), notes);
+    where, status, autoLabel, h('div.row', {}, actButton, checkButton, pageButton, h('button', { onclick: () => { dialog.close(); keysDialog(); } }, 'Keyboard shortcuts (F1)')), notes);
   dialog.addEventListener('close', () => { listeners.delete(show); dialog.remove(); });
   dialog.addEventListener('keydown', e => e.stopPropagation());
   dialog.addEventListener('keyup', e => e.stopPropagation());

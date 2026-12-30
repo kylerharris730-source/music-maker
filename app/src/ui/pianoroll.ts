@@ -15,7 +15,7 @@ import { barAt, barsBetween } from '../song/tempo.ts';
 const keysWidth = 54;
 const barStrip = 22;
 const rulerHeight = barStrip + 15;     // bar numbers, and the song's chords under them
-const laneHeight = 78;
+const tallestLane = 78, shortestLane = 42;     // the strip under the notes: a fifth of the panel, within these
 const rowHeights = [7, 9, 11, 13, 16, 20, 25];   // vertical zoom steps, px per semitone
 const noteNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 const isBlack = (p: number) => [1, 3, 6, 8, 10].includes(p % 12);
@@ -99,13 +99,14 @@ export class PianoRoll {
   // Every region edited here: the open one first, then those selected along with it.
   private get regions(): Region[] { return editable(this.state); }
   private get zoom() { return this.state.song.view.rollZoom; }
-  private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - laneHeight) / this.rowHeight); }
+  private get laneHeight() { return Math.max(shortestLane, Math.min(tallestLane, Math.round(this.canvas.clientHeight * 0.2))); }
+  private get rows() { return Math.max(1, (this.canvas.clientHeight - rulerHeight - this.laneHeight) / this.rowHeight); }
   private xOf(beat: number) { return keysWidth + (beat - this.scrollBeat) * this.zoom; }
   private beatOf(x: number) { return (x - keysWidth) / this.zoom + this.scrollBeat; }
   private yOf(pitch: number) { return rulerHeight + (this.topPitch - pitch) * this.rowHeight; }
   private pitchAt(y: number) { return Math.round(this.topPitch - (y - rulerHeight) / this.rowHeight + 0.5); }
   private get gridTop() { return rulerHeight; }
-  private get gridBottom() { return this.canvas.clientHeight - laneHeight; }
+  private get gridBottom() { return this.canvas.clientHeight - this.laneHeight; }
 
   private snapStep(): number {
     if (this.snapSetting === -1) return barAt(this.state.song, this.region?.start ?? 0).length;
@@ -169,7 +170,7 @@ export class PianoRoll {
         if (text !== null) s.do({ type: 'updateRegion', id: r.id, props: { name: text.trim() } }, 'Rename region');
       });
     });
-    const qGrid = h('select', { 'aria-label': 'Quantize grid' },
+    const qGrid = h('select.grid-size', { 'aria-label': 'Quantize grid' },
       h('option', { value: '0' }, 'Off'),
       ...grids.filter(g => g[1] > 0 && g[1] <= 1).map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
     const qStrength = h('input', { type: 'range', min: '0', max: '100', step: '5', 'aria-label': 'Quantize strength' }) as HTMLInputElement;
@@ -187,14 +188,14 @@ export class PianoRoll {
       const all = this.regions;
       for (const r of all) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { swing: Number(qSwing.value) / 100 } } }, 'Swing', `swing:${all[0].id}`);
     });
-    const snap = h('select', { 'aria-label': 'Snap' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
+    const snap = h('select.grid-size', { 'aria-label': 'Snap' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
     snap.value = String(this.snapSetting);
     snap.addEventListener('change', () => { this.snapSetting = Number(snap.value); prefs.set('snap', this.snapSetting); this.draw(); });
     const transpose = (by: number) => h('button.small', { onclick: () => this.transpose(by), title: `Transpose ${by > 0 ? 'up' : 'down'} ${Math.abs(by) === 12 ? 'an octave' : 'a semitone'}` },
       `${by > 0 ? '+' : '−'}${Math.abs(by)}`);
     const root = h('select', { 'aria-label': 'Scale key' }, ...noteNames.map((n, i) => h('option', { value: String(i) }, n))) as HTMLSelectElement;
     root.value = String(this.scaleRoot);
-    const scale = h('select', { 'aria-label': 'Scale' }, h('option', {}, 'Off'), ...Object.keys(scales).map(n => h('option', {}, n))) as HTMLSelectElement;
+    const scale = h('select.scale-name', { 'aria-label': 'Scale' }, h('option', {}, 'Off'), ...Object.keys(scales).map(n => h('option', {}, n))) as HTMLSelectElement;
     scale.value = this.scaleName;
     root.addEventListener('change', () => { this.scaleRoot = Number(root.value); prefs.set('scaleRoot', this.scaleRoot); this.draw(); });
     scale.addEventListener('change', () => { this.scaleName = scale.value; prefs.set('scale', this.scaleName); lock.disabled = scale.value === 'Off'; this.draw(); });
@@ -208,16 +209,10 @@ export class PianoRoll {
     });
     const ghosts = h('button.small.toggle', { title: 'Show other tracks’ notes faintly behind these' }, 'Ghosts ▾');
     ghosts.addEventListener('click', () => this.ghostMenu(ghosts));
-    const laneButtons = (['velocity', 'chance', 'mod', 'bend', 'sustain'] as Lane[]).map(l => {
-      const b = h('button', { 'aria-pressed': String(l === this.lane) }, laneNames[l]);
-      b.addEventListener('click', () => {
-        this.lane = l;
-        prefs.set('lane', l);
-        laneButtons.forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-        this.draw();
-      });
-      return b;
-    });
+    const lane = h('select', { 'aria-label': 'Lane', title: 'What the strip under the notes shows' },
+      ...(['velocity', 'chance', 'mod', 'bend', 'sustain'] as Lane[]).map(l => h('option', { value: l }, laneNames[l]))) as HTMLSelectElement;
+    lane.value = this.lane;
+    lane.addEventListener('change', () => { this.lane = lane.value as Lane; prefs.set('lane', this.lane); this.draw(); });
     this.controls = { name, qGrid, qStrength, qValue, qSwing, qSwingValue, ghosts };
     this.toolbar.append(
       this.switcher.element,
@@ -228,7 +223,7 @@ export class PianoRoll {
       h('label.tool', {}, h('span.caption', {}, 'Snap'), snap),
       h('div.tool', {}, h('span.caption', {}, 'Transpose'), transpose(-12), transpose(-1), transpose(1), transpose(12)),
       h('div.tool', {}, h('span.caption', {}, 'Scale'), root, scale, lock),
-      h('div.tool', {}, h('span.caption', {}, 'Lane'), h('div.segmented.small-seg', {}, ...laneButtons)),
+      h('label.tool', {}, h('span.caption', {}, 'Lane'), lane),
       h('div.tool', { title: 'Row height. Also Alt+wheel, or Ctrl+wheel over the keys' }, h('span.caption', {}, 'Height'),
         h('button.small', { onclick: () => this.zoomRows(-1), 'aria-label': 'Shorter rows' }, '−'),
         h('button.small', { onclick: () => this.zoomRows(1), 'aria-label': 'Taller rows' }, '+')),
@@ -430,7 +425,7 @@ export class PianoRoll {
     }
     ctx.fillStyle = '#121317';
     ctx.fillRect(0, 0, keysWidth, rulerHeight);
-    ctx.fillRect(0, this.gridBottom, keysWidth, laneHeight);
+    ctx.fillRect(0, this.gridBottom, keysWidth, this.laneHeight);
     // The chosen notes, read as a chord.
     const chosen = this.chosen().flatMap(p => p.notes);
     if (new Set(chosen.map(n => n.pitch % 12)).size > 2) {
@@ -475,7 +470,7 @@ export class PianoRoll {
   private drawLane(ctx: CanvasRenderingContext2D, w: number, height: number, r: Region, color: string) {
     const top = this.gridBottom, laneTop = top + 6, laneBottom = height - 6, span = laneBottom - laneTop;
     ctx.fillStyle = '#16171b';
-    ctx.fillRect(keysWidth, top, w - keysWidth, laneHeight);
+    ctx.fillRect(keysWidth, top, w - keysWidth, this.laneHeight);
     ctx.fillStyle = '#2a2c33';
     ctx.fillRect(keysWidth, top, w - keysWidth, 1);
     ctx.fillStyle = '#6b6e76';
@@ -484,7 +479,7 @@ export class PianoRoll {
     ctx.fillText(laneNames[this.lane], 6, top + 6);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(keysWidth, top, w - keysWidth, laneHeight);
+    ctx.rect(keysWidth, top, w - keysWidth, this.laneHeight);
     ctx.clip();
     if (this.lane === 'velocity' || this.lane === 'chance') {
       for (const region of this.regions) for (const n of region.notes) {
@@ -762,7 +757,7 @@ export class PianoRoll {
     const home = picked.find(p => p.notes.some(n => n.id === d.anchor))!;
     const anchor = home.notes.find(n => n.id === d.anchor)!;
     const raw = anchor.start + (x - d.x0) / this.zoom;
-    const dBeat = this.snap(home.region, raw, free) - anchor.start;
+    const dBeat = Math.max(this.earliest(picked), this.snap(home.region, raw, free) - anchor.start);
     const dPitch = Math.round(-(y - d.y0) / this.rowHeight);
     const notes = picked.flatMap(p => p.notes);
     const lo = Math.min(...notes.map(n => n.pitch)), hi = Math.max(...notes.map(n => n.pitch));
@@ -858,6 +853,10 @@ export class PianoRoll {
     const chosen = this.chosen();
     return chosen.length ? chosen : this.regions.map(region => ({ region, notes: region.notes })).filter(p => p.notes.length);
   }
+  // How far back notes can go (0 or less): past the start of the song they could not be seen or reached.
+  private earliest(picked: Picked[]) {
+    return Math.min(0, Math.max(...picked.flatMap(p => p.notes.map(n => -(p.region.start + n.start)))));
+  }
   // Those notes as they were when the drag began.
   private inBase(ids: number[]): Picked[] {
     const want = new Set(ids);
@@ -885,7 +884,9 @@ export class PianoRoll {
 
   transpose(by: number) {
     const picked = this.pickedOrAll();
-    if (picked.length) this.each(picked, 'Transpose', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, pitch: Math.max(0, Math.min(127, n.pitch + by)) })) }));
+    // All of them or none: at the end of the piano a chord would be squashed otherwise.
+    if (!picked.length || picked.some(p => p.notes.some(n => n.pitch + by < 0 || n.pitch + by > 127))) return;
+    this.each(picked, 'Transpose', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, pitch: n.pitch + by })) }));
   }
 
   keydown(e: KeyboardEvent): boolean {
@@ -900,8 +901,9 @@ export class PianoRoll {
     }
     if (ctrl && e.code === 'KeyA') { s.selectedNotes = new Set(this.regions.flatMap(q => q.notes.map(n => n.id))); this.draw(); return true; }
     if (ctrl && (e.code === 'KeyC' || e.code === 'KeyX')) {
+      if (!chosen.length) return true;
       this.clipboard = chosen.flatMap(p => p.notes.map(n => ({ ...fresh(n), start: p.region.start + n.start })));
-      if (e.code === 'KeyX' && chosen.length) this.deleteChosen('Cut notes');
+      if (e.code === 'KeyX') this.deleteChosen('Cut notes');
       return true;
     }
     if (ctrl && e.code === 'KeyV' && this.clipboard.length) {
@@ -927,8 +929,8 @@ export class PianoRoll {
       return true;
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      const by = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? barAt(s.song, r.start).length : this.snapStep());
-      this.each(chosen, 'Move notes', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, start: n.start + by })) }), `nudge:${r.id}`);
+      const by = Math.max(this.earliest(chosen), (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? barAt(s.song, r.start).length : this.snapStep()));
+      if (by) this.each(chosen, 'Move notes', p => ({ type: 'updateNotes', regionId: p.region.id, changes: p.notes.map(n => ({ id: n.id, start: n.start + by })) }), `nudge:${r.id}`);
       return true;
     }
     if (e.key === 'Escape') { s.selectedNotes.clear(); this.draw(); return true; }

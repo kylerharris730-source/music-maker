@@ -25,7 +25,7 @@ import { KitPanel, StepGrid } from './ui/drums';
 import { usesSteps } from './audio/drums.ts';
 import { AutomationPanel } from './ui/automation';
 import { TopBar } from './ui/topbar';
-import { updatesButton, showWhatsNew } from './ui/updates';
+import { keysDialog, updatesButton, showWhatsNew } from './ui/updates';
 import { connectButton } from './ui/connect';
 import { Session, saveAsDialog, songsDialog } from './ui/songs';
 import { relinkDialog } from './ui/relink';
@@ -85,7 +85,8 @@ async function boot() {
   state.toast = (text: string) => {
     const t = h('div.toast', {}, text);
     toastBox.append(t);
-    setTimeout(() => t.remove(), 3500);
+    // Up for as long as it takes to read.
+    setTimeout(() => t.remove(), Math.max(3500, 1500 + text.length * 65));
   };
   session.onError = state.toast;
   session.beforeLeaving = () => recorder.settle();
@@ -396,6 +397,7 @@ async function boot() {
       case 'ArrowDown': if (state.focus === 'browser') browser.step(1); else return; break;
       case 'ArrowUp': if (state.focus === 'browser') browser.step(-1); else return; break;
       case 'Escape': panic(); break;
+      case 'F1': keysDialog(); break;
       default: return;
     }
     e.preventDefault();
