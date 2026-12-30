@@ -50,6 +50,55 @@ into the tests only, never the engine.
 | `docs/` | The guide, this page, and the README's songs and pictures |
 | `scripts/` | Build, test and download scripts |
 
+## Add a sound module or an effect
+
+Two places to put new sound code. Either way, only our own work or code under a
+permissive licence (MIT, BSD, Apache, CC0), noted in `engine/licenses`; never GPL.
+
+**A rack module** turns any sound code into something that plays notes, in any
+patch. Every held note gets its own copy of the module's memory.
+
+1. `engine/src/rack.h`: add its name to `enum Type`, before `TYPES`. The number is
+   saved nowhere (songs keep names), but the app must use the same one.
+2. `engine/src/rack.cpp`: add a line to the table of modules: its name, how many
+   inputs, outputs and settings, and each setting's key, default and range. Then
+   add a `case` that fills the outputs. `NOISE` is the smallest one to copy:
+
+   ```cpp
+   case NOISE: {
+       for (int i = 0; i < n; i++) o.l[i] = nextNoise(v.rng) * 0.6f;
+       break;
+   }
+   ```
+
+   `p` holds its settings, `s` what it remembers for this note, `v` the note.
+   Sound runs about -1 to 1, envelopes 0 to 1, and pitch in octaves from C4.
+3. `app/src/audio/rack.ts`: add it to `rackTypes` with the same number, ports and
+   settings, and names people can read. The editor, automation, the menu and the AI
+   tools all work from that table.
+4. `node scripts/build-engine.mjs`, then `node --test app/tests/racks.test.ts`: it fails if
+   the two tables disagree in any way.
+5. To offer it as a ready sound, add a patch to `app/src/audio/racks.ts` and level
+   it with `node scripts/measure-racks.mjs`.
+
+**An effect** runs once on a track's whole sound.
+
+1. `engine/src/fx_more.h`: a struct with a `run(l, r, n, …settings)` that changes the
+   sound in place. `Crusher` is a short example. No memory may be allocated in
+   `run`.
+2. `engine/src/api.cpp`: add it to the `FX_` list, the table of settings, and the
+   three `switch`es that make it, free it and run it.
+3. `app/src/audio/params.ts`: add it to `fxTypes` with the same number and settings,
+   and in `app/src/ui/effects.ts` to the group it belongs to in the menu.
+
+## Recorded instruments
+
+`node scripts/build-instruments.mjs <VCSL folder>` makes
+`app/public/instruments` from a copy of the
+[VCSL](https://github.com/sgossner/VCSL). Songs name these recordings instead of
+copying them, so **a version that has been released must stay as it is**: to change
+an instrument, raise its version number and keep the old folder.
+
 ## Make a release
 
 Add the version's notes to `CHANGELOG.md` (a `## x.y.z` section: they become

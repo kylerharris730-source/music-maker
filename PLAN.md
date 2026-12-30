@@ -528,6 +528,25 @@ searchable command palette.
 - Not done: playing long recordings straight from disk. They are held in
   memory, about 21 MB a minute in stereo.
 
+### 0.7 progress
+
+- Done: the modular rack, as an instrument and as an effect: 19 modules of our
+  own, cables that carry every held note, feedback loops, a picture of any
+  module's wave, automation of every knob, and racks saved for use in any song.
+- Done: 22 rack sounds covering the synths planned for version 2 (303 bass,
+  plucked string, chip, analog, wavetable) and five rack effects.
+- Done: 19 recorded instruments from VCSL. Orchestral strings and brass are not
+  among them yet.
+- Done: 14 new effects, a chain of them on the master, pre-fader levels, a
+  stereo correlation meter, and a reference track matched in loudness.
+- Done: tracks wait for one with pitch correction, the only effect that delays.
+- Done: velocity layers from file names, and loops in sampler zones (no control
+  for the loops on screen yet: only the AI tools set them).
+- Done: layers for games, as stems that loop. The game needs its own code to play
+  and fade them.
+- Done: how to add a module or an effect, in docs/development.md.
+- Tested: 52 songs saved with earlier versions sound bit-for-bit the same.
+
 The five biggest wins, in order: time-stretching and pitch shifting; buses,
 routing and sidechain; the sample browser; graphic EQ and reorderable effects;
 fades, crossfades and automation that follows regions.

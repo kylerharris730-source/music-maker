@@ -38,6 +38,61 @@ diff or back up. Every time a song is opened, its previous file is copied to
   button and move it while the song plays. Drag the dot in the middle of a
   line to bend it. The Song tab has the tempo and the master.
 
+## Sounds
+
+The library (**Sounds**, or Ctrl+F) has three kinds, and the row under the
+search box shows one at a time:
+
+- **FM**: the 160 sounds of the FM-1 and the DX7. The Sound tab edits every part
+  of them.
+- **Racks**: 22 sounds built from modules: acid and analog basses, plucked
+  strings, chip sounds, wavetable pads. The Sound tab shows how each is made.
+- **Recorded**: 19 real instruments, recorded note by note: a grand and an
+  upright piano, harpsichord, church organs, harp, mallets, bells, recorder,
+  saxophone and more. They are free of copyright (CC0), so use them in anything.
+  *Take apart in the sampler* turns one into an ordinary sampler track.
+
+### Racks
+
+A rack is a sound made by joining modules with cables. Pick any rack sound and
+open the **Sound** tab, or start from an empty one with **+ Track → Rack track**.
+
+- Drag from an output (right side of a module) to an input (left side) to
+  connect them, or click one and then the other. An output can feed many inputs,
+  and cables into the same input add up.
+- Pull a cable off its input to move it or, dropped on nothing, remove it.
+- **+ Module** adds one, **Tidy up** lays them out along the cables, and the ×
+  on a module takes it out.
+- Click a module to see its wave at the top right.
+- A cable carries every note you hold at once, and a loop of cables works, for
+  feedback.
+- Any knob can be automated: right-click it.
+- **Save to library…** keeps the sound under *Yours* for every song.
+
+A **Rack** in a track's effects is the same thing for changing a sound: choose
+one of the ready ones, or *Open the rack* and build your own. Its four knobs do
+whatever you wire the Knobs module to.
+
+## Effects
+
+Every track has a chain of effects, and so does the whole mix: the **Track /
+Master** switch at the top left of the Effects tab, or the button under *Master*
+in the mixer. **+ Effect** lists all 24, grouped by what they are for. Drag a
+card by its title to change the order.
+
+- **Compressor** and **Gate** can listen to another track: a bass that ducks
+  under the kick, a pad that opens with the drums.
+- **Space** has rooms, a hall, a cathedral, a spring and a reversed echo. Set to
+  *A recording*, it takes its echo from any sound you give it.
+- **Pitch correction** needs time to listen, so the other tracks wait for it
+  (15 ms) and everything stays together.
+
+In the **Mixer**, *Pre* shows levels before the faders. *Stereo* shows how well
+the two sides fit together: toward *cancels*, parts will vanish on a phone. And
+**Reference…** plays a finished track in place of your mix at the same loudness,
+so you can switch between them and compare fairly. It is never part of the song
+or an export.
+
 ## Drums
 
 A drum track (**+ Track → Drum track**) plays the FM-1's 808 kit from a step
@@ -109,6 +164,11 @@ game plays the new WAV at once; rebuild to embed it in the executable.
 **Hear it as the game** (in the Export window) plays everything at the game's
 22,050 Hz, which holds nothing above 11 kHz, and its 18% music level. A badge
 by the meters shows while it is on; click it to turn it off.
+
+**Layers for a game**: put the calm parts of a song in one folder and the
+danger parts in another, then choose **Stems** with *One stem per folder* and
+*Seamless loops*. The files are exactly as long as each other and at matching
+levels, so a game can loop them together and fade one in over the other.
 
 Also: **WAV** (44.1 kHz, 24-bit, with its tail), **Seamless loop WAV**, and
 **MIDI** (every track as heard, drums on channel 10). **Import MIDI…** in the
