@@ -3,6 +3,19 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.7.0
+
+- Recorded instruments: 19 real ones in the sound library, from a Steinway grand and a church organ to harp, marimba, recorder and wine glasses. Free to use in anything.
+- Racks: build your own sounds from modules and patch cables. 22 come ready-made (acid bass, plucked strings, chip sounds, wavetable pads): open the Sound tab to see how each works, and save your own to the library.
+- 14 new effects: multiband compressor, dynamic EQ, de-esser, gate, tape, rooms and halls (or the echo of any recording), flanger, tremolo and auto-pan, bitcrusher, transient shaper, clipper, pitch correction, granular, and a rack to build your own. The + Effect menu now sorts them by what they are for.
+- Effects on the whole mix: switch the Effects tab from Track to Master.
+- Reference track: in the mixer, switch between your song and a finished one at the same loudness.
+- The mixer can show levels before the faders, and a stereo meter warns when the two sides cancel out.
+- Export layers for a game: loops of the same length and level, one per folder, to fade between calm and danger.
+- Add a whole set of samples to a sampler at once: recordings of the same note marked soft and loud, pp and ff or vel1 and vel2 in their names become velocity layers.
+- Stems keep their ducking: a bass that dips under the kick now does so in its own stem too.
+- Claude and ChatGPT can use all of it, and can build and change racks.
+
 ## 0.6.1
 
 - Connect AI is one click: press Connect beside Claude, ChatGPT or both, then restart that app. Both can stay connected and work on the same song. Nothing to paste, and Disconnect takes it out again. The steps for doing it by hand are still there.
