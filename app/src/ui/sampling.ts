@@ -3,6 +3,7 @@
 // import is one undo step; the WAV files themselves stay in the song folder.
 import { files } from '../storage';
 import { readSampleWav, sampleFileName, samples, tidyChannels, wavBytes, evenSlices, slicesAt, sampleRate, type SampleAudio } from '../audio/samples.ts';
+import { builtInUrl, fitFrames, isBuiltIn } from '../audio/instruments.ts';
 import { mainPitch, noteInName, onsets, strongest } from '../audio/sampletools.ts';
 import { beatsFor } from '../song/tempo.ts';
 import { audioSound, findTrack, padCount, samplerSound, type SampleInfo, type Song } from '../song/model.ts';
@@ -37,7 +38,7 @@ export class Sampling {
       if (!p) {
         p = (async () => {
           try {
-            samples.set(s.file, readSampleWav(await files.readSample(id, s.file)));
+            samples.set(s.file, isBuiltIn(s) ? await this.builtIn(s) : readSampleWav(await files.readSample(id, s.file)));
           } catch (err) {
             samples.missing.add(s.file);
             failed++;
@@ -57,8 +58,15 @@ export class Sampling {
     }
   }
 
+  // One of the app's own recordings (audio/instruments.ts).
+  private async builtIn(s: SampleInfo): Promise<SampleAudio> {
+    const url = builtInUrl(s.file), r = url ? await fetch(url) : null;
+    if (!r?.ok) throw new Error('This version of the app does not have it');
+    return fitFrames(await this.decode(new Uint8Array(await r.arrayBuffer())), s.frames);
+  }
+
   // ---- relinking samples whose files went missing --------------------------------
-  missing(song: Song): SampleInfo[] { return song.samples.filter(s => samples.missing.has(s.file)); }
+  missing(song: Song): SampleInfo[] { return song.samples.filter(s => samples.missing.has(s.file) && !isBuiltIn(s)); }
 
   // Puts this audio in place of a missing sample's file, under the same name, so
   // every track using it plays it again. Returns a note when it may not fit.

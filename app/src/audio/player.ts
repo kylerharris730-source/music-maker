@@ -21,6 +21,7 @@ export interface EngineCalls {
   mm_master?(id: number, value: number): void;
   mm_drum_set?(slot: number, part: number, param: number, value: number): void;
   mm_glide?(slot: number, amount: number): void;
+  mm_rack_param?(slot: number, index: number, module: number, param: number, value: number): void;
   mm_sampler_envelope?(slot: number, attack: number, decay: number, sustain: number, release: number): void;
   mm_patch_buffer?(): number;
   mm_load_patch?(slot: number): void;
@@ -131,6 +132,7 @@ export class Player {
         if (l.kind === laneKind.param) api.mm_param(l.slot, l.id, v);
         else if (l.kind === laneKind.master) api.mm_master?.(l.id, v);
         else if (l.kind === laneKind.kit) api.mm_drum_set?.(l.slot, l.id, l.sub, v);
+        else if (l.kind === laneKind.patch) api.mm_rack_param?.(l.slot, -1, l.id, l.sub, v);
         else if (l.kind === laneKind.glide) api.mm_glide?.(l.slot, v);
         else whole = true;
       }

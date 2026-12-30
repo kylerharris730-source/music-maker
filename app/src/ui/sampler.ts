@@ -17,9 +17,10 @@ import { files } from '../storage';
 import { kitButton } from './kits';
 import { drumNames, padName } from '../audio/drums.ts';
 import { samples, sampleRate, evenSlices, slicesAt, tidyChannels, type SampleAudio } from '../audio/samples.ts';
-import { guessTempo, keyOf, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
+import { guessTempo, keyOf, layerInName, layerVelocities, spreadKeys, mainPitch, noteInName, noteOf, onsets, spectrogramPixels, strongest } from '../audio/sampletools.ts';
 import { secondsBetween } from '../song/tempo.ts';
-import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, type Region, type SamplerSettings, type Slice, type Track, type TrackInput } from '../song/model.ts';
+import { findRegion, findTrack, isStretched, newSampler, type KeyZone, padCount, padNote, samplerSamples, type Region, type SamplerSettings, type Slice, type Track, type TrackInput } from '../song/model.ts';
+import { isBuiltIn } from '../audio/instruments.ts';
 import type { ParamSpec } from '../audio/params.ts';
 import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
@@ -185,7 +186,8 @@ export class SamplerPanel {
     const st = this.state;
     const sampleSelect = h('select', { 'aria-label': 'Sample', title: 'The sample this sampler plays' },
       h('option', { value: '' }, st.song.samples.length ? 'Choose a sample…' : 'No samples yet'),
-      ...st.song.samples.map(x => h('option', { value: String(x.id) }, x.name))) as HTMLSelectElement;
+      // The app's own recordings only where this track plays them.
+      ...st.song.samples.filter(x => !isBuiltIn(x) || samplerSamples(s).includes(x.id)).map(x => h('option', { value: String(x.id) }, x.name))) as HTMLSelectElement;
     sampleSelect.value = s.sample === null ? '' : String(s.sample);
     sampleSelect.addEventListener('change', () => {
       const id = Number(sampleSelect.value);
@@ -461,7 +463,7 @@ export class SamplerPanel {
         h('span.muted-text', {}, 'vel'), numField(z.velLo, 'Lowest velocity', n => change({ velLo: n })), h('span', {}, '–'), numField(z.velHi, 'Highest velocity', n => change({ velHi: n })),
         h('button.icon-button.small', { 'aria-label': `Remove ${name}`, title: 'Remove this zone', onclick: () => putZones(zones.filter((_, j) => j !== i), 'Remove zone') }, '×'));
     });
-    const add = h('button.small', { title: 'Add audio files, each on the keys around its own pitch (from its name, or heard)' }, 'Add samples…');
+    const add = h('button.small', { title: 'Add audio files, each on the keys around its own pitch (from its name, or heard). Pick a whole folder of notes at once; names with soft and loud marks (pp, mf, vel1, soft…) become velocity layers' }, 'Add samples…');
     add.addEventListener('click', () => void this.addZones());
     const spread = h('button.small.quiet', { title: 'Give each sample the keys from halfway to the next lower root to halfway to the next higher one' }, 'Spread keys');
     spread.addEventListener('click', () => putZones(spreadKeys(zones, s.sample !== null ? s.root : null), 'Spread keys'));
@@ -478,19 +480,19 @@ export class SamplerPanel {
     const list = await st.sampling.pick(true);
     if (!list.length) return;
     try {
-      const made: { add: import('../song/commands').Command; frames: number; root: number }[] = [];
+      const made: { add: import('../song/commands').Command; frames: number; root: number; layer: number | null }[] = [];
       for (const f of list) {
         const audio = await st.sampling.decode((await st.sampling.readFile(f)).bytes);
         const heard = mainPitch(audio);
         const root = noteInName(f.name) ?? (heard ? noteOf(heard.hz).note : 60);
-        made.push({ add: await st.sampling.store(audio, f.name.replace(/\.[a-z0-9]+$/i, ''), f.name), frames: audio.frames, root });
+        made.push({ add: await st.sampling.store(audio, f.name.replace(/\.[a-z0-9]+$/i, ''), f.name), frames: audio.frames, root, layer: layerInName(f.name) });
       }
       const h = st.history;
       h.begin(list.length === 1 ? `Add zone ${list[0].name}` : `Add ${list.length} zones`);
-      const zones = [...(this.settings.zones ?? [])];
-      for (const m of made) {
+      const zones = [...(this.settings.zones ?? [])], layers = layerVelocities(made);
+      for (const [i, m] of made.entries()) {
         const id = h.do(m.add)!;
-        zones.push({ sample: id, start: 0, end: m.frames, root: m.root, keyLo: m.root, keyHi: m.root, velLo: 1, velHi: 127 });
+        zones.push({ sample: id, start: 0, end: m.frames, root: m.root, keyLo: m.root, keyHi: m.root, ...layers[i] });
       }
       h.do({ type: 'setSampler', id: t.id, values: { mode: 'classic', zones: spreadKeys(zones, this.settings.sample !== null ? this.settings.root : null) } });
       h.commit();
@@ -1056,17 +1058,5 @@ function withAlpha(hex: string, a: number) {
 }
 
 void gestureSeen;
-
-// Keys for each zone: from halfway to the next lower root to halfway to the
-// next higher one (the main sample's root counts as one), the ends to the edges.
-function spreadKeys(zones: KeyZone[], mainRoot: number | null): KeyZone[] {
-  const roots = [...new Set([...zones.map(z => z.root), ...(mainRoot === null ? [] : [mainRoot])])].sort((a, b) => a - b);
-  return zones.map(z => {
-    const i = roots.indexOf(z.root);
-    const lo = i === 0 ? 0 : Math.floor((roots[i - 1] + z.root) / 2) + 1;
-    const hi = i === roots.length - 1 ? 127 : Math.floor((z.root + roots[i + 1]) / 2);
-    return { ...z, keyLo: lo, keyHi: hi };
-  });
-}
 
 function exportHint(st: AppState) { return st.song.loop.on ? 'the loop range' : 'the whole song'; }

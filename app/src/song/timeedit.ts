@@ -104,7 +104,7 @@ export function rebuild(song: Song, list: Slice[], o: SliceOptions): Song {
   return next;
 }
 
-export function setOptional<K extends 'sections' | 'automation' | 'tempoMap' | 'signatures'>(song: Song, key: K, value: NonNullable<Song[K]>) {
+export function setOptional<K extends 'sections' | 'automation' | 'tempoMap' | 'signatures' | 'masterChain'>(song: Song, key: K, value: NonNullable<Song[K]>) {
   if (value.length) song[key] = value as Song[K]; else delete song[key];
 }
 

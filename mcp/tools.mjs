@@ -65,12 +65,12 @@ export const tools = [
   },
   {
     name: 'sounds',
-    description: 'List the 160 FM sounds by category (Keys, Organ, Lead, Pad, Guitar, Bass, Brass, Woodwind, Strings, Voice, Bells & Mallets, Percussion, Effects). Filter by query or category.',
-    inputSchema: { type: 'object', properties: { query: { type: 'string' }, category: { type: 'string' } } },
+    description: 'List the sounds by category (Keys, Organ, Lead, Pad, Guitar, Bass, Brass, Woodwind, Strings, Voice, Bells & Mallets, Percussion, Effects): 160 FM sounds, recordings of real instruments (piano, harp, mallets, organs and more) and modular racks (acid bass, plucks, pads, chip sounds). Filter by query, category or kind.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, category: { type: 'string' }, kind: { enum: ['fm', 'recorded', 'rack'] } } },
   },
   {
     name: 'controls',
-    description: 'Every setting you can change: track mixer and effect keys with ranges (for setTrackParams and setAutomation), effect presets, master settings (reverb, limiter, gain), automation of any setting including the instruments\' and the master\'s, tempo and time-signature changes, sections, grooves, the 808 drum notes, drum settings and kick presets (for setDrum), and the list of edit commands.',
+    description: 'Every setting you can change: track mixer and effect keys with ranges (for setTrackParams and setAutomation), effect presets, master settings (effects on the whole mix, reverb, limiter, gain), the modules of a rack and how to patch them, automation of any setting including the instruments\' and the master\'s, tempo and time-signature changes, sections, grooves, the 808 drum notes, drum settings and kick presets (for setDrum), and the list of edit commands.',
     inputSchema: { type: 'object', properties: {} },
   },
   {

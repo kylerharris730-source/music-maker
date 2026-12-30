@@ -10,36 +10,46 @@ import { beatFrom, type Anchor } from './audio/anchors.ts';
 import { audioSetting, latencyHints } from './audio/settings.ts';
 import type { Hush } from './audio/compile.ts';
 import type { OutputEvent } from './audio/player.ts';
-import { mixSetup, paramCount, type ChannelSetup } from './audio/mixsetup.ts';
-import { engineParamId, mixParams, slotParams } from './audio/params.ts';
+import { masterTrack, mixSetup, paramCount, type ChainSetup, type ChannelSetup } from './audio/mixsetup.ts';
+import { engineParamId, masterChainOf, mixParams, slotParams } from './audio/params.ts';
 import { maxTracks, patchFromBase64, type Song, type Track } from './song/model.ts';
 import { samplerSetup, samples } from './audio/samples.ts';
 import { engineImports } from './audio/samples-engine.ts';
 import { warps } from './audio/warp.ts';
 import { songWarps } from './audio/warpmap.ts';
 
-// The engine's kind of track: FM synth, 808 kit, or sampler (sampler and audio tracks).
-export const engineKind = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : t.kind === 'bus' ? 3 : 0;
+// The engine's kind of track: FM synth, 808 kit, sampler (sampler and audio tracks), bus or modular rack.
+export const engineKind = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : t.kind === 'bus' ? 3 : t.sound.rack ? 4 : 0;
 export const maxSampleSlots = 1024;
 
 export interface MasterMeter {
   peakL: number; peakR: number; reduction: number;          // linear peaks, limiter dB
   momentary: number; shortTerm: number; integrated: number;  // LUFS
   maxPeak: number; overs: number;                            // dBFS since play; samples over full scale
+  correlation: number;                                       // how alike the sides are: 1 mono, below 0 they cancel
 }
 export interface Meter {
   peak: number; voices: number; tracks: Map<number, number>; master: MasterMeter;
+  raws: Map<number, number>;         // each track's peak before its fader
   reductions: Map<number, number>;   // each track's compression, dB
+  masterReduction: number;           // and that of the effects on the mix
   scope?: Float32Array;              // the analysed track's last 4096 samples, when one is
 }
 // A live input one track listens to: which open input, and which of its channels go left and right.
 export interface Monitor { trackId: number; input: number; left: number; right: number }
 export const maxInputs = 4;      // devices open at once
 
-interface Sent {
-  kind: string; patch: string; engine: string; ops: number; mono: boolean; glide: number; bendRange: number;
+// What a chain of effects was last sent: a track's, or the master's.
+interface SentChain {
   params: Float64Array;          // by engine id; NaN: not sent, or left to automation
   types: number[];               // effect type per slot
+  racks: (Float32Array | null)[];
+}
+const newChain = (): SentChain => ({ params: new Float64Array(paramCount).fill(NaN), types: [], racks: [] });
+interface Sent extends SentChain {
+  kind: number; patch: string; engine: string; ops: number; mono: boolean; glide: number; bendRange: number;
+  rack: Float32Array | null;     // the patch it plays
+  hold: number;
   routing: string;               // output and sends, as sent
   kit: Map<string, number>;      // "part.param" -> value sent
   sampler: string;               // the sampler setup sent, as JSON
@@ -104,6 +114,9 @@ export class Engine {
   private slots = new Map<number, number>();     // track id -> engine slot
   private sent = new Map<number, Sent>();          // by slot
   private masterSent = new Float64Array(masterParams.length).fill(NaN);
+  private masterChain = newChain();
+  private late = 0;                                 // how long everything waits for the slowest track
+  private freed: number[] = [];                     // sample slots let go this time round, not to be filled before the next
   private orderSent = '';
   private maxSlots = maxTracks;
   private compiledFrom: unknown[] = [];
@@ -149,8 +162,10 @@ export class Engine {
     const node = new AudioWorkletNode(context, 'fm-synth', {
       numberOfInputs: maxInputs, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { module },
     });
-    node.connect(context.destination);
+    const out = context.createGain();
+    node.connect(out).connect(context.destination);
     const engine = new Engine(context, node, new EngineInfo(module), module);
+    engine.out = out;
     if (audioSetting.output) await engine.setOutput(audioSetting.output);
     return engine;
   }
@@ -188,6 +203,10 @@ export class Engine {
   scope(trackId: number | 'master' | null) {
     this.send({ type: 'scope', slot: trackId === 'master' ? -2 : trackId === null ? -1 : this.slotOf(trackId) });
   }
+  // Or to one module of a rack: a track's instrument (index -1), or a rack effect in a track's or the master's (null) chain.
+  scopeRack(trackId: number | null, index: number, module: number) {
+    this.send({ type: 'scopeRack', slot: trackId === null ? masterTrack : this.slotOf(trackId), index, module });
+  }
   slotOf(trackId: number | null): number { return trackId === null ? -1 : this.slots.get(trackId) ?? -1; }
 
   // Brings the audio thread in line with the song: sounds, mixer, effects, notes.
@@ -197,6 +216,7 @@ export class Engine {
       this.send({ type: 'release', slot });
       this.send({ type: 'param', slot, id: 3, value: 1 });    // mute
       this.send({ type: 'routing', slot, output: -1, sends: [[-1, 0], [-1, 0], [-1, 0], [-1, 0]] });
+      if (this.sent.get(slot)?.hold) this.send({ type: 'hold', slot, frames: 0 });
       this.slots.delete(id);
       this.sent.delete(slot);
     }
@@ -210,18 +230,20 @@ export class Engine {
     }
     this.syncSamples(song);
     this.outs = new Map(song.tracks.filter(t => t.midiOut).map(t => [t.id, !!t.midiOut!.local]));
-    const mix = mixSetup(song, id => this.slotOf(id));
+    const mix = mixSetup(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id));
     for (const t of song.tracks) this.syncTrack(t, mix.channels.get(t.id)!, song);
     const order = mix.order.join();
     if (order !== this.orderSent) { this.orderSent = order; this.send({ type: 'order', slots: mix.order, all: this.maxSlots }); }
     const moved = new Set((song.automation ?? []).filter(l => l.on && l.points.length).map(l => l.param));
+    this.syncChain(masterTrack, mix.master, this.masterChain, new Set([...moved].filter(k => k.startsWith('fx.')).map(k => engineParamId({ chain: masterChainOf(song) }, k.slice(3)))));
+    if (mix.late !== this.late) { this.late = mix.late; this.send({ type: 'hold', slot: -1, frames: mix.late }); }
     masterParams.forEach((p, id) => {
       if (moved.has(p.key)) { this.masterSent[id] = NaN; return; }
       const v = masterValue(song, p.key);
       if (v !== this.masterSent[id]) { this.masterSent[id] = v; this.send({ type: 'master', id, value: v }); }
     });
 
-    const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent, song.tempoMap, song.signatures, song.automation, this.hush];
+    const inputs = [song.tracks, song.tempo, song.timeSignature, song.loop, song.metronome, song.samples, this.samplesSent, song.tempoMap, song.signatures, song.automation, song.masterChain, this.hush];
     if (inputs.some((x, i) => x !== this.compiledFrom[i])) {
       this.compiledFrom = inputs;
       this.send({ type: 'song', song: compileSong(song, id => this.slotOf(id), id => this.sampleSlotOf(song, id), file => this.sampleSlots.get(file) ?? -1, this.hush) });
@@ -237,8 +259,11 @@ export class Engine {
     for (const [file, slot] of this.sampleSlots) if (!wanted.has(file)) {
       this.send({ type: 'sampleFree', slot });
       this.sampleSlots.delete(file);
+      this.freed.push(slot);
     }
-    const used = new Set(this.sampleSlots.values());
+    // A slot is not filled again at once: an effect made from the old sample is told by the number changing.
+    const used = new Set([...this.sampleSlots.values(), ...this.freed]);
+    this.freed = [];
     for (const file of wanted) {
       if (this.sampleSlots.has(file)) continue;
       const audio = samples.get(file);
@@ -263,20 +288,21 @@ export class Engine {
     if (slot < 0) return;
     let had = this.sent.get(slot);
     if (!had) {
-      had = { kind: '', patch: '', engine: '', ops: -1, mono: false, glide: -1, bendRange: -1, params: new Float64Array(paramCount).fill(NaN),
-        types: [], routing: '', kit: new Map(), sampler: '', lanes: '' };
+      had = { ...newChain(), kind: -1, patch: '', engine: '', ops: -1, mono: false, glide: -1, bendRange: -1, rack: null, hold: 0,
+        routing: '', kit: new Map(), sampler: '', lanes: '' };
       this.sent.set(slot, had);
     }
     const drums = t.kind === 'drums';
-    const sampled = engineKind(t) === 2;
+    const kind = engineKind(t), sampled = kind === 2;
     // Settings automation has let go of go back to the track's own.
     const lanes = t.automation.filter(l => l.on && l.points.length).map(l => l.param);
     const own = lanes.filter(isInstrumentKey).join();
-    if (had.lanes !== own) { had.lanes = own; had.patch = ''; had.sampler = ''; had.glide = -1; }
-    if (had.kind !== t.kind) {
-      this.send({ type: 'kind', slot, value: engineKind(t) });
+    if (had.lanes !== own) { had.lanes = own; had.patch = ''; had.sampler = ''; had.glide = -1; had.rack = null; }
+    if (had.kind !== kind) {
+      this.send({ type: 'kind', slot, value: kind });
       if (drums) { this.send({ type: 'drumReset', slot }); had.kit.clear(); }
-      had.kind = t.kind;
+      had.kind = kind;
+      had.rack = null;
       had.patch = '';
       had.ops = -1;
       had.sampler = '';
@@ -287,6 +313,10 @@ export class Engine {
         : { zones: [], extras: [], envelope: [0.001, 0.3, 1, 0.08] as [number, number, number, number], choke: false };
       const key = JSON.stringify(setup);
       if (had.sampler !== key) { this.send({ type: 'sampler', slot, setup }); had.sampler = key; }
+      if (had.bendRange !== t.bendRange) this.send({ type: 'bendRange', slot, value: t.bendRange });
+      had.bendRange = t.bendRange;
+    } else if (kind === 4) {
+      if (had.rack !== mix.rack) { had.rack = mix.rack; this.send({ type: 'rack', slot, index: -1, data: mix.rack }); }
       if (had.bendRange !== t.bendRange) this.send({ type: 'bendRange', slot, value: t.bendRange });
       had.bendRange = t.bendRange;
     } else if (!drums && t.kind !== 'bus') {
@@ -307,24 +337,30 @@ export class Engine {
       this.syncKit(slot, t, had, new Set(lanes));
     }
 
-    // Mixer and effects. Automated controls are the player's to set. A slot
-    // whose effect changes starts from that effect's defaults in the engine.
+    this.syncChain(slot, mix, had, new Set(t.automation.filter(l => l.on && l.points.length).map(l => engineParamId(t, l.param))));
+    if (had.hold !== mix.hold) { had.hold = mix.hold; this.send({ type: 'hold', slot, frames: mix.hold }); }
+    const routing = JSON.stringify([mix.output, mix.sends]);
+    if (routing !== had.routing) { had.routing = routing; this.send({ type: 'routing', slot, output: mix.output, sends: mix.sends }); }
+  }
+
+  // Mixer and effects. Automated controls are the player's to set. A slot
+  // whose effect changes starts from that effect's defaults in the engine.
+  private syncChain(slot: number, mix: ChainSetup, had: SentChain, automated: Set<number | undefined>) {
     for (let k = 0; k < mix.types.length; k++) {
       if (had.types[k] === mix.types[k]) continue;
       had.types[k] = mix.types[k];
       this.send({ type: 'fxType', slot, index: k, value: mix.types[k] });
       had.params.fill(NaN, mixParams.length + k * slotParams, mixParams.length + (k + 1) * slotParams);
+      had.racks[k] = null;
     }
-    const automated = new Set(t.automation.filter(l => l.on && l.points.length).map(l => engineParamId(t, l.param)));
+    mix.racks.forEach((data, index) => { if (data && had.racks[index] !== data) { had.racks[index] = data; this.send({ type: 'rack', slot, index, data }); } });
     const ids: number[] = [], values: number[] = [];
     mix.params.forEach((v, id) => {
       if (Number.isNaN(v)) return;
-      if (automated.has(id)) { had!.params[id] = NaN; return; }
-      if (v !== had!.params[id]) { had!.params[id] = v; ids.push(id); values.push(v); }
+      if (automated.has(id)) { had.params[id] = NaN; return; }
+      if (v !== had.params[id]) { had.params[id] = v; ids.push(id); values.push(v); }
     });
     if (ids.length) this.send({ type: 'params', slot, ids, values });
-    const routing = JSON.stringify([mix.output, mix.sends]);
-    if (routing !== had.routing) { had.routing = routing; this.send({ type: 'routing', slot, output: mix.output, sends: mix.sends }); }
   }
 
   private syncKit(slot: number, t: Track, had: Sent, moved: Set<string>) {
@@ -375,7 +411,11 @@ export class Engine {
   sustain(trackId: number, down: boolean) { if (this.outside(trackId, 'sustain', down ? 127 : 0)) this.send({ type: 'sustain', slot: this.slotOf(trackId), value: down }); }
   pitchBend(trackId: number, value: number) { if (this.outside(trackId, 'bend', value)) this.send({ type: 'bend', slot: this.slotOf(trackId), value }); }
   modWheel(trackId: number, value: number) { if (this.outside(trackId, 'mod', value)) this.send({ type: 'mod', slot: this.slotOf(trackId), value }); }
-  setVolume(gain: number) { this.send({ type: 'volume', value: gain }); }
+  volume = 0.8;                   // what the speaker slider was last set to
+  private out: GainNode | null = null;
+  setVolume(gain: number) { this.volume = gain; this.send({ type: 'volume', value: gain }); }
+  // Keeps everything running and measured, unheard, while a reference plays in its place.
+  silence(on: boolean) { this.out?.gain.setTargetAtTime(on ? 0 : 1, this.context.currentTime, 0.01); }
   // Plays everything as Cinderlift would: 22,050 Hz, with the game files' 1.8× boost, at the game's 18% music level.
   gameEar = false;
   onGameEar: (on: boolean) => void = () => {};
@@ -446,11 +486,11 @@ export class Engine {
 
   private receive(m: any) {
     if (m.type === 'meter') {
-      const tracks = new Map<number, number>(), reductions = new Map<number, number>();
-      for (const [id, slot] of this.slots) { tracks.set(id, m.tracks[slot]); reductions.set(id, m.reductions?.[slot] ?? 0); }
-      const [peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs] = m.master as number[];
-      this.onMeter({ peak: m.peak, voices: m.voices, tracks, reductions, scope: m.scope,
-        master: { peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs } });
+      const tracks = new Map<number, number>(), raws = new Map<number, number>(), reductions = new Map<number, number>();
+      for (const [id, slot] of this.slots) { tracks.set(id, m.tracks[slot]); raws.set(id, m.raws[slot]); reductions.set(id, m.reductions?.[slot] ?? 0); }
+      const [peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs, correlation] = m.master as number[];
+      this.onMeter({ peak: m.peak, voices: m.voices, tracks, raws, reductions, masterReduction: m.reductions?.[masterTrack] ?? 0, scope: m.scope,
+        master: { peakL, peakR, reduction, momentary, shortTerm, integrated, maxPeak, overs, correlation } });
     } else if (m.type === 'transport') {
       const a: Anchor = { frame: m.frame, beat: m.beat, tempo: m.tempo, tempos: m.tempos, playing: m.playing };
       this.anchors.push(a);

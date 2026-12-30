@@ -2,7 +2,9 @@
 import { patchFromBase64, playedVelocity, quantized, type AutomationLane, type ControlKind, type Song, type Track } from '../song/model.ts';
 import { barStretches, tempoStretches, type BarStretches, type TempoStretches } from '../song/tempo.ts';
 import { lanePoints } from '../song/curve.ts';
-import { engineParamId, masterParamIndex } from './params.ts';
+import { engineParamId, masterChainOf, masterParamIndex } from './params.ts';
+import { patchIndex } from './rack.ts';
+import { masterTrack } from './mixsetup.ts';
 import { envelopeKeys, hasInstrumentKey, isInstrumentKey } from './instrument.ts';
 import { fields } from './dx7.ts';
 import { warpName, warpOffset, warpPlan } from './warpmap.ts';
@@ -12,13 +14,13 @@ import { secondsBetween } from '../song/tempo.ts';
 export const controlCode: Record<ControlKind, number> = { sustain: 0, bend: 1, mod: 2 };
 
 // What an automation lane moves in the engine, by lane.kind.
-export const laneKind = { param: 0, master: 1, voice: 2, kit: 3, envelope: 4, glide: 5 } as const;
+export const laneKind = { param: 0, master: 1, voice: 2, kit: 3, envelope: 4, glide: 5, patch: 6 } as const;
 export interface PlayerLane {
   kind: number;
   slot: number;                  // the master's: -1
-  // param, master: the engine's id. voice: the patch byte. kit: the drum. envelope: which stage.
+  // param, master: the engine's id. voice: the patch byte. kit: the drum. envelope: which stage. patch: the rack's module.
   id: number;
-  sub: number;                   // voice: the bits' place in the byte. kit: the drum's control.
+  sub: number;                   // voice: the bits' place in the byte. kit: the drum's control. patch: the module's setting.
   max: number; mask: number;     // voice: the field's highest value, and its bits
   points: Float64Array;          // song/curve.ts
 }
@@ -108,8 +110,12 @@ export function compileSong(song: Song, slotOf: (trackId: number) => number, sam
   const automation: PlayerLane[] = [];
   const patches: PlayerSong['patches'] = [], envelopes: PlayerSong['envelopes'] = [], outputs: PlayerSong['outputs'] = [];
   for (const lane of song.automation ?? []) {
-    const id = masterParamIndex.get(lane.param);
-    if (lane.on && lane.points.length && id !== undefined) automation.push({ kind: laneKind.master, slot: -1, id, sub: 0, max: 0, mask: 0, points: lanePoints(lane.points) });
+    const own = lane.param.startsWith('fx.');
+    const id = own ? engineParamId({ chain: masterChainOf(song) }, lane.param.slice(3)) : masterParamIndex.get(lane.param);
+    if (!lane.on || !lane.points.length || id === undefined) continue;
+    // The master's effects are a track of the engine's own.
+    if (own) automation.push({ kind: laneKind.param, slot: masterTrack, id, sub: 0, max: 0, mask: 0, points: lanePoints(lane.points) });
+    else automation.push({ kind: laneKind.master, slot: -1, id, sub: 0, max: 0, mask: 0, points: lanePoints(lane.points) });
   }
   for (const track of song.tracks) {
     const slot = slotOf(track.id);
@@ -194,6 +200,10 @@ function playerLane(track: Track, slot: number, lane: AutomationLane): PlayerLan
     return id === undefined ? null : { ...base, kind: laneKind.param, id };
   }
   if (!hasInstrumentKey(track, lane.param)) return null;
+  if (lane.param.startsWith('patch.')) {
+    const at = patchIndex(track.sound.rack!, lane.param);
+    return at && { ...base, kind: laneKind.patch, id: at[0], sub: at[1] };
+  }
   if (lane.param === 'glide') return { ...base, kind: laneKind.glide, id: 0 };
   if (lane.param.startsWith('voice.')) {
     const f = fields.get(lane.param.slice(6));

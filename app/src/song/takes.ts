@@ -6,7 +6,7 @@
 // trimming, splitting, moving and copying a clip need to know nothing of its
 // takes. A clip with one recording and no takes is the same thing with that
 // recording lying at 0.
-import { clipBeatsAt, clipSourceTime, regionEnd, type AudioClip, type CompPoint, type Region, type Song, type Take } from './model.ts';
+import { effectSamples, samplerSamples, clipBeatsAt, clipSourceTime, regionEnd, type AudioClip, type CompPoint, type Region, type Song, type Take } from './model.ts';
 
 const eps = 1e-6;
 // Where one take hands over to another they fade across this much, in seconds.
@@ -77,6 +77,15 @@ export function clipParts(song: Song, r: Region): ClipPart[] {
 
 // Every sample a clip may play, its unheard takes included.
 export const clipSamples = (c: AudioClip): number[] => [...new Set([c.sample, ...(c.takes ?? []).map(t => t.sample)])];
+// Every sample something in the song needs: samplers, clips with their takes, and effects.
+export function neededSamples(song: Song): Set<number> {
+  const ids = effectSamples(song);
+  for (const t of song.tracks) {
+    if (t.sampler) for (const id of samplerSamples(t.sampler)) ids.add(id);
+    for (const r of t.regions) if (r.audio) for (const id of clipSamples(r.audio)) ids.add(id);
+  }
+  return ids;
+}
 
 // The earliest time a clip has audio for: how far its start can be drawn back.
 export const clipReach = (c: AudioClip): number => c.takes ? Math.min(...c.takes.map(t => t.at)) : 0;

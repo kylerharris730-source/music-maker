@@ -5,7 +5,10 @@
 
 import { secondsBetween, beatAfter, type SignaturePoint, type TempoPoint, type Timed } from './tempo.ts';
 
+import type { RackPatch } from '../audio/rack.ts';
+
 export type { SignaturePoint, TempoPoint } from './tempo.ts';
+export type { RackPatch } from '../audio/rack.ts';
 
 export type EngineModel = 'fm1' | 'clean';
 export type ControlKind = 'sustain' | 'bend' | 'mod';
@@ -179,6 +182,7 @@ export interface KeyZone {
   velLo: number; velHi: number;
   tune?: number;
   gainDb?: number;
+  loopStart?: number; loopEnd?: number;   // frames it repeats while the note is held (absent: it plays once)
 }
 
 // Every sample a sampler plays.
@@ -188,6 +192,13 @@ export function samplerSamples(s: SamplerSettings): number[] {
   for (const x of s.slices) if (x.sample !== undefined) ids.add(x.sample);
   for (const z of s.zones ?? []) ids.add(z.sample);
   return [...ids];
+}
+
+// The samples effects use: a Space can take its echo from a recording.
+export function effectSamples(song: Pick<Song, 'tracks' | 'master'>): Set<number> {
+  const ids = new Set<number>();
+  for (const values of [song.master, ...song.tracks.map(t => t.fx)]) for (const [key, v] of Object.entries(values)) if (v && /(^|\.)space\d*\.sample$/.test(key)) ids.add(v);
+  return ids;
 }
 
 // A sampler track. Chop mode cuts one sample across 16 pads, played by notes
@@ -234,6 +245,7 @@ export interface TrackSound {
   trimDb: number;      // levels this sound against the others
   ops?: number;        // operators on: bit 5 = OP1 .. bit 0 = OP6; absent = all six
   edited?: boolean;    // changed in the sound editor since it was picked
+  rack?: RackPatch;    // a modular rack instead of the FM voice (audio/rack.ts)
 }
 
 // A bus plays no notes or clips: other tracks play into it (their output) or
@@ -269,6 +281,7 @@ export interface Track {
   sampler?: SamplerSettings;   // sampler tracks
   folder?: number;             // the folder it is in; a folder's tracks sit together
   chain?: string[];            // its effects in order: "eq", "comp", "eq2"…; absent: the classic chain (audio/params.ts)
+  racks?: Record<string, RackPatch>;   // what is in each rack effect of its chain: "rack", "rack2"…
   output?: number;             // the bus it plays into; absent: the master
   sends?: Send[];              // up to four
   color?: string;              // "#rrggbb"; absent: one picked for it by its id
@@ -337,7 +350,9 @@ export interface Song {
   folders: Folder[];
   tracks: Track[];
   samples: SampleInfo[];
-  master: Record<string, number>;   // reverb, limiter and master gain that differ from the defaults
+  master: Record<string, number>;   // reverb, limiter, master gain and the master's effects ("fx.eq.low") that differ from the defaults
+  masterChain?: string[];           // effects on the whole mix, before the master gain and limiter; absent: none
+  masterRacks?: Record<string, RackPatch>;
   nextId: number;
   view: SongView;            // where you left off; not part of undo
 }

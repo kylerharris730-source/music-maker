@@ -57,13 +57,16 @@ export function promptDialog(message: string, value: string, action: string): Pr
   });
 }
 
-export interface MenuItem { label: string; action: () => void; danger?: boolean; disabled?: boolean; hint?: string }
-export function contextMenu(x: number, y: number, items: (MenuItem | null)[]) {
+export interface MenuItem { label: string; action: () => void; danger?: boolean; disabled?: boolean; hint?: string; title?: string }
+// A string is a heading over what follows it; null, a line.
+export function contextMenu(x: number, y: number, items: (MenuItem | string | null)[], className = '') {
   document.querySelector('.menu')?.remove();
   const menu = h('div.menu', { role: 'menu' });
+  if (className) menu.classList.add(className);
   for (const item of items) {
     if (!item) { menu.append(h('div.menu-sep')); continue; }
-    const b = h(`button.menu-item${item.danger ? '.danger' : ''}`, { role: 'menuitem', disabled: item.disabled ?? false },
+    if (typeof item === 'string') { menu.append(h('div.menu-title', {}, item)); continue; }
+    const b = h(`button.menu-item${item.danger ? '.danger' : ''}`, { role: 'menuitem', disabled: item.disabled ?? false, title: item.title },
       h('span', {}, item.label), item.hint ? h('kbd', {}, item.hint) : null);
     b.addEventListener('click', () => { close(); item.action(); });
     menu.append(b);

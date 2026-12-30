@@ -1,7 +1,10 @@
 import './style.css';
 import { h } from './dom';
 import { Engine } from './engine';
-import { loadLibrary, type Sound } from './library';
+import { librarySounds, loadLibrary } from './library';
+import { loadInstruments, recordedName } from './audio/instruments.ts';
+import { addSoundTrack, chooseSound, librarySoundFor } from './ui/instruments';
+import { RecordedPanel } from './ui/recorded';
 import { SampleBrowser } from './ui/samplebrowser';
 import { Notes } from './notes';
 import { SoundBrowser } from './browser';
@@ -44,11 +47,12 @@ declare global {
 async function boot() {
   const root = document.getElementById('app')!;
   root.replaceChildren(h('div.loading', {}, 'Starting the synth…'));
-  const [engine, sounds] = await Promise.all([Engine.start(), loadLibrary()]);
+  const [engine, sounds, recorded] = await Promise.all([Engine.start(), loadLibrary(), loadInstruments()]);
   engine.setVolume(Number(localStorage.getItem('volume') ?? 0.8));
 
   const history = new History(newSong());
   const state = new AppState(history, engine, sounds);
+  state.library = librarySounds(sounds, recorded);
   const session = new Session(history);
   const sampling = new Sampling(state, session);
   state.sampling = sampling;
@@ -63,7 +67,6 @@ async function boot() {
   };
   const notes = new Notes(engine, () => state.playedTracks);
   const recorder = new Recorder(state, notes);
-  const patchToSound = new Map<string, Sound>();
   const firstSound = () => soundOf(sounds[0]);
   const demo = () => buildDemo(name => {
     const found = sounds.find(x => x.name === name);
@@ -89,20 +92,10 @@ async function boot() {
   if (engine.outputProblem) setTimeout(() => state.toast(engine.outputProblem!), 500);
 
   // --- Views ------------------------------------------------------------------
-  const browser = new SoundBrowser(sounds, sounds[0], sound => {
-    const s = state;
-    const t = s.selectedTrack;
-    if (!t) {
-      const id = s.do({ type: 'addTrack', sound: soundOf(sound) });
-      if (id !== undefined) s.selectTrack(id);
-      return;
-    }
-    // Keep the track's engine choice when trying other sounds.
-    s.do({ type: 'setTrackSound', id: t.id, sound: { ...soundOf(sound), engine: t.sound.engine } }, 'Change sound', `sound:${t.id}`);
-  });
+  const browser = new SoundBrowser(state.library, state.library[0], sound => chooseSound(state, sound), () => state.libraryChanged());
+  state.libraryChanged = () => { state.library = librarySounds(sounds, recorded); browser.refresh(state.library); };
   browser.element.addEventListener('pointerdown', () => { state.focus = 'browser'; });
   browser.element.addEventListener('focusin', () => { state.focus = 'browser'; });
-  for (const s of sounds) patchToSound.set(soundOf(s).patch, s);
   state.librarySound = () => browser.selected;
 
   const arrange = new Arrange(state, recorder);
@@ -116,6 +109,7 @@ async function boot() {
   const mixer = new MixerPanel(state);
   const automation = new AutomationPanel(state);
   const samplerPanel = new SamplerPanel(state, notes);
+  const recordedPanel = new RecordedPanel(state);
   const audioPanel = new AudioPanel(state);
   // Pads light up whichever keyboard plays them.
   const pianoLights = notes.onChange;
@@ -131,9 +125,7 @@ async function boot() {
   const record = () => {
     if (state.recording) { void recorder.stop(); return; }
     if (!state.song.tracks.length) {
-      const id = state.do({ type: 'addTrack', sound: soundOf(browser.selected) });
-      if (id === undefined) return;
-      state.selectTrack(id);
+      if (addSoundTrack(state, browser.selected) === null) return;
     }
     const onto = state.recordTracks;
     if (!onto.length) { state.toast('A bus has nothing to record: select or arm another track'); return; }
@@ -195,8 +187,7 @@ async function boot() {
   state.showLibrary = () => {
     setLibrary(true);
     showLibraryTab('sounds');
-    const t = state.selectedTrack;
-    browser.show(t ? patchToSound.get(t.sound.patch) ?? null : null);
+    browser.show(librarySoundFor(state.library, state.selectedTrack));
   };
 
   const topbar = new TopBar(state, {
@@ -217,6 +208,7 @@ async function boot() {
   const soundPanelFor = () => {
     const kind = state.selectedTrack?.kind;
     if (kind === 'bus') { busPanel.update(); return busPanel.element; }
+    if (recordedName(state.selectedTrack)) { recordedPanel.update(); return recordedPanel.element; }
     return kind === 'drums' ? kitPanel.element : kind === 'sampler' ? samplerPanel.element : kind === 'audio' ? audioPanel.element : soundPanel.element;
   };
   const panelFor = (key: Panel): HTMLElement => {
@@ -235,7 +227,7 @@ async function boot() {
   const tabNames: Record<Panel, () => string> = {
     editor: () => stepsShown() ? 'Step grid' : state.editingRegion?.track.kind === 'audio' ? 'Clip' : 'Piano roll',
     keyboard: () => 'Keyboard',
-    sound: () => ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound', bus: 'Bus' })[state.selectedTrack?.kind ?? 'instrument'],
+    sound: () => recordedName(state.selectedTrack) ? 'Sound' : ({ drums: 'Kit', sampler: 'Sampler', audio: 'Audio', instrument: 'Sound', bus: 'Bus' })[state.selectedTrack?.kind ?? 'instrument'],
     effects: () => 'Effects', mixer: () => 'Mixer', automation: () => 'Automation',
   };
   const tabs = (['editor', 'keyboard', 'sound', 'effects', 'mixer', 'automation'] as Panel[]).map(key => {
@@ -288,6 +280,8 @@ async function boot() {
       if (el === automation.element) automation.update();
       if (el === samplerPanel.element) samplerPanel.update();
       if (el === audioPanel.element) audioPanel.update();
+      if (el === soundPanel.element) soundPanel.shownNow();
+      if (el === effectsPanel.element) effectsPanel.shownNow();
     }
   };
 
@@ -300,7 +294,7 @@ async function boot() {
 
   // --- Keeping everything in step with the song ----------------------------------
   let lastTrackShown: number | null = -1;
-  let lastPatchShown = '';
+  let lastSoundShown: unknown = null;
   let samplesSeen: unknown = null;
   history.onChange = (song, why) => {
     engine.sync(song);
@@ -318,10 +312,10 @@ async function boot() {
     session.changed();
     // Show the selected track's sound in the library.
     const t = findTrack(song, song.view.selectedTrack) ?? song.tracks[0] ?? null;
-    if (t && (t.id !== lastTrackShown || t.sound.patch !== lastPatchShown)) {
+    if (t && (t.id !== lastTrackShown || t.sound !== lastSoundShown)) {
       lastTrackShown = t.id;
-      lastPatchShown = t.sound.patch;
-      browser.show(patchToSound.get(t.sound.patch) ?? null);
+      lastSoundShown = t.sound;
+      browser.show(librarySoundFor(state.library, t));
     }
     libraryFor.textContent = t ? `for “${t.name}”` : '';
     showPanel();
@@ -333,7 +327,8 @@ async function boot() {
     const dropouts = engine.dropouts?.events ?? null;
     topbar.meter(m, dropouts);
     arrange.meter(m.tracks);
-    mixer.meter(m.tracks, m.master, dropouts, m.reductions);
+    mixer.meter(m, dropouts);
+    soundPanel.meter(m);
     effectsPanel.meter(m);
   };
   engine.onDelay = () => {
@@ -356,7 +351,7 @@ async function boot() {
         if (panel === 'mixer') mixer.tick();
         if (panel === 'automation') automation.tick();
         if (panel === 'keyboard') keyboard.tick();
-        if (panel === 'sound') { soundPanel.tick(); kitPanel.tick(); samplerPanel.tick(); audioPanel.tick(); }
+        if (panel === 'sound') { soundPanel.tick(); kitPanel.tick(); samplerPanel.tick(); recordedPanel.tick(); audioPanel.tick(); }
         topbar.tick();
       }
     }
@@ -420,7 +415,7 @@ async function boot() {
     sustain: (down, t) => keyboard.setSustain(down, t),
     modWheel: (v, t) => { keyboard.mod.value = String(v); notes.control('mod', v, t); },
     pitchBend: (v, t) => { keyboard.bend.value = String(v); notes.control('bend', v, t); },
-    program: i => { if (sounds[i]) browser.select(sounds[i]); },
+    program: i => { if (sounds[i]) browser.select(state.library.find(s => s.fm === sounds[i])!); },
     devicesChanged: names => {
       topbar.midiText.textContent = names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: no keyboard connected';
     },

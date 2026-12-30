@@ -5,13 +5,14 @@ import {
   maxTempo, maxTracks, minTempo, newSampler, padCount, playedVelocity, samplerSamples, quantized, regionEnd, tidyFolders,
   type AudioClip, type Folder, type WarpMarker, clipSourceTime, type AutomationLane, type AutomationPoint, type Control, type ControlKind, type Groove, type Marker, type MidiOut, type Note, type Quantize, type Region,
   type SampleInfo, type SamplerSettings, type Slice, type Song, type Track, type TrackKind, type TrackSound,
-  type Send, type Section, type Take, type TempoPoint, type TrackInput, routingProblem, drumSound, samplerSound, isStretched,
+  type Send, type Section, type Take, type TempoPoint, type TrackInput, routingProblem, drumSound, samplerSound, isStretched, effectSamples,
 } from './model.ts';
 import { barRound, beatAfter, secondsBetween } from './tempo.ts';
-import { clipSamples, clipWindow, compWith, overlapOf, plainIfOne, tidyComp, withTakes, withoutTake } from './takes.ts';
+import { neededSamples, clipSamples, clipWindow, compWith, overlapOf, plainIfOne, tidyComp, withTakes, withoutTake } from './takes.ts';
 import { liftLanes, rebuild, replaceLanes, setOptional, tidySignatures, type LaneClip, type Slice as TimeSlice } from './timeedit.ts';
 import { isInstrumentKey } from '../audio/instrument.ts';
-import { canAutomate, chainOf, classicChain, clampParam, instanceType, masterSpec, maxChain, maxSends, trackSpec } from '../audio/params.ts';
+import { cleanPatch, editPatch, newPatch, type RackEdit, type RackPatch } from '../audio/rack.ts';
+import { canAutomate, chainOf, classicChain, clampParam, instanceType, masterChainOf, masterSpec, maxChain, maxSends, trackSpec, type ParamSpec } from '../audio/params.ts';
 
 export type NoteInput = Omit<Note, 'id'>;
 export type RegionInput = Partial<Omit<Region, 'id' | 'notes' | 'quantize' | 'audio'>> & { notes?: NoteInput[]; quantize?: Partial<Quantize>; audio?: Partial<AudioClip> & { sample: number } };
@@ -78,7 +79,10 @@ export type Command =
   | { type: 'removeNotes'; regionId: number; ids: number[] }
   | { type: 'setControls'; regionId: number; kind: ControlKind; from: number; to: number; points: { beat: number; value: number }[] }
   | { type: 'setTrackParams'; id: number; values: Settings; reset?: boolean }   // reset: everything else back to default first
-  | { type: 'setChain'; id: number; chain: string[] }      // the effects in order; settings of ones left out are dropped
+  | { type: 'setChain'; id: number | null; chain: string[] }      // the effects in order (id null: the master's); settings of ones left out are dropped
+  // A modular rack (audio/rack.ts): the track's sound, or a rack effect in its
+  // chain (id null: the master's). patch replaces it; edit changes parts of it.
+  | { type: 'setRack'; id: number | null; effect?: string; patch?: Partial<RackPatch>; edit?: RackEdit }
   | { type: 'setRouting'; id: number; output?: number | null; sends?: Send[] }   // output null: the master
   | { type: 'setDrum'; id: number; values: Settings }
   | { type: 'setMaster'; values: Settings }
@@ -90,7 +94,8 @@ export type Command =
   | { type: 'setSampler'; id: number; values: SamplerValues }
   // Between the 808 kit and a sampler, for changing a drum track's kit. Notes
   // move to the pitches that play the same drums (old pitch -> new).
-  | { type: 'setTrackKind'; id: number; kind: 'drums' | 'sampler'; pitches?: Record<number, number> };
+  // Also between an instrument and a sampler, for its sound to come from recordings or not (sound: what it is called).
+  | { type: 'setTrackKind'; id: number; kind: 'drums' | 'sampler' | 'instrument'; sound?: TrackSound; pitches?: Record<number, number> };
 
 export class CommandError extends Error {}
 
@@ -269,7 +274,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       if (song.tracks.length >= maxTracks) throw new CommandError(`A song can have ${maxTracks} tracks`);
       const id = song.nextId;
       const track: Track = {
-        id, name: cmd.name ?? (cmd.kind === 'bus' ? 'Bus' : cmd.sound.name), kind: cmd.kind ?? 'instrument', sound: cmd.sound,
+        id, name: cmd.name ?? (cmd.kind === 'bus' ? 'Bus' : cmd.sound.name), kind: cmd.kind ?? 'instrument', sound: cleanSound(cmd.sound),
         volumeDb: 0, pan: 0, mute: false, solo: false, mono: false, glide: 0, bendRange: 2,
         fx: {}, kit: {}, automation: [], regions: [],
         ...(cmd.kind === 'sampler' ? { sampler: newSampler() } : {}),
@@ -283,7 +288,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
     }
     case 'removeTrack':
       // Whatever played into it, sent to it or listened to it lets go.
-      return { song: { ...song, tracks: song.tracks.filter(t => t.id !== cmd.id).map(t => forgetTrack(t, cmd.id)) } };
+      return { song: { ...song, tracks: song.tracks.filter(t => t.id !== cmd.id).map(t => forgetTrack(t, cmd.id)),
+        master: Object.values(song.master).includes(cmd.id) ? Object.fromEntries(Object.entries(song.master).filter(([k, v]) => !(k.endsWith('.sidechain') && v === cmd.id))) : song.master } };
     case 'moveTrack': {
       const tracks = song.tracks.filter(t => t.id !== cmd.id);
       const track = song.tracks.find(t => t.id === cmd.id);
@@ -338,8 +344,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       }, p.color), midiOut), input));
     }
     case 'setTrackSound':
-      return mapTrack(song, cmd.id, t => ({
-        ...t, sound: cmd.sound,
+      return mapTrack(song, cmd.id, t => withSound(t, {
+        ...t, sound: cleanSound(cmd.sound),
         // A track still named after its old sound takes the new sound's name.
         name: t.name === t.sound.name ? cmd.sound.name : t.name,
       }));
@@ -525,10 +531,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
           const spec = trackSpec(key);
           if (!spec || key === 'trim' || key === 'mute') throw new CommandError(`No setting called ${key}`);
           let v = value === null ? spec.def : clampParam(spec, finite(value, key));
-          if (spec.track && v) {
-            v = Math.round(v);
-            if (v === t.id || !song.tracks.some(x => x.id === v)) throw new CommandError(`No other track ${v} to listen to`);
-          }
+          v = checkRef(song, spec, v, t.id);
           if (key === 'volume') volumeDb = v;
           else if (key === 'pan') pan = v;
           else if (v === spec.def) delete fx[key];
@@ -536,22 +539,60 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         }
         return { ...t, fx, volumeDb, pan };
       });
-    case 'setChain':
+    case 'setChain': {
+      const seen = new Set<string>();
+      if (cmd.chain.length > maxChain) throw new CommandError(`A track has room for ${maxChain} effects`);
+      for (const inst of cmd.chain) {
+        if (!/^[a-z]+([2-9]|1[0-2])?$/.test(inst) || !instanceType(inst)) throw new CommandError(`No effect called ${inst}`);
+        if (seen.has(inst)) throw new CommandError(`${inst} is in the chain twice`);
+        seen.add(inst);
+      }
+      const racksOf = (racks: Record<string, RackPatch> | undefined) => Object.fromEntries(Object.entries(racks ?? {}).filter(([k]) => seen.has(k)));
+      if (cmd.id === null) {
+        const keep = (key: string) => !key.startsWith('fx.') || seen.has(key.split('.')[1]);
+        const next: Song = { ...song, master: Object.fromEntries(Object.entries(song.master).filter(([k]) => keep(k))) };
+        setOptional(next, 'automation', (song.automation ?? []).filter(l => keep(l.param)));
+        setOptional(next, 'masterChain', [...cmd.chain]);
+        const racks = racksOf(song.masterRacks);
+        if (Object.keys(racks).length) next.masterRacks = racks; else delete next.masterRacks;
+        return { song: next };
+      }
       return mapTrack(song, cmd.id, t => {
-        if (cmd.chain.length > maxChain) throw new CommandError(`A track has room for ${maxChain} effects`);
-        const seen = new Set<string>();
-        for (const inst of cmd.chain) {
-          if (!/^[a-z]+([2-9]|1[0-2])?$/.test(inst) || !instanceType(inst)) throw new CommandError(`No effect called ${inst}`);
-          if (seen.has(inst)) throw new CommandError(`${inst} is in the chain twice`);
-          seen.add(inst);
-        }
         const keep = (key: string) => !key.includes('.') || isInstrumentKey(key) || seen.has(key.slice(0, key.indexOf('.')));
         const fx = Object.fromEntries(Object.entries(t.fx).filter(([k]) => keep(k)));
         const next: Track = { ...t, fx, automation: t.automation.filter(l => keep(l.param)) };
         if (cmd.chain.join() === classicChain.join()) delete next.chain;
         else next.chain = [...cmd.chain];
+        const racks = racksOf(t.racks);
+        if (Object.keys(racks).length) next.racks = racks; else delete next.racks;
         return next;
       });
+    }
+    case 'setRack': {
+      const made = (now: RackPatch, as: 'instrument' | 'effect') => {
+        try {
+          const patch = cmd.patch ? cleanPatch(cmd.patch, as) : now;
+          return cmd.edit ? editPatch(patch, cmd.edit, as) : patch;
+        } catch (err) { throw new CommandError((err as Error).message); }
+      };
+      const fx = cmd.effect;
+      if (fx !== undefined) {
+        const t = cmd.id === null ? null : song.tracks.find(x => x.id === cmd.id);
+        if (cmd.id !== null && !t) throw new CommandError(`No track ${cmd.id}`);
+        if (instanceType(fx)?.id !== 'rack' || !(t ? chainOf(t) : masterChainOf(song)).includes(fx)) throw new CommandError(`No rack effect called ${fx} here`);
+        const racks = t ? t.racks : song.masterRacks;
+        const next = { ...racks, [fx]: made(racks?.[fx] ?? newPatch('effect'), 'effect') };
+        return t ? mapTrack(song, t.id, x => ({ ...x, racks: next })) : { song: { ...song, masterRacks: next } };
+      }
+      return mapTrack(song, cmd.id ?? -1, t => {
+        if (t.kind !== 'instrument') throw new CommandError('Only an instrument track can play a rack');
+        const now = t.sound.rack;
+        if (!now && !cmd.patch) throw new CommandError(`“${t.name}” does not play a rack: give it a whole patch`);
+        const sound: TrackSound = now ? { ...t.sound, rack: made(now, 'instrument'), edited: true }
+          : { name: 'My rack', source: 'Rack', patch: '', engine: 'clean', trimDb: 0, rack: made(newPatch('instrument'), 'instrument') };
+        return withSound(t, { ...t, sound, name: t.name === t.sound.name ? sound.name : t.name });
+      });
+    }
     case 'setRouting': {
       const t = song.tracks.find(x => x.id === cmd.id);
       if (!t) throw new CommandError(`No track ${cmd.id}`);
@@ -588,7 +629,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       for (const [key, value] of Object.entries(cmd.values)) {
         const spec = masterSpec(key);
         if (!spec) throw new CommandError(`No master setting called ${key}`);
-        const v = value === null ? spec.def : clampParam(spec, finite(value, key));
+        const v = value === null ? spec.def : checkRef(song, spec, clampParam(spec, finite(value, key)), null);
         if (v === spec.def) delete master[key];
         else master[key] = v;
       }
@@ -629,8 +670,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return { song: { ...song, samples: song.samples.map(s => s.id === cmd.id ? { ...s, name: cmd.name.trim() || s.name } : s) } };
     }
     case 'removeSample': {
-      const used = song.tracks.some(t => (t.sampler && samplerSamples(t.sampler).includes(cmd.id)) || t.regions.some(r => r.audio && clipSamples(r.audio).includes(cmd.id)));
-      if (used) throw new CommandError('That sample is still used by a track');
+      if (neededSamples(song).has(cmd.id)) throw new CommandError('That sample is still used by a track');
       return { song: { ...song, samples: song.samples.filter(s => s.id !== cmd.id) } };
     }
     case 'setSampler':
@@ -642,11 +682,13 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       // Regions linked with another track's go their own way: the pitches change on this one alone.
       const shared = new Set(song.tracks.filter(x => x.id !== cmd.id).flatMap(x => x.regions.map(r => r.link)));
       const next = mapTrack(song, cmd.id, t => {
-        if (![t.kind, cmd.kind].every(k => k === 'drums' || k === 'sampler')) throw new CommandError('Only drum and sampler tracks can swap kits');
+        if (t.kind === 'audio' || t.kind === 'bus') throw new CommandError('Only drum, sampler and instrument tracks can change what plays them');
+        if (cmd.kind === 'instrument' && !cmd.sound) throw new CommandError('An instrument track needs a sound');
         const { sampler, ...rest } = t;
         const to = (p: number) => clamp(Math.round(finite(cmd.pitches?.[p] ?? p, 'pitch')), 0, 127);
         return {
-          ...rest, kind: cmd.kind, sound: cmd.kind === 'drums' ? drumSound : samplerSound,
+          ...rest, kind: cmd.kind, sound: cmd.sound ? cleanSound(cmd.sound) : cmd.kind === 'drums' ? drumSound : samplerSound,
+          name: cmd.sound && t.name === t.sound.name ? cmd.sound.name : t.name,
           ...(cmd.kind === 'sampler' ? { sampler: sampler ?? newSampler() } : {}),
           automation: t.kind === cmd.kind ? t.automation : t.automation.filter(l => !isInstrumentKey(l.param)),
           regions: t.regions.map(r => ({ ...(shared.has(r.link) ? withoutLink(r) : r), notes: sortNotes(r.notes.map(n => ({ ...n, pitch: to(n.pitch) }))) })),
@@ -655,6 +697,26 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return { song: dropLoneLinks(next.song) };
     }
   }
+}
+
+// A sound as kept: a rack's patch checked, and no rack where there is none.
+function cleanSound(s: TrackSound): TrackSound {
+  if (!s.rack) return s;
+  try { return { ...s, rack: cleanPatch(s.rack, 'instrument') }; } catch (err) { throw new CommandError((err as Error).message); }
+}
+// After a sound changes, lanes that moved something it no longer has go.
+function withSound(before: Track, t: Track): Track {
+  if (!before.sound.rack && !t.sound.rack) return t;
+  const automation = t.automation.filter(l => !isInstrumentKey(l.param) || canAutomate(t, l.param));
+  return automation.length === t.automation.length ? t : { ...t, automation };
+}
+// A setting that names another track or a sample: it has to be there.
+function checkRef(song: Song, spec: ParamSpec, value: number, self: number | null): number {
+  if (!(spec.track || spec.sample) || !value) return value;
+  const v = Math.round(value);
+  if (spec.track && (v === self || !song.tracks.some(x => x.id === v))) throw new CommandError(`No other track ${v} to listen to`);
+  if (spec.sample && !song.samples.some(x => x.id === v)) throw new CommandError(`No sample with id ${v}`);
+  return v;
 }
 
 function sampleOf(song: Song, id: number): SampleInfo {
@@ -777,12 +839,14 @@ function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
     const start = pos(z.start, 'zone start', n), end = pos(z.end, 'zone end', n) || n;
     const keyLo = clamp(Math.round(finite(z.keyLo, 'lowest key')), 0, 127), keyHi = clamp(Math.round(finite(z.keyHi, 'highest key')), 0, 127);
     const velLo = clamp(Math.round(finite(z.velLo, 'lowest velocity')), 1, 127), velHi = clamp(Math.round(finite(z.velHi, 'highest velocity')), 1, 127);
+    const loopStart = pos(z.loopStart ?? 0, 'zone loop start', n), loopEnd = pos(z.loopEnd ?? 0, 'zone loop end', n);
     return {
       sample: z.sample, start: Math.min(start, end), end: Math.max(start, end),
       root: clamp(Math.round(finite(z.root, 'root')), 0, 127),
       keyLo: Math.min(keyLo, keyHi), keyHi: Math.max(keyLo, keyHi), velLo: Math.min(velLo, velHi), velHi: Math.max(velLo, velHi),
       ...(z.tune ? { tune: clamp(finite(z.tune, 'tune'), -48, 48) } : {}),
       ...(z.gainDb ? { gainDb: clamp(finite(z.gainDb, 'gain'), -60, 24) } : {}),
+      ...(loopEnd - loopStart >= 32 ? { loopStart, loopEnd } : {}),
     };
   });
   const out: SamplerSettings = {
@@ -834,6 +898,7 @@ export function duplicateTrack(t: Track, index: number): { add: Command; rest: (
     rest: copy => [
       { type: 'updateTrack', id: copy, props: { volumeDb: t.volumeDb, pan: t.pan, mono: t.mono, glide: t.glide, bendRange: t.bendRange, ...(t.color ? { color: t.color } : {}) } },
       ...(t.chain ? [{ type: 'setChain', id: copy, chain: t.chain } as Command] : []),
+      ...Object.entries(t.racks ?? {}).map(([effect, patch]) => ({ type: 'setRack', id: copy, effect, patch }) as Command),
       ...(t.output !== undefined || t.sends ? [{ type: 'setRouting', id: copy, output: t.output ?? null, sends: t.sends ?? [] } as Command] : []),
       ...(Object.keys(t.fx).length ? [{ type: 'setTrackParams', id: copy, values: t.fx } as Command] : []),
       ...(t.kind === 'drums' && Object.keys(t.kit).length ? [{ type: 'setDrum', id: copy, values: t.kit } as Command] : []),

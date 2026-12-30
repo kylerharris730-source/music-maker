@@ -1,9 +1,11 @@
 // The settings of a track's instrument, under the same kind of keys as its
 // mixer and effects (audio/params.ts), so automation and hardware knobs can
 // move them: "voice.op1.level" (FM sounds; audio/dx7.ts has the fields),
-// "kit.0.2" (the 808 kit: part.control), "sampler.attack" and "glide".
+// "kit.0.2" (the 808 kit: part.control), "sampler.attack", "glide", and
+// "patch.filter1.cutoff" for a rack (audio/rack.ts).
 import { fields, get, initVoice } from './dx7.ts';
 import { drumParts, kitPart } from './drums.ts';
+import { patchKeys, patchIndex, patchSpec, patchValue } from './rack.ts';
 import type { ParamSpec } from './params.ts';
 import { patchFromBase64, type Track } from '../song/model.ts';
 
@@ -15,7 +17,7 @@ export interface KitInfo {
 let kitInfo: KitInfo | null = null;
 export function setKitInfo(info: KitInfo) { kitInfo = info; specs.clear(); }
 
-const prefixes = ['voice', 'kit', 'sampler'];
+const prefixes = ['voice', 'kit', 'sampler', 'patch'];
 export const isInstrumentKey = (key: string) => key === 'glide' || prefixes.some(p => key.startsWith(`${p}.`));
 
 const envelope: Record<string, [string, number, number, number, ParamSpec['unit']]> = {
@@ -31,6 +33,7 @@ export function instrumentSpec(key: string): ParamSpec | undefined {
 }
 
 function makeSpec(key: string): ParamSpec | undefined {
+  if (key.startsWith('patch.')) return patchSpec(key);
   if (key === 'glide') return { key, name: 'Glide', min: 0, max: 99, def: 0, unit: '', integer: true };
   const env = envelope[key];
   if (env) return { key, name: env[0], min: env[1], max: env[2], def: env[3], unit: env[4], ...(env[4] === 'ms' ? { curve: 'log' as const } : {}) };
@@ -54,6 +57,7 @@ function makeSpec(key: string): ParamSpec | undefined {
 // Where a track's instrument has a setting now, without automation.
 export function instrumentValue(t: Track, key: string): number {
   if (key === 'glide') return t.glide;
+  if (key.startsWith('patch.')) return t.sound.rack ? patchValue(t.sound.rack, key) : instrumentSpec(key)?.def ?? 0;
   if (key.startsWith('voice.')) return t.sound.patch ? get(patchFromBase64(t.sound.patch), key.slice(6)) : instrumentSpec(key)?.def ?? 0;
   if (key.startsWith('kit.')) {
     const [part, index] = key.slice(4).split('.').map(Number);
@@ -65,14 +69,18 @@ export function instrumentValue(t: Track, key: string): number {
 }
 
 // Whether a track's instrument has the setting at all.
-export function hasInstrumentKey(t: Pick<Track, 'kind'>, key: string): boolean {
+export function hasInstrumentKey(t: Pick<Track, 'kind'> & Partial<Pick<Track, 'sound'>>, key: string): boolean {
+  const rack = t.kind === 'instrument' ? t.sound?.rack : undefined;
+  if (key.startsWith('patch.')) return !!rack && !!patchIndex(rack, key);
+  if (rack && key !== 'glide') return false;
   if (key === 'glide' || key.startsWith('voice.')) return t.kind === 'instrument';
   if (key.startsWith('kit.')) return t.kind === 'drums';
   return key.startsWith('sampler.') && t.kind === 'sampler';
 }
 
 // The ones worth offering in a list. Any other field works too, from its own knob.
-export function instrumentKeys(t: Pick<Track, 'kind'>): string[] {
+export function instrumentKeys(t: Pick<Track, 'kind'> & Partial<Pick<Track, 'sound'>>): string[] {
+  if (t.kind === 'instrument' && t.sound?.rack) return patchKeys(t.sound.rack).filter(k => { const s = instrumentSpec(k)!; return !s.options && !s.choices; });
   if (t.kind === 'instrument') return [
     'glide', ...['feedback', 'lfoSpeed', 'lfoPitchDepth', 'lfoAmpDepth', 'transpose'].map(k => `voice.${k}`),
     ...[1, 2, 3, 4, 5, 6].flatMap(op => ['level', 'coarse', 'fine', 'rate1', 'rate2', 'rate4'].map(k => `voice.op${op}.${k}`)),

@@ -153,6 +153,7 @@ export function describe(cmd: Command): string {
     case 'removeFolder': return 'Ungroup folder';
     case 'setTrackSound': return 'Change sound';
     case 'setChain': return 'Effect order';
+    case 'setRack': return 'Rack patch';
     case 'setRouting': return 'Routing';
     case 'addRegion': return 'New region';
     case 'updateRegion': return 'Edit region';

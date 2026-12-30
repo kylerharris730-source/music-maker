@@ -5,7 +5,7 @@ import { findRegion, findTrack, patchToBase64, type Region, type Song, type Trac
 import { barAt, barRound } from '../song/tempo.ts';
 import type { Command } from '../song/commands.ts';
 import type { Engine } from '../engine';
-import type { Sound } from '../library';
+import type { LibrarySound, Sound } from '../library';
 import type { Sampling } from './sampling';
 import type { Midi } from '../midi';
 import type { Inputs } from '../inputs';
@@ -26,7 +26,8 @@ export function soundOf(s: Sound): TrackSound {
 export class AppState {
   readonly history: History;
   readonly engine: Engine;
-  readonly sounds: Sound[];
+  readonly sounds: Sound[];           // the FM sounds
+  library: LibrarySound[] = [];       // every sound: those, racks and recorded instruments (set by main)
   selectedRegions = new Set<number>();
   selectedNotes = new Set<number>();
   focus: Focus = 'arrange';
@@ -35,6 +36,7 @@ export class AppState {
   readonly armed = new Set<number>();   // tracks the Record button records on; none: the selected one
   writing = false;             // moving a knob while playing records it as automation
   automationOf: 'track' | 'song' = 'track';    // what the automation panel shows
+  effectsOf: 'track' | 'song' = 'track';       // and the effects panel
   writer!: AutomationWriter;   // set by main
   learner!: MidiLearner;       // set by main
   midi!: Midi;                 // set by main
@@ -147,7 +149,8 @@ export class AppState {
 
   toast: (message: string) => void = () => {};
   // Set by main: the sound picked in the library, and a way to show the library.
-  librarySound: () => Sound = () => this.sounds[0];
+  librarySound: () => LibrarySound = () => this.library[0];
+  libraryChanged: () => void = () => {};   // a rack was saved or forgotten
   sampling!: Sampling;         // set by main: imports, recordings, a song's samples
   showLibrary: () => void = () => {};
   sampleBrowser: { dropped(path: string, beat: number, trackId?: number): Promise<void> } | null = null;

@@ -6,7 +6,7 @@ import type { MenuItem } from './inline';
 import type { AppState } from './state';
 import { cutLane, lanePoints, laneValue, thinLane, tidyLane } from '../song/curve.ts';
 import {
-  automatableFor, canAutomate, clampParam, fromUnit, instanceName, instanceType, masterAutomatable, masterSpec, masterValue, toUnit, trackSpec, trackValue, type ParamSpec,
+  automatableFor, canAutomate, clampParam, fromUnit, instanceName, instanceType, masterAutomatableFor, masterSpec, masterValue, toUnit, trackSpec, trackValue, type ParamSpec,
 } from '../audio/params.ts';
 import { isInstrumentKey } from '../audio/instrument.ts';
 import { set as setVoiceField } from '../audio/dx7.ts';
@@ -24,9 +24,9 @@ export function isMoving(song: Song, owner: Owner, key: string): boolean {
   return !!l && l.on && l.points.length > 0;
 }
 export function canMove(song: Song, owner: Owner, key: string): boolean {
-  if (owner === null) return masterAutomatable.some(s => s.key === key);
+  if (owner === null) return masterAutomatableFor(song).some(s => s.key === key);
   const t = findTrack(song, owner), spec = settingSpec(owner, key);
-  return !!t && canAutomate(t, key) && !spec.options && !spec.choices && !spec.track && key !== 'trim' && key !== 'mute';
+  return !!t && canAutomate(t, key) && !spec.options && !spec.choices && !spec.track && !spec.sample && key !== 'trim' && key !== 'mute';
 }
 
 // The setting without its automation, and what plays at the playhead.
@@ -45,6 +45,7 @@ export function settingCommand(song: Song, owner: Owner, key: string, value: num
   if (owner === null) return { type: 'setMaster', values: { [key]: value } };
   const t = findTrack(song, owner)!;
   if (key === 'glide') return { type: 'updateTrack', id: owner, props: { glide: value } };
+  if (key.startsWith('patch.')) { const [, module, setting] = key.split('.'); return { type: 'setRack', id: owner, edit: { set: { [module]: { [setting]: value } } } }; }
   if (key.startsWith('voice.')) return { type: 'setTrackSound', id: owner, sound: { ...t.sound, patch: patchToBase64(setVoiceField(patchFromBase64(t.sound.patch), key.slice(6), value)), edited: true } };
   if (key.startsWith('kit.')) return { type: 'setDrum', id: owner, values: { [key.slice(4)]: value } };
   if (key.startsWith('sampler.')) return { type: 'setSampler', id: owner, values: { [key.slice(8)]: trackSpec(key).unit === 'ms' ? value / 1000 : value } };
@@ -56,7 +57,8 @@ export function settingName(owner: Owner, key: string): string {
   const spec = settingSpec(owner, key);
   if (!spec) return key;
   if (owner === null) {
-    const group = key.split('.')[0];
+    const [group, inst] = key.split('.');
+    if (group === 'fx') return `Master ${instanceName(inst)} ${spec.name.toLowerCase()}`;
     return group === 'master' ? 'Master gain' : `${group === 'reverb' ? 'Reverb' : 'Limiter'} ${spec.name.toLowerCase()}`;
   }
   if (isInstrumentKey(key) || !key.includes('.')) return key.startsWith('sampler.') ? `Envelope ${spec.name.toLowerCase()}` : spec.name;
@@ -66,12 +68,12 @@ export function settingName(owner: Owner, key: string): string {
 // Everything automation can move, in groups for a list.
 export function movableGroups(song: Song, owner: Owner): { name: string; keys: string[] }[] {
   const t = owner === null ? null : findTrack(song, owner);
-  const specs = owner === null ? masterAutomatable : t ? automatableFor(t) : [];
+  const specs = owner === null ? masterAutomatableFor(song) : t ? automatableFor(t) : [];
   const groups = new Map<string, string[]>();
   for (const s of specs) {
     const first = s.key.split('.')[0];
-    const name = owner === null ? (first === 'reverb' ? 'Reverb' : first === 'limiter' ? 'Limiter' : 'Master')
-      : isInstrumentKey(s.key) ? (t!.kind === 'drums' ? 'Kit' : t!.kind === 'sampler' ? 'Sampler' : 'Sound') : !s.key.includes('.') ? 'Mixer' : instanceType(first) ? instanceName(first) : first;
+    const name = owner === null ? (first === 'fx' ? instanceName(s.key.split('.')[1]) : first === 'reverb' ? 'Reverb' : first === 'limiter' ? 'Limiter' : 'Master')
+      : isInstrumentKey(s.key) ? (t!.kind === 'drums' ? 'Kit' : t!.kind === 'sampler' ? 'Sampler' : s.key.startsWith('patch.') ? s.name.split(' ').slice(0, 2).join(' ') : 'Sound') : !s.key.includes('.') ? 'Mixer' : instanceType(first) ? instanceName(first) : first;
     groups.set(name, [...(groups.get(name) ?? []), s.key]);
   }
   return [...groups].map(([name, keys]) => ({ name, keys }));
@@ -129,7 +131,7 @@ export function settingMenu(state: AppState, owner: Owner, key: string): (MenuIt
 
 // Several settings of a track at once, as a curve with dots sets them: those
 // with automation move on their own, the rest go through one command.
-export function moveSettings(state: AppState, owner: number, values: Record<string, number>, gesture: number, store: (rest: Record<string, number>) => void) {
+export function moveSettings(state: AppState, owner: Owner, values: Record<string, number>, gesture: number, store: (rest: Record<string, number>) => void) {
   const rest: Record<string, number> = {};
   const recording = state.writing && state.engine.playing;
   for (const [key, v] of Object.entries(values)) {

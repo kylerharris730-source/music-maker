@@ -3,8 +3,8 @@
 // it on or off. Behind the curve, the track's sound after its effects.
 import { h } from '../dom';
 import { context2d, contextMenu, css, fitCanvas } from './inline';
-import { bandTypes, trackSpec } from '../audio/params.ts';
-import { liveSetting, moveSettings } from './moving';
+import { bandTypes } from '../audio/params.ts';
+import { liveSetting, moveSettings, settingSpec, type Owner } from './moving';
 import { FFT } from '../audio/stretch.ts';
 import { findTrack } from '../song/model.ts';
 import type { AppState } from './state';
@@ -52,7 +52,7 @@ export class EqGraph {
   readonly element: HTMLElement;
   private canvas: HTMLCanvasElement;
   private state: AppState;
-  private trackId: number;
+  private owner: Owner;
   private inst: string;
   private spectrum: Float32Array | null = null;   // smoothed dB per pixel column
   private fft = new FFT(4096);
@@ -62,9 +62,9 @@ export class EqGraph {
   selected = 0;
   onSelect: (band: number) => void = () => {};
 
-  constructor(state: AppState, trackId: number, inst: string) {
+  constructor(state: AppState, owner: Owner, inst: string) {
     this.state = state;
-    this.trackId = trackId;
+    this.owner = owner;
     this.inst = inst;
     this.canvas = h('canvas.eq-canvas', { 'aria-label': 'Parametric EQ curve' }) as HTMLCanvasElement;
     this.element = h('div.eq-graph', {}, this.canvas);
@@ -74,15 +74,14 @@ export class EqGraph {
 
   private key(band: number, name: string) { return `${this.inst}.b${band + 1}${name}`; }
   private value(band: number, name: string) {
-    const t = findTrack(this.state.song, this.trackId);
-    return t ? liveSetting(this.state, t.id, this.key(band, name)) : trackSpec(this.key(band, name)).def;
+    return this.owner === null || findTrack(this.state.song, this.owner) ? liveSetting(this.state, this.owner, this.key(band, name)) : settingSpec(this.owner, this.key(band, name)).def;
   }
   private band(b: number) {
     return { on: this.value(b, 'On') > 0.5, type: this.value(b, 'Type'), freq: this.value(b, 'Freq'), gain: this.value(b, 'Gain'), q: this.value(b, 'Q') };
   }
   private set(values: Record<string, number>, label: string, gesture?: number) {
-    moveSettings(this.state, this.trackId, values, gesture ?? performance.now(), rest =>
-      this.state.do({ type: 'setTrackParams', id: this.trackId, values: rest }, label, gesture === undefined ? undefined : `eq:${this.trackId}:${this.inst}:${gesture}`));
+    moveSettings(this.state, this.owner, values, gesture ?? performance.now(), rest =>
+      this.state.do(this.owner === null ? { type: 'setMaster', values: rest } : { type: 'setTrackParams', id: this.owner, values: rest }, label, gesture === undefined ? undefined : `eq:${this.owner}:${this.inst}:${gesture}`));
   }
 
   private xOf(f: number, w: number) { return Math.log(f / lo) / Math.log(hi / lo) * w; }

@@ -6,20 +6,23 @@
 // Times are in beats (quarter notes) from the song's start; bar 1 starts at
 // beat 0. Pitches are numbers (60 = C4) or names ("C4", "F#3", "Bb2").
 import type { AppState } from '../ui/state';
-import { soundOf } from '../ui/state';
-import type { Sound } from '../library';
+import { kindOf, type LibrarySound } from '../library';
+import { newTrack, putSound, takesSounds, trackSoundOf } from '../ui/instruments';
+import { isBuiltIn, recordedName } from '../audio/instruments.ts';
+import { rackLimits, rackTypes, type RackPatch } from '../audio/rack.ts';
+import { rackEffects, rackSounds } from '../audio/racks.ts';
 import type { Command, NoteInput } from '../song/commands.ts';
 import { barAt, barCeil, barNumber, barStart, signatureAt, tempoAt } from '../song/tempo.ts';
 import { builtInGrooves } from '../song/tools.ts';
 import { clipParts, clipSamples } from '../song/takes.ts';
-import { audioSound, drumSound, findRegion, findTrack, linkedWith, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
+import { audioSound, drumSound, findRegion, findTrack, linkedWith, maxTempo, minTempo, newSong, padCount, padNote, regionEnd, samplerSamples, samplerSound, type SampleInfo, type Song, type Track, type TrackSound, clipSourceTime } from '../song/model.ts';
 import { samples, sampleRate, evenSlices, slicesAt, type SampleAudio } from '../audio/samples.ts';
 import { balance, keyOf, levels, mainPitch, onsets, spectrogramPixels, strongest, tempoOf } from '../audio/sampletools.ts';
 import { chordsByBar, detectKey, findClashes, heardNotes, outOfKey, parsePitch, pitchName } from '../song/analysis.ts';
 import { measureSong } from '../audio/measure.ts';
 import { listen } from './listen.ts';
 import { songEnd } from '../audio/render.ts';
-import { classicChain, effectPresets, fxTypes, masterParams, maxChain, maxSends, mixParams, trackParams } from '../audio/params.ts';
+import { classicChain, effectPresets, fxTypes, masterParams, masterPresets, maxChain, maxSends, mixParams, trackParams } from '../audio/params.ts';
 import { kitPads, padName, drumParts, kickPresets, kitPart } from '../audio/drums.ts';
 import { drumKits } from '../audio/drumkits.ts';
 import { kitName, use808, useKit } from '../ui/kits';
@@ -75,15 +78,23 @@ export class ClaudeBridge {
     throw new Error(`No track ${JSON.stringify(ref)}. Tracks: ${song.tracks.map(t => `${t.id} “${t.name}”`).join(', ') || 'none'}`);
   }
 
-  private sound(name: string): TrackSound {
-    const n = String(name).replace(/\s+/g, ' ').trim().toLowerCase();
-    const s: Sound | undefined = this.state.sounds.find(x => x.name.toLowerCase() === n)
-      ?? this.state.sounds.find(x => (x.yamaha ?? '').toLowerCase() === n || (x.original ?? '').toLowerCase() === n);
+  // A sound of the library by name. "rack:Marimba", "recorded:Marimba" or
+  // "fm:Marimba" says which, where two kinds share a name.
+  private sound(name: string): LibrarySound {
+    const [, kind, given] = /^(?:(fm|rack|recorded):)?([^]*)$/i.exec(String(name).replace(/\s+/g, ' ').trim())!;
+    const list = this.state.library.filter(x => !kind || kindOf(x) === kind.toLowerCase()), n = given.trim().toLowerCase();
+    const s = list.find(x => x.name === given.trim()) ?? list.find(x => x.name.toLowerCase() === n)
+      ?? list.find(x => (x.fm?.yamaha ?? '').toLowerCase() === n || (x.fm?.original ?? '').toLowerCase() === n);
     if (!s) {
-      const near = this.state.sounds.filter(x => x.name.toLowerCase().includes(n.split(' ')[0])).slice(0, 8).map(x => x.name);
+      const near = list.filter(x => x.name.toLowerCase().includes(n.split(' ')[0])).slice(0, 8).map(x => x.name);
       throw new Error(`No sound called “${name}”.${near.length ? ` Close: ${near.join(', ')}.` : ''} List them with the sounds tool.`);
     }
-    return soundOf(s);
+    return s;
+  }
+
+  // A rack in as few words as say it: what each module is set to, and the cables.
+  private rackSummary(p: RackPatch) {
+    return { modules: Object.fromEntries(p.modules.map(m => [m.id, m.p])), cables: p.cables };
   }
 
   // Start of a part: start (beats) or bar (1-based), plus beat within the bar.
@@ -151,7 +162,8 @@ export class ClaudeBridge {
       mode: s.mode, sample: info ? `${info.id} “${info.name}”` : null,
       ...(s.mode === 'chop'
         ? { pads: s.slices.map((x, i) => `${i + 1} (${pitchName(padNote + i)})${x.name || x.sample !== undefined ? ` ${padName(s, i, this.song.samples)}` : ''}: ${this.secs(x.start)}-${this.secs(x.end)}s${x.pitch ? ` ${x.pitch > 0 ? '+' : ''}${x.pitch}st` : ''}${x.gainDb ? ` ${x.gainDb}dB` : ''}${x.reverse ? ' rev' : ''}`), oneShot: s.oneShot, choke: s.choke }
-        : { start_s: this.secs(s.start), end_s: this.secs(s.end), root: pitchName(s.root), tune: s.tune, loop: s.loop ? `${this.secs(s.loopStart)}-${this.secs(s.loopEnd)}s` : false, reverse: s.reverse, choke: s.choke }),
+        : { start_s: this.secs(s.start), end_s: this.secs(s.end), root: pitchName(s.root), tune: s.tune, loop: s.loop ? `${this.secs(s.loopStart)}-${this.secs(s.loopEnd)}s` : false, reverse: s.reverse, choke: s.choke,
+          ...(s.zones?.length ? { zones: s.zones.map(z => `sample ${z.sample}: keys ${pitchName(z.keyLo)}-${pitchName(z.keyHi)}, root ${pitchName(z.root)}, velocity ${z.velLo}-${z.velHi}`) } : {}) }),
       gainDb: s.gainDb, envelope: { attack: s.attack, decay: s.decay, sustain: s.sustain, release: s.release },
     };
   }
@@ -169,13 +181,16 @@ export class ClaudeBridge {
       loop: song.loop.on ? { bars: this.bars(song.loop.start, song.loop.end), start: song.loop.start, end: song.loop.end } : 'off',
       markers: song.markers.map(m => ({ id: m.id, name: m.name, beat: m.beat, at: this.where(m.beat) })),
       master: song.master,
+      ...(song.masterChain?.length ? { masterChain: song.masterChain } : {}),
+      ...(song.masterRacks ? { masterRacks: Object.fromEntries(Object.entries(song.masterRacks).map(([k, p]) => [k, this.rackSummary(p)])) } : {}),
       ...(song.automation?.length ? { masterAutomation: song.automation.map(l => `${l.param} (${l.points.length} points${l.on ? '' : ', off'})`) } : {}),
       tracks: song.tracks.map(t => ({
         id: t.id, name: t.name, kind: t.kind, ...(t.folder !== undefined ? { folder: t.folder } : {}), ...(t.color ? { color: t.color } : {}), ...(t.midiOut ? { midiOut: t.midiOut } : {}), ...(t.input ? { input: t.input } : {}),
-        sound: t.kind === 'drums' ? '808 kit' : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
+        sound: t.kind === 'drums' ? '808 kit' : recordedName(t) ? `recorded:${recordedName(t)}` : t.kind === 'sampler' ? 'sampler' : t.kind === 'audio' ? 'audio clips' : t.kind === 'bus' ? 'bus' : t.sound.name + (t.sound.edited ? ' (edited)' : ''),
+        ...(t.sound.rack ? { rack: this.rackSummary(t.sound.rack) } : {}), ...(t.racks ? { racks: Object.fromEntries(Object.entries(t.racks).map(([k, p]) => [k, this.rackSummary(p)])) } : {}),
         ...(t.chain ? { chain: t.chain } : {}), ...(t.output !== undefined ? { output: t.output } : {}), ...(t.sends ? { sends: t.sends } : {}),
         ...(t.kind === 'sampler' && kitName(song, t) ? { kitName: kitName(song, t) } : {}),
-        ...(t.sampler ? { sampler: this.samplerSummary(t) } : {}),
+        ...(t.sampler && !recordedName(t) ? { sampler: this.samplerSummary(t) } : {}),
         volumeDb: t.volumeDb, pan: t.pan, ...(t.mute ? { mute: true } : {}), ...(t.solo ? { solo: true } : {}),
         ...(Object.keys(t.fx).length ? { fx: t.fx } : {}), ...(t.kind === 'drums' && Object.keys(t.kit).length ? { kit: t.kit } : {}),
         ...(t.automation.length ? { automation: t.automation.map(l => `${l.param} (${l.points.length} points${l.on ? '' : ', off'})`) } : {}),
@@ -190,7 +205,7 @@ export class ClaudeBridge {
         }),
       })),
       ...(song.folders.length ? { folders: song.folders.map(f => ({ id: f.id, name: f.name })) } : {}),
-      ...(song.samples.length ? { samples: song.samples.map(s => ({ id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, ...(s.source ? { source: s.source } : {}) })) } : {}),
+      ...(song.samples.some(s => !isBuiltIn(s)) ? { samples: song.samples.filter(s => !isBuiltIn(s)).map(s => ({ id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, ...(s.source ? { source: s.source } : {}) })) } : {}),
       chordsByBar: chords.map((c, i) => `${i + 1}:${c || '-'}`).join(' '),
       undo: this.state.history.undoLabel || null,
       units: 'start/length in beats (quarter notes) from the song start; bar 1 starts at beat 0. Pitches: 60 = C4.',
@@ -230,7 +245,7 @@ export class ClaudeBridge {
         if (a.new_track) {
           const nt = a.new_track as Args;
           const drums = nt.kind === 'drums' || nt.sound === '808' || nt.sound === 'drums';
-          trackId = run({ type: 'addTrack', kind: drums ? 'drums' : 'instrument', sound: drums ? drumSound : this.sound(nt.sound ?? 'E.PIANO 1'), name: nt.name });
+          trackId = drums ? run({ type: 'addTrack', kind: 'drums', sound: drumSound, name: nt.name }) : newTrack(run, () => this.state.history.song, this.sound(nt.sound ?? 'E.PIANO 1'), undefined, nt.name);
           if (trackId === undefined) throw new Error('Could not add the track');
           if (nt.volumeDb !== undefined || nt.pan !== undefined) run({ type: 'updateTrack', id: trackId, props: { ...(nt.volumeDb !== undefined ? { volumeDb: Number(nt.volumeDb) } : {}), ...(nt.pan !== undefined ? { pan: Number(nt.pan) } : {}) } });
         } else {
@@ -256,8 +271,9 @@ export class ClaudeBridge {
       const commands = a.commands as Args[];
       if (!Array.isArray(commands) || !commands.length) throw new Error('commands must be a non-empty list');
       const label = String(a.label ?? `${commands.length} edit${commands.length === 1 ? '' : 's'}`);
-      const created = this.step(label, run => {
-        const ids: (number | undefined)[] = [];
+      const ids: (number | undefined)[] = [];      // what each command created
+      this.step(label, run => {
+        const now = () => this.state.history.song;
         commands.forEach((raw, i) => {
           // "$2" stands for the id created by command 2 of this list.
           const cmd = JSON.parse(JSON.stringify(raw), (_k, v) => {
@@ -270,12 +286,32 @@ export class ClaudeBridge {
           }) as Args;
           if (cmd.soundName !== undefined) {
             if (cmd.type === 'addTrack' && (cmd.kind === 'drums' || cmd.soundName === '808')) cmd.sound = drumSound;
-            else cmd.sound = this.sound(cmd.soundName);
+            else {
+              const s = this.sound(cmd.soundName);
+              try {
+                if (cmd.type === 'addTrack' && s.recorded) { ids.push(newTrack(run, now, s, cmd.index, cmd.name)); return; }
+                if (cmd.type === 'setTrackSound') {
+                  const t = findTrack(now(), cmd.id);
+                  if (!t) throw new Error(`No track ${cmd.id}`);
+                  if (!takesSounds(t)) throw new Error(`Track “${t.name}” plays ${t.kind === 'sampler' ? 'samples of its own' : t.kind === 'drums' ? 'drums' : 'no instrument'}: add a new track for this sound`);
+                  putSound(run, now, t.id, s);
+                  ids.push(undefined);
+                  return;
+                }
+              } catch (err) { throw new Error(`Command ${i} (${cmd.type}): ${(err as Error).message}`); }
+              cmd.sound = trackSoundOf(s);
+            }
             delete cmd.soundName;
           }
           if (cmd.type === 'addTrack' && cmd.kind === 'drums' && !cmd.sound) cmd.sound = drumSound;
           if (cmd.type === 'addTrack' && cmd.kind === 'sampler' && !cmd.sound) cmd.sound = samplerSound;
           if (cmd.type === 'addTrack' && (cmd.kind === 'audio' || cmd.kind === 'bus') && !cmd.sound) cmd.sound = audioSound;
+          // A ready-made rack by name.
+          if (cmd.type === 'setRack' && typeof cmd.patch === 'string') {
+            const list = cmd.effect ? rackEffects : rackSounds, found = list.find(r => r.name.toLowerCase() === cmd.patch.toLowerCase() || r.id === cmd.patch);
+            if (!found) throw new Error(`Command ${i}: no rack called “${cmd.patch}”. There are: ${list.map(r => r.name).join(', ')}`);
+            cmd.patch = found.patch;
+          }
           // Sampler positions may be given in seconds: values.seconds = true.
           if (cmd.type === 'setSampler' && cmd.values?.seconds) {
             const v = cmd.values;
@@ -283,7 +319,7 @@ export class ClaudeBridge {
             const f = (x: unknown) => Math.round(Number(x) * sampleRate);
             for (const k of ['start', 'end', 'loopStart', 'loopEnd']) if (v[k] !== undefined) v[k] = f(v[k]);
             if (Array.isArray(v.slices)) v.slices = v.slices.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end) }));
-            if (Array.isArray(v.zones)) v.zones = v.zones.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end) }));
+            if (Array.isArray(v.zones)) v.zones = v.zones.map((x: Args) => ({ ...x, start: f(x.start), end: f(x.end), ...(x.loopEnd !== undefined ? { loopStart: f(x.loopStart ?? 0), loopEnd: f(x.loopEnd) } : {}) }));
           }
           // Zone keys and roots may be note names.
           if (cmd.type === 'setSampler' && Array.isArray(cmd.values?.zones)) {
@@ -298,16 +334,17 @@ export class ClaudeBridge {
           try { ids.push(run(cmd as Command)); } catch (err) { throw new Error(`Command ${i} (${cmd.type}): ${(err as Error).message}`); }
         });
       });
-      return { created: created.map((id, i) => id === undefined ? null : { command: i, id }).filter(Boolean), undo: this.state.history.undoLabel };
+      return { created: ids.map((id, i) => id === undefined ? null : { command: i, id }).filter(Boolean), undo: this.state.history.undoLabel };
     },
 
     sounds(this: ClaudeBridge, a: Args) {
       const q = String(a.query ?? '').toLowerCase();
-      const list = this.state.sounds.filter(s => (!a.category || s.category.toLowerCase() === String(a.category).toLowerCase())
-        && (!q || s.name.toLowerCase().includes(q) || (s.yamaha ?? '').toLowerCase().includes(q) || s.category.toLowerCase().includes(q)));
+      const list = this.state.library.filter(s => (!a.category || s.category.toLowerCase() === String(a.category).toLowerCase())
+        && (!a.kind || kindOf(s) === String(a.kind).toLowerCase())
+        && (!q || [s.name, s.fm?.yamaha, s.category, s.about, s.also].some(x => (x ?? '').toLowerCase().includes(q))));
       const by: Record<string, string[]> = {};
-      for (const s of list) (by[s.category] ??= []).push(s.name + (s.yamaha && s.yamaha !== s.name ? ` (=${s.yamaha})` : ''));
-      return { count: list.length, byCategory: by, drums: 'Drum tracks use the 808 kit: addTrack with kind "drums".' };
+      for (const s of list) (by[s.category] ??= []).push(s.fm ? s.name + (s.fm.yamaha && s.fm.yamaha !== s.name ? ` (=${s.fm.yamaha})` : '') : `${kindOf(s)}:${s.name} (${s.about})`);
+      return { count: list.length, byCategory: by, kinds: 'Plain names are FM sounds. recorded: are recordings of real instruments, rack: are built from modules (setRack changes them). Use a name with its prefix as soundName.', drums: 'Drum tracks use the 808 kit: addTrack with kind "drums".' };
     },
 
     controls(this: ClaudeBridge) {
@@ -318,12 +355,23 @@ export class ClaudeBridge {
         effectTypes: fxTypes.map(e => ({ id: e.id, name: e.name, settings: e.params.map(spec) })),
         chains: `A track's effects run in its chain, in order: by default ${classicChain.join(', ')} (each off until its .on is 1). `
           + `setChain{id,chain:[...]} sets the order and which effects it has, up to ${maxChain}; a second of a type is "eq2", "comp2"…, whose settings are "eq2.low" and so on. `
-          + 'Settings of an effect left out of the chain are dropped. comp.sidechain is a track id: that track (after its effects, before its fader) drives the compressor, to duck under a kick or a voice; 0 = itself. '
+          + 'Settings of an effect left out of the chain are dropped. comp.sidechain and gate.sidechain are track ids: that track (after its effects, before its fader) drives the compressor or the gate, to duck under a kick or open with it; 0 = itself. '
+          + 'space.space 6 takes the echo from a recording: space.sample is its sample id. '
+          + 'The whole mix has a chain too, before the master fader and the limiter: setChain{id:null,chain}, its settings in setMaster with "fx." in front ("fx.comp.threshold"), automated with id null. It starts empty. '
           + 'peq is a six-band parametric EQ: b<n>On, b<n>Type (0 low cut 12 dB/oct, 1 low cut 24, 2 low shelf, 3 bell, 4 notch, 5 high shelf, 6 high cut 12, 7 high cut 24), b<n>Freq, b<n>Gain (dB), b<n>Q.',
         routing: `addTrack{kind:"bus",name} makes a bus: it has no regions, and plays what other tracks route or send to it through its own chain and fader. `
           + `setRouting{id,output?:busId|null,sends?:[{to:busId,pre?:true}]} sets where a track plays (null: the master) and up to ${maxSends} sends; a send's level is the setting send<n> (0..1, n from 1). `
           + 'Buses can play into other buses, never in a loop. Solo a track and you hear the buses after it; solo a bus and you hear what plays into it. The old reverb send (setting "reverb") still feeds the shared plate on the master.',
         effectPresets: effectPresets.map(p => ({ name: p.name, values: p.values })),
+        masterPresets,
+        racks: {
+          about: `A rack is an instrument or an effect wired from modules. setRack{id,patch?,edit?} changes a track's own rack (first give it a rack: sound, or an addTrack with one); setRack{id,effect:"rack",patch?,edit?} the rack effect of that name in its chain (id null: the master's). `
+            + 'patch is a whole rack {modules:[{type,id?,p:{setting:value}}],cables:["osc1.out>filter1.in"]} or the name of a ready one below. edit changes parts: {add:[{type,id?,p?}],remove:[id],set:{filter1:{cutoff:800}},connect:[cable],disconnect:[cable]}. '
+            + `Module ids are the type and a number (osc1). Up to ${rackLimits.modules} modules and ${rackLimits.cables} cables. A cable carries every note at once; several into one input add up; loops are allowed (feedback). Sound sources follow the notes played while their pitch input is empty, and envelopes the key. An instrument needs an "out" module with something plugged in; an effect takes the track's sound from "input", and its knobs rack.k1-rack.k4 (0..1, can be automated) come from "knobs". `
+            + 'Every setting of a track\'s own rack can be automated as patch.<module>.<setting>, e.g. patch.filter1.cutoff.',
+          modules: rackTypes.map(t => ({ type: t.id, about: t.hint, in: t.ins.map(([k]) => k), out: t.outs.map(([k]) => k), ...(t.only ? { only: t.only } : {}), settings: t.params.map(x => `${x.key} ${x.options ? `[${x.options.map((o, i) => `${i} ${o}`).join(', ')}]` : `${x.min}..${x.max} (${x.def})`}`) })),
+          effects: rackEffects.map(r => `${r.name}: ${r.about}`),
+        },
         master: masterParams.map(spec),
         drums: {
           notes: drumParts.map(d => `${d.name} ${d.note}${d.notes.length > 1 ? ` (also ${d.notes.filter(n => n !== d.note).join(', ')})` : ''}`),
@@ -344,14 +392,14 @@ export class ClaudeBridge {
         commands: 'edit takes a list of these: setSong{tempo,timeSignature,title}, setLoop{on,start,end}, addMarker{beat,name}, updateMarker, removeMarker{id}, '
           + 'addTrack{soundName,name,kind}, removeTrack{id}, moveTrack{id,index,folder?}, updateTrack{id,props:{name,volumeDb,pan,mute,solo,mono,glide,bendRange,folder (id, or null to take it out),color ("#rrggbb" or null),midiOut ({port,channel 1-16,local?} to play an external synth, or null)}}, '
           + 'addFolder{name,trackIds} (groups tracks; they gather where the first is), updateFolder{id,name}, removeFolder{id} (ungroups, keeps the tracks), '
-          + 'setTrackSound{id,soundName}, addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing,groove?,grooveAmount?}}}, '
+          + 'setTrackSound{id,soundName}, setRack (see racks), addRegion{trackId,region:{name,start,length,loopLength,notes,quantize:{grid,strength,swing,groove?,grooveAmount?}}}, '
           + 'updateRegion{id,props:{name,start,length,loopLength,quantize,trackId,color}}, removeRegions{ids}, splitRegion{id,beat}, '
           + 'moveRegions{moves:[{id,start,trackId?}],automation?} and copyRegions{copies:[{id,start,trackId?}],linked?,automation?} (automation:true takes the lanes under them along; linked:true copies share their notes, so a later change to one changes them all; copies get ids in a row from the one created), unlinkRegions{ids}, mergeRegions{ids} (regions of one track into one; a looped region alone: its repeats written out), '
           + 'addNotes{regionId,notes}, updateNotes{regionId,changes:[{id,pitch?,start?,length?,velocity?,chance?,ratchet?}]} (chance 0..1: how often the note plays each time round; ratchet 2-8: it plays as that many quick repeats), removeNotes{regionId,ids}, '
           + 'setControls{regionId,kind:sustain|bend|mod,from,to,points:[{beat,value}]}, setTrackParams{id,values:{key:value|null},reset?}, '
           + 'setDrum{id,values:{"part.param":value|null}}, setMaster{values}, setAutomation (see automation), removeAutomation{id,param}, and those under songStructure. '
           + 'addSample{sample:{name,file,frames,channels}} (use the samples tool to import instead), updateSample{id,name}, removeSample{id}, '
-          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{name? (what the pad is, e.g. "Kick": shown in the step grid),start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
+          + `setSampler{id,values:{mode:"chop"|"classic",sample,slices:[{name? (what the pad is, e.g. "Kick": shown in the step grid),start,end,pitch?,gainDb?,reverse?,sample? (a pad's own sample id; start/end are then in it),attack?,decay?,sustain?,release? (the pad's own envelope, seconds),filter?:"lowpass"|"highpass",cutoff? (Hz),resonance? (0..1),choke? (1-8: pads in a group cut each other, e.g. closed and open hat)}],oneShot,choke,start,end,root,tune,loop,loopStart,loopEnd,reverse,gainDb,attack,decay,sustain,release,zones?:[{sample,start,end,root,keyLo,keyHi,velLo,velHi,tune?,gainDb?,loopStart?,loopEnd?}] (classic: more samples on their own keys and velocities, multisampling and velocity layers; a note plays the first zone that takes it, else the main sample), seconds?:true}}: positions are frames at 44.1 kHz, or seconds with seconds:true; chop pad n (1-${padCount}) is note ${padNote}+n-1 (${pitchName(padNote)}-${pitchName(padNote + padCount - 1)}). An empty pad is {start:0,end:0}. `
           + 'Audio regions: addRegion{trackId,region:{start,length,audio:{sample,offset (seconds into the sample),gainDb,fadeIn?,fadeOut? (beats; equal-power)}}} on an audio track; updateRegion props.audio trims and fades. Overlapping clips on one track crossfade across the overlap by themselves. '
           + 'Time-stretching: audio.bpm (the tempo the recording was played at) makes the clip follow the song tempo; length is then in beats of the song, and the recording is stretched to fit. audio.stretch "beats" (default: hits stay sharp) or "tones" (held notes and voices stay smooth). audio.warp [{time (seconds into the recording), beat (beat of the clip\'s own grid, 0 = recording start at its bpm)}] pins points of the recording to beats, rising in both. audio.pitch: semitones (-24..24, fractions are cents) without changing timing; works with or without bpm. '
           + 'Takes: a clip may hold several recordings of the same part (addTakes{trackId,sample,passes:[{beat,from,length}],name?} lays one over whatever clips the track has there; from and length are seconds of the sample). The song tool lists a clip\'s takes and which is heard where. compTake{id,take,from?,to?} chooses a take over song beats from..to, or throughout (take 0: silence); updateTake{id,take,name}, removeTake{id,take}. setSong{punch:true} keeps recording to the loop range while the loop is off; updateTrack props.input {device?,channels?:[1] or [1,2],monitor?} sets what an audio track records. Recording itself is started by the person, not from here. The samples tool reports a recording\'s tempo and key. '
@@ -389,10 +437,10 @@ export class ClaudeBridge {
       const action = String(a.action ?? 'list');
       if (action === 'list') {
         return {
-          samples: this.song.samples.map(s => ({
+          samples: this.song.samples.filter(s => !isBuiltIn(s)).map(s => ({
             id: s.id, name: s.name, seconds: this.secs(s.frames), channels: s.channels, source: s.source ?? null,
             loaded: samples.has(s.file),
-            usedBy: this.song.tracks.filter(t => t.sampler?.sample === s.id || t.regions.some(r => r.audio && clipSamples(r.audio).includes(s.id))).map(t => t.name),
+            usedBy: this.song.tracks.filter(t => (t.sampler && samplerSamples(t.sampler).includes(s.id)) || t.regions.some(r => r.audio && clipSamples(r.audio).includes(s.id))).map(t => t.name),
           })),
         };
       }

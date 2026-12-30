@@ -228,6 +228,7 @@ export async function exportDialog(state: AppState) {
   const hasFolders = song.folders.length > 0;
   const stemFolders = h('input', { type: 'checkbox', checked: hasFolders, disabled: !hasFolders }) as HTMLInputElement;
   const stemLimiter = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const stemLoops = h('input', { type: 'checkbox', onchange: () => { stemLimiter.disabled = stemLoops.checked; } }) as HTMLInputElement;
   const stemsButton = h('button.export-action', {
     title: 'Every track you hear as its own WAV, all the same length, starting together',
     onclick: async () => {
@@ -244,28 +245,33 @@ export async function exportDialog(state: AppState) {
         progress.value = 0;
         say('Loading samples…');
         await state.sampling?.ensureLoaded(state.song);
-        const limiter = stemLimiter.checked;
+        const layers = stemLoops.checked, limiter = stemLimiter.checked && !layers;
+        let hot = '';
         const names = stems.map((x, i) => `${title} - ${String(i + 1).padStart(2, '0')} ${fileName(x.name)}.wav`);
         say(`Rendering the mix to measure its length, then ${stems.length} stems…`);
         const out = await renderStems(state.engine.module, state.song, stems,
-          { start: range.start, end: range.end, yieldEvery: 400, limiter, onProgress: f => { progress.value = f; } },
+          { start: range.start, end: range.end, yieldEvery: 400, limiter, seamless: layers, onProgress: f => { progress.value = f; } },
           async (i, r) => {
-            const bytes = limiter ? wavOf(r) : wavOf(r, 32);
+            const bytes = layers ? wavOf(r, undefined, true) : limiter ? wavOf(r) : wavOf(r, 32);
+            if (layers && r.peakDb > 0 && bitSelect.value !== '32') hot += `${hot ? ', ' : ''}${stems[i].name}`;
             if (dir) await files!.writeInto({ dir, name: names[i], bytes });
             else download(names[i], bytes);
             say(`Saved ${i + 1} of ${stems.length}: ${names[i]}`);
           });
         say(`Saved ${stems.length} stems${dir ? ` in ${dir}` : ''}.`,
-          `${seconds(out.seconds)} each, from ${range.what}. ` + (limiter
-            ? `${format()}, each through the master limiter, so together they are louder than the mix.`
-            : `${Number(rateSelect.value) / 1000} kHz 32-bit float without the master limiter: together they add up to the mix, and peaks over full scale are kept.`),
+          `${seconds(out.seconds)} each, from ${range.what}. ` + (layers
+            ? `${format()}. Start them together and loop them: they stay in step, and add up to the mix without the master's effects and limiter${out.gainDb < -0.05 ? `, ${(-out.gainDb).toFixed(1)} dB lower so all of them at once stay clean` : ''}.${hot ? ` Too loud on its own and clipped: ${hot}. Turn it down, or choose 32-bit float.` : ''}`
+            : limiter
+            ? `${format()}, each through the master's effects and limiter, so together they are louder than the mix.`
+            : `${Number(rateSelect.value) / 1000} kHz 32-bit float without the master's effects and limiter: together they add up to the mix, and peaks over full scale are kept.`),
           dir ? h('button.small', { onclick: () => void files!.revealFolder(dir!) }, 'Show the folder') : '');
       } catch (err) { say(`Export failed: ${(err as Error).message}`); } finally { setBusy(false); }
     },
   }, 'Stems…');
   const stemOptions = h('div.export-options', {},
     h('label', { title: hasFolders ? '' : 'This song has no folders' }, stemFolders, h('span', {}, 'One stem per folder')),
-    h('label', {}, stemLimiter, h('span', {}, 'Through the master limiter')));
+    h('label', {}, stemLimiter, h('span', {}, 'Through the master’s effects and limiter')),
+    h('label', { title: 'Loops of exactly the same length and level, for a game to play together and fade between: put the calm parts in one folder and the danger parts in another' }, stemLoops, h('span', {}, 'Seamless loops (layers for a game)')));
 
   const ear = h('label.export-ear', {},
     h('input', { type: 'checkbox', checked: state.engine.gameEar, onchange: (e: Event) => state.engine.setGameEar((e.target as HTMLInputElement).checked) }),
@@ -275,7 +281,7 @@ export async function exportDialog(state: AppState) {
   const filesPage = h('section.export-section', {},
     h('h3', {}, 'Audio and MIDI'),
     h('div.row', {}, wavButton, loopButton, midiButton),
-    h('div.export-options', {}, h('label', {}, 'Rate', rateSelect), h('label', {}, 'Depth', bitSelect), h('span', {}, 'for WAV files and stems (stems without the limiter are always 32-bit float)')),
+    h('div.export-options', {}, h('label', {}, 'Rate', rateSelect), h('label', {}, 'Depth', bitSelect), h('span', {}, 'for WAV files and stems (plain stems without the limiter are always 32-bit float)')),
     h('h3', {}, 'Stems'),
     h('p', {}, 'Each track you hear as its own WAV, all the same length and starting together, to mix or master elsewhere. Muted tracks, tracks left out by a solo, and empty tracks are skipped.'),
     h('div.row', {}, stemsButton, stemOptions));

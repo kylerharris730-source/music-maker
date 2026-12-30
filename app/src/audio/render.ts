@@ -7,13 +7,13 @@ import { songWarps } from './warpmap.ts';
 import { barCeil, barAt, secondsBetween } from '../song/tempo.ts';
 import { Player, blockFrames, type EngineCalls } from './player.ts';
 import { masterParams, masterValue } from './params.ts';
-import { loadChannel, loadOrder, mixSetup, type MixCalls } from './mixsetup.ts';
+import { loadChain, loadChannel, loadOrder, loadRack, masterTrack, mixSetup, type MixCalls } from './mixsetup.ts';
 import { audibleTracks, feeds, patchFromBase64, regionEnd, type Song, type Track } from '../song/model.ts';
 import { samplerSetup, samples, unloadedMessage, unloadedSamples } from './samples.ts';
 import { loadSampleInto, loadSamplerSetup } from './samples-engine.ts';
 import { engineImports } from './samples-engine.ts';
 
-const kindOf = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : t.kind === 'bus' ? 3 : 0;
+const kindOf = (t: Track) => t.kind === 'drums' ? 1 : t.kind === 'sampler' || t.kind === 'audio' ? 2 : t.kind === 'bus' ? 3 : t.sound.rack ? 4 : 0;
 
 // A fresh engine holds the song's samples in song order. Returns where each
 // sample id went (-1: its audio is not in memory).
@@ -50,7 +50,7 @@ function text(e: EngineExports, ptr: number): string {
 export function loadSong(e: EngineExports, song: Song): Map<number, number> {
   const sampleSlots = loadSamples(e, song);
   const max = e.mm_max_tracks();
-  const mix = mixSetup(song, id => { const i = song.tracks.findIndex(t => t.id === id); return i < max ? i : -1; });
+  const mix = mixSetup(song, id => { const i = song.tracks.findIndex(t => t.id === id); return i < max ? i : -1; }, id => sampleSlots.get(id) ?? -1);
   song.tracks.forEach((t, slot) => {
     if (slot >= e.mm_max_tracks()) return;
     const drums = t.kind === 'drums';
@@ -65,6 +65,9 @@ export function loadSong(e: EngineExports, song: Song): Map<number, number> {
       const isSwitch = (x: { part: number; param: number }) => text(e, e.mm_drum_param_name(x.part, x.param)) === 'Sound';
       entries.sort((a, b) => Number(isSwitch(b)) - Number(isSwitch(a)));
       for (const x of entries) e.mm_drum_set(slot, x.part, x.param, x.v);
+    } else if (kindOf(t) === 4) {
+      loadRack(e as unknown as MixCalls, slot, -1, mix.channels.get(t.id)!.rack!);
+      e.mm_bend_range(slot, t.bendRange);
     } else if (t.kind !== 'bus') {
       e.mm_set_model(slot, t.sound.engine === 'clean' ? 1 : 0);
       // Made here: effects allocate memory, which can move the engine's buffer.
@@ -77,6 +80,8 @@ export function loadSong(e: EngineExports, song: Song): Map<number, number> {
     }
     loadChannel(e as unknown as MixCalls, slot, mix.channels.get(t.id)!);
   });
+  loadChain(e as unknown as MixCalls, masterTrack, mix.master);
+  e.mm_hold(-1, mix.late);
   loadOrder(e as unknown as MixCalls, mix.order, max);
   masterParams.forEach((p, id) => e.mm_master(id, masterValue(song, p.key)));
   return sampleSlots;
@@ -279,10 +284,23 @@ export function stemSong(song: Song, stem: Stem, limiter = false): Song {
     for (const to of t ? feeds(t) : []) if (!buses.has(to)) { buses.add(to); follow(to); }
   };
   for (const id of ids) follow(id);
+  // And, unheard, the tracks that drive its compressors and gates: a bass that
+  // ducks under the kick ducks in its own stem too.
+  const drivers = new Set<number>();
+  const drive = (id: number) => {
+    for (const [key, v] of Object.entries(song.tracks.find(x => x.id === id)?.fx ?? {})) {
+      if (!key.endsWith('.sidechain') || !v || ids.has(v) || buses.has(v) || drivers.has(v)) continue;
+      drivers.add(v);
+      drive(v);
+    }
+  };
+  for (const id of [...ids, ...buses]) drive(id);
   return {
     ...song,
-    tracks: song.tracks.filter(t => ids.has(t.id) || buses.has(t.id))
-      .map(t => ids.has(t.id) ? { ...t, mute: false, solo: false } : { ...t, solo: false }),
+    tracks: song.tracks.filter(t => ids.has(t.id) || buses.has(t.id) || drivers.has(t.id)).map(t =>
+      ids.has(t.id) ? { ...t, mute: false, solo: false } : buses.has(t.id) ? { ...t, solo: false } : { ...t, mute: true, solo: false }),
+    // Without the limiter, without the master's effects as well: a compressor on the whole mix cannot be shared out.
+    ...(limiter ? {} : { masterChain: undefined }),
     master: limiter ? song.master : { ...song.master, 'limiter.on': 0 },
   };
 }
@@ -290,23 +308,32 @@ export function stemSong(song: Song, stem: Stem, limiter = false): Song {
 // Renders each stem over the same range and hands it to `done` as soon as it
 // is ready (one in memory at a time). All come out the length of the whole
 // mix with its tail, which no single stem's tail outlasts, so they line up
-// from the first sample and end together.
+// from the first sample and end together. Seamless stems are loops the length
+// of the range, all turned by the same amount where the whole mix would go over
+// the ceiling: layers a game plays together and fades in and out.
 export async function renderStems(module: WebAssembly.Module | EngineExports, song: Song, stems: Stem[],
-  o: Omit<RenderOptions, 'seamless' | 'keepLevel'> & { limiter?: boolean },
-  done: (i: number, r: Rendered) => void | Promise<void>): Promise<{ seconds: number }> {
+  o: Omit<RenderOptions, 'keepLevel'> & { limiter?: boolean },
+  done: (i: number, r: Rendered) => void | Promise<void>): Promise<{ seconds: number; gainDb: number }> {
   const steps = stems.length + 1;
   const all = { name: 'mix', trackIds: stems.flatMap(x => x.trackIds) };
+  const together = o.seamless || !o.limiter;
   const mix = await renderSong(module, stemSong(song, all, o.limiter), {
-    ...o, keepLevel: !o.limiter, onProgress: f => o.onProgress?.(f / steps),
+    ...o, keepLevel: !o.seamless && !o.limiter, onProgress: f => o.onProgress?.(f / steps),
   });
   const frames = mix.left.length;
   for (let i = 0; i < stems.length; i++) {
     const r = await renderSong(module, stemSong(song, stems[i], o.limiter), {
-      ...o, keepLevel: !o.limiter, onProgress: f => o.onProgress?.((i + 1 + f) / steps),
+      ...o, keepLevel: together, onProgress: f => o.onProgress?.((i + 1 + f) / steps),
     });
     const left = new Float32Array(frames), right = new Float32Array(frames);
     left.set(r.left.subarray(0, frames)); right.set(r.right.subarray(0, frames));
-    await done(i, { ...r, left, right, seconds: frames / r.rate });
+    let peakDb = r.peakDb;
+    if (o.seamless && mix.gainDb) {
+      const g = 10 ** (mix.gainDb / 20);
+      for (let k = 0; k < frames; k++) { left[k] *= g; right[k] *= g; }
+      peakDb += mix.gainDb;
+    }
+    await done(i, { ...r, left, right, peakDb, gainDb: o.seamless ? mix.gainDb : r.gainDb, seconds: frames / r.rate });
   }
-  return { seconds: frames / mix.rate };
+  return { seconds: frames / mix.rate, gainDb: mix.gainDb };
 }

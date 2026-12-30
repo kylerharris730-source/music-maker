@@ -76,6 +76,15 @@ async function claudeRun() {
   await callApp('undo', {});
   const back = await callApp('song', {});
   check(back.tracks.find(t => t.name === 'Drums').kind === 'drums' && !back.samples, 'and undo brings the 808 back');
+  // A recorded instrument, read from the app's own files, a rack, and effects on the whole mix.
+  await callApp('edit', { label: 'new sounds', commands: [
+    { type: 'addTrack', soundName: 'recorded:Grand Piano', name: 'Grand' }, { type: 'addTrack', soundName: 'rack:Acid Bass', name: 'Acid' },
+    ...['$0', '$1'].map(trackId => ({ type: 'addRegion', trackId, region: { start: 16, length: 4, notes: [{ pitch: 'D3', start: 0, length: 4 }] } })),
+    { type: 'setChain', id: null, chain: ['comp'] }, { type: 'setMaster', values: { 'fx.comp.on': 1 } }] });
+  const newer = await callApp('song', {}), heard = await callApp('analyze', { start_bar: 5, end_bar: 5 });
+  const sounds = name => { const t = heard.audio.tracks.find(x => x.name === name); return !!t && !t.silent && t.peakDb > -40; };
+  check(newer.masterChain?.[0] === 'comp' && sounds('Grand') && sounds('Acid'), 'a recorded piano and a rack play, through an effect on the mix');
+  await callApp('undo', {});
   const measured = await callApp('analyze', { start_bar: 5, end_bar: 12 });
   check(measured.audio.integratedLufs > -30 && measured.audio.clippedSamples === 0, `analyze measures it: ${measured.audio.integratedLufs} LUFS, ${measured.clashes.count} clashes`);
   const exported = await callApp('export_game', { track: 'boss', start_bar: 1, end_bar: 4 });

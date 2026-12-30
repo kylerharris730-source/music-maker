@@ -2,6 +2,7 @@
 // tempo, its level, and a spectrogram. Used by the sampler's Chop at hits, and
 // by the Claude interface.
 import { sampleRate, type SampleAudio } from './samples.ts';
+import type { KeyZone } from '../song/model.ts';
 
 // In-place radix-2 FFT; re and im have a power-of-two length.
 export function fft(re: Float64Array, im: Float64Array) {
@@ -371,4 +372,36 @@ export function guessTempo(a: SampleAudio, start = 0, end = a.frames): number | 
     if (bpm >= 80 && bpm <= 160) return Math.round(bpm * 100) / 100;
   }
   return null;
+}
+
+// How loudly a recording was played, from marks in its file name: dynamics (pp,
+// mf), numbered layers (vl2, vel3, v1, layer 2) or words. Only the order counts.
+export function layerInName(name: string): number | null {
+  const marks: Record<string, number> = { ppp: 1, pp: 2, p: 3, mp: 4, mf: 5, f: 6, ff: 7, fff: 8, softest: 1, soft: 2, quiet: 2, med: 4, medium: 4, mid: 4, normal: 4, loud: 6, hard: 6, loudest: 8, hardest: 8 };
+  const tokens = name.replace(/\.[a-z0-9]{2,4}$/i, '').toLowerCase().split(/[\s_.,()[\]-]+/);
+  for (const [i, tok] of tokens.entries()) {
+    const m = /^(?:vl|vel|velocity|v|layer|dyn)(\d{1,3})$/.exec(tok) ?? (/^(?:vel|velocity|layer)$/.test(tok) ? /^(\d{1,3})$/.exec(tokens[i + 1] ?? '') : null);
+    if (m) return Number(m[1]);
+  }
+  for (const tok of tokens) { const m = marks[/^(p|f)\d$/.test(tok) ? tok[0] : tok]; if (m) return m; }
+  return null;
+}
+// Shares the velocities out between recordings of the same note, softest first.
+export function layerVelocities(list: { root: number; layer: number | null }[]): { velLo: number; velHi: number }[] {
+  return list.map(x => {
+    const layers = [...new Set(list.filter(y => y.root === x.root && y.layer !== null).map(y => y.layer!))].sort((a, b) => a - b), i = x.layer === null ? -1 : layers.indexOf(x.layer);
+    return i < 0 ? { velLo: 1, velHi: 127 } : { velLo: Math.round(127 * i / layers.length) + 1, velHi: Math.round(127 * (i + 1) / layers.length) };
+  });
+}
+
+// Keys for each zone: from halfway to the next lower root to halfway to the
+// next higher one (the main sample's root counts as one), the ends to the edges.
+export function spreadKeys(zones: KeyZone[], mainRoot: number | null): KeyZone[] {
+  const roots = [...new Set([...zones.map(z => z.root), ...(mainRoot === null ? [] : [mainRoot])])].sort((a, b) => a - b);
+  return zones.map(z => {
+    const i = roots.indexOf(z.root);
+    const lo = i === 0 ? 0 : Math.floor((roots[i - 1] + z.root) / 2) + 1;
+    const hi = i === roots.length - 1 ? 127 : Math.floor((z.root + roots[i + 1]) / 2);
+    return { ...z, keyLo: lo, keyHi: hi };
+  });
 }

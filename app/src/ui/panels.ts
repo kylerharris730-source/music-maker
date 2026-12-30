@@ -3,9 +3,12 @@
 import { h } from '../dom';
 import { Piano, noteName } from '../piano';
 import { type Track } from '../song/model.ts';
-import { contextMenu, editInPlace } from './inline';
+import { contextMenu, editInPlace, promptDialog } from './inline';
 import { liveSetting, moveSetting, settingMenu } from './moving';
 import { VoiceEditor, openSyx, saveBank, saveVoice } from './voice';
+import { RackEditor } from './rack';
+import { saveRack } from '../library';
+import type { Meter } from '../engine';
 import type { Notes } from '../notes';
 import type { AppState } from './state';
 
@@ -134,12 +137,14 @@ export class SoundPanel {
   private shown = '';
   private head: HTMLElement;
   private editor: VoiceEditor;
+  private rack: RackEditor;
 
   constructor(state: AppState) {
     this.state = state;
     this.head = h('div.card-head');
     this.editor = new VoiceEditor(state);
-    this.element = h('div.sound-panel', {}, this.head, this.editor.element);
+    this.rack = new RackEditor(state);
+    this.element = h('div.sound-panel', {}, this.head, this.editor.element, this.rack.element);
     state.on(() => this.update());
     this.update();
   }
@@ -147,16 +152,52 @@ export class SoundPanel {
   private update() {
     const t = this.state.selectedTrack;
     this.element.classList.toggle('empty', !t);
-    const key = t ? `${t.id}:${t.sound.name}:${t.sound.source}:${t.sound.engine}:${t.sound.edited}:${t.name}` : '';
+    const key = t ? `${t.id}:${t.sound.name}:${t.sound.source}:${t.sound.engine}:${t.sound.edited}:${!!t.sound.rack}:${t.name}` : '';
     if (key !== this.shown) {
       this.shown = key;
       if (!t) this.head.replaceChildren(h('p.muted-text', {}, 'Add a track to choose its sound.'));
+      else if (t.sound.rack) this.buildRackHead(t);
       else this.buildHead(t);
     }
-    this.editor.update();
+    const rack = t?.kind === 'instrument' && !!t.sound.rack;
+    this.element.classList.toggle('racked', rack);
+    this.rack.element.hidden = !rack;
+    this.editor.element.hidden = rack;
+    if (rack) this.rack.show({ owner: t!.id });
+    else { this.rack.leave(); this.editor.update(); }
+  }
+  // Shown again after another tab.
+  shownNow() { this.update(); }
+  meter(m: Meter) { if (!this.rack.element.hidden) this.rack.meter(m); }
+
+  tick() { if (this.rack.element.hidden) this.editor.tick(); else this.rack.tick(); }
+
+  private nameButton(t: Track) {
+    const s = this.state, name = h('button.sound-name', { title: 'Rename this sound' }, h('h1', {}, t.sound.name));
+    name.addEventListener('click', () => editInPlace(name, t.sound.name, text => {
+      const now = s.selectedTrack;
+      if (!now || text === null || !text.trim()) return;
+      s.do({ type: 'setTrackSound', id: now.id, sound: { ...now.sound, name: text.trim().slice(0, 40), edited: true } }, 'Rename sound');
+    }));
+    return name;
   }
 
-  tick() { this.editor.tick(); }
+  private buildRackHead(t: Track) {
+    const s = this.state, item = s.library.find(x => x.rack && x.name === t.sound.name);
+    const save = h('button', { title: 'Keep this rack in the library, to use in any song' }, 'Save to library…');
+    save.addEventListener('click', async () => {
+      const now = s.selectedTrack;
+      if (!now?.sound.rack) return;
+      const name = await promptDialog('Save this rack to the library, under “Yours”.', now.sound.name, 'Save');
+      if (!name) return;
+      saveRack(name.slice(0, 40), now.sound.trimDb, now.sound.rack);
+      s.libraryChanged();
+      s.toast(`Saved “${name.slice(0, 40)}” to the library`);
+    });
+    this.head.replaceChildren(
+      h('div.rack-title', {}, h('div.kicker', {}, `Track “${t.name}” · rack${t.sound.edited ? ' · edited' : ''}`), this.nameButton(t), h('p.origin', {}, item?.about ?? '')),
+      h('div.sound-actions', {}, h('div.row', {}, h('button', { onclick: () => s.showLibrary() }, 'Change sound…'), save)));
+  }
 
   private buildHead(t: Track) {
     const s = this.state;
@@ -174,12 +215,7 @@ export class SoundPanel {
       });
       return b;
     });
-    const name = h('button.sound-name', { title: 'Rename this sound' }, h('h1', {}, t.sound.name));
-    name.addEventListener('click', () => editInPlace(name, t.sound.name, text => {
-      const now = s.selectedTrack;
-      if (!now || text === null || !text.trim()) return;
-      s.do({ type: 'setTrackSound', id: now.id, sound: { ...now.sound, name: text.trim().slice(0, 40), edited: true } }, 'Rename sound');
-    }));
+    const name = this.nameButton(t);
     const files = h('div.row', {},
       h('button.small', { onclick: () => openSyx(s), title: 'Open a DX7 voice or 32-voice bank (.syx) onto this track' }, 'Open .syx…'),
       h('button.small', { onclick: () => { const now = s.selectedTrack; if (now) saveVoice(now); }, title: 'Save this sound as a DX7 single-voice .syx' }, 'Save sound'),

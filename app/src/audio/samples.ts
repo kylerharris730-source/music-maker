@@ -3,7 +3,7 @@
 // share one by accident). Also what a sampler track asks of the engine.
 import { decodeWav, encodeWav } from './wav.ts';
 import { clipParts } from '../song/takes.ts';
-import { padCount, padNote, samplerSamples, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
+import { effectSamples, padCount, padNote, samplerSamples, type SamplerSettings, type SampleInfo, type Song } from '../song/model.ts';
 
 export const sampleRate = 44100;
 
@@ -66,7 +66,7 @@ export const samples = new SampleStore();
 
 // The song's samples that tracks play: sampler sounds and audio clips.
 export function usedSamples(song: Song): SampleInfo[] {
-  const ids = new Set<number>();
+  const ids = effectSamples(song);
   for (const t of song.tracks) {
     if (t.kind === 'sampler' && t.sampler) for (const id of samplerSamples(t.sampler)) ids.add(id);
     if (t.kind === 'audio') for (const r of t.regions) if (r.audio) for (const p of clipParts(song, r)) ids.add(p.audio.sample);
@@ -160,7 +160,7 @@ export function samplerSetup(s: SamplerSettings, slotOf: (sample: number) => num
       const slot = slotOf(z.sample);
       if (slot < 0 || z.end - z.start < 2) continue;
       zones.push([slot, z.start, z.end, z.keyLo, z.keyHi, z.root, s.tune + (z.tune ?? 0), s.gainDb + (z.gainDb ?? 0),
-        s.reverse ? flags.reverse : 0, z.start, z.end]);
+        (s.reverse ? flags.reverse : 0) | (z.loopEnd ? flags.loop : 0), z.loopStart ?? z.start, z.loopEnd ?? z.end]);
       extras.push([z.velLo, z.velHi, 0, -1, -1, -1, -1, 0, 20000, 0]);
     }
     if (main >= 0 && s.end - s.start >= 2) {

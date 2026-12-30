@@ -4,7 +4,10 @@ import { h } from '../dom';
 import { icon } from './icons';
 import { kitItems, kitName, newKitTrack } from './kits';
 import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog, type MenuItem } from './inline';
-import { regionColor, soundOf, trackColor, type AppState } from './state';
+import { regionColor, trackColor, type AppState } from './state';
+import { addSoundTrack } from './instruments';
+import { recordedName } from '../audio/instruments.ts';
+import { newPatch } from '../audio/rack.ts';
 import { colorMenu } from './colors';
 import { Overview } from './overview';
 import type { Recorder } from '../recorder';
@@ -90,7 +93,8 @@ export class Arrange {
     addTrack.addEventListener('click', () => {
       const r = addTrack.getBoundingClientRect();
       contextMenu(r.left, r.bottom + 4, [
-        { label: 'Instrument track', hint: 'FM sound', action: () => this.addTrack() },
+        { label: 'Instrument track', hint: 'a sound from the library', action: () => this.addTrack() },
+        { label: 'Rack track', hint: 'build a sound from modules', action: () => this.addRackTrack() },
         { label: 'Drum track', hint: '808 kit', action: () => this.addDrumTrack() },
         { label: 'Drum track with a kit…', hint: 'recorded, machine, 8-bit', action: () => void this.addKitTrack(r.left, r.bottom + 4) },
         { label: 'Sampler track', hint: 'chop or pitch a sample', action: () => this.addSamplerTrack() },
@@ -256,9 +260,15 @@ export class Arrange {
   }
 
   addTrack() {
-    const chosen = this.state.librarySound();
-    const id = this.state.do({ type: 'addTrack', sound: soundOf(chosen), index: this.selectedIndex() + 1 || undefined });
-    if (id !== undefined) this.state.selectTrack(id);
+    addSoundTrack(this.state, this.state.librarySound(), this.selectedIndex() + 1 || undefined);
+  }
+
+  // A rack to build on, open in its editor.
+  addRackTrack() {
+    const id = this.state.do({ type: 'addTrack', sound: { name: 'My rack', source: 'Rack', patch: '', engine: 'clean', trimDb: 0, rack: newPatch('instrument') }, index: this.selectedIndex() + 1 || undefined });
+    if (id === undefined) return;
+    this.state.selectTrack(id);
+    this.state.history.setView({ panel: 'sound' });
   }
 
   // A drum track starts with a one-bar, 16-step pattern open in the step grid.
@@ -1626,7 +1636,7 @@ class TrackHeader {
     this.name.addEventListener('dblclick', () => this.rename());
     this.sound.addEventListener('click', () => {
       state.selectTrack(id);
-      if (this.track()?.kind !== 'instrument') state.history.setView({ panel: 'sound' });
+      if (this.track()?.kind !== 'instrument' && !recordedName(this.track())) state.history.setView({ panel: 'sound' });
       else state.showLibrary();
     });
     this.mute.addEventListener('click', () => {
@@ -1665,16 +1675,16 @@ class TrackHeader {
     if (this.name.textContent !== t.name) this.name.textContent = t.name;
     const sample = t.sampler && this.state.song.samples.find(x => x.id === t.sampler!.sample);
     const kit = t.kind === 'sampler' ? kitName(this.state.song, t) : null;
-    const soundText = kit ? `Kit · ${kit}` : t.kind === 'sampler' ? `${t.sampler?.mode === 'classic' ? 'Sampler' : 'Chop'} · ${sample?.name ?? (t.sampler?.slices.some(x => x.sample !== undefined) ? 'a sample per pad' : 'no sample')}`
+    const soundText = kit ? `Kit · ${kit}` : recordedName(t) ? recordedName(t)! : t.kind === 'sampler' ? `${t.sampler?.mode === 'classic' ? 'Sampler' : 'Chop'} · ${sample?.name ?? (t.sampler?.slices.some(x => x.sample !== undefined) ? 'a sample per pad' : 'no sample')}`
       : t.kind === 'audio' ? `Audio · ${t.regions.length} clip${t.regions.length === 1 ? '' : 's'}`
       : t.kind === 'bus' ? busText(this.state.song, t)
-      : t.sound.engine === 'clean' ? `${t.sound.name} · Clean` : t.sound.name;
+      : t.sound.rack ? `Rack · ${t.sound.name}` : t.sound.engine === 'clean' ? `${t.sound.name} · Clean` : t.sound.name;
     if (this.sound.textContent !== soundText) this.sound.textContent = soundText;
     this.mute.setAttribute('aria-pressed', String(t.mute));
     this.solo.setAttribute('aria-pressed', String(t.solo));
     this.arm.setAttribute('aria-pressed', String(this.state.armed.has(t.id)));
     this.element.classList.toggle('bus', t.kind === 'bus');
-    this.sound.title = t.kind === 'bus' ? 'Show what plays into this bus' : t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
+    this.sound.title = t.kind === 'bus' ? 'Show what plays into this bus' : t.kind === 'drums' ? 'Edit the drum kit' : t.kind === 'sampler' && !recordedName(t) ? 'Open the sampler' : t.kind === 'audio' ? 'Show the clip and recording controls' : 'Choose this track’s sound in the library';
     this.updateSliders(t);
   }
 

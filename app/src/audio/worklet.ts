@@ -5,7 +5,7 @@ import type { PlayerSong } from './compile.ts';
 import { halfbandKernel } from './wav.ts';
 import { loadSamplerSetup, loadSampleInto } from './samples-engine.ts';
 import { engineImports } from './samples-engine.ts';
-import { loadOrder, type MixCalls } from './mixsetup.ts';
+import { loadOrder, loadRack, type MixCalls } from './mixsetup.ts';
 
 // "Hear it as the game": Cinderlift plays music at 22,050 Hz, which holds
 // nothing above 11 kHz, at its 18% music level, with the 1.8× boost the game
@@ -20,7 +20,7 @@ declare function registerProcessor(name: string, ctor: unknown): void;
 
 type Exports = EngineCalls & MixCalls & {
   mm_scope(slot: number): void; mm_scope_buffer(): number; mm_scope_at(): number; mm_scope_size(): number;
-  mm_track_reductions(): number;
+  mm_track_reductions(): number; mm_track_raw_peaks(): number; mm_scope_rack(slot: number, index: number, module: number): void;
   memory: WebAssembly.Memory;
   _initialize?: () => void;
   mm_left(): number; mm_right(): number; mm_patch_buffer(): number; mm_track_peaks(): number; mm_meters(): number;
@@ -58,6 +58,8 @@ class FmProcessor extends AudioWorkletProcessor {
   private peaks: Float32Array;
   private meters: Float32Array;
   private trackPeaks: Float32Array;
+  private raws: Float32Array;           // each track's peak before its fader
+  private rawPeaks: Float32Array;
   private buffer: ArrayBuffer | null = null;
   private held = new Float32Array(3);   // peak L, peak R, limiter reduction since the last report
   private reductions: Float32Array;     // each track's compression, as the engine leaves it
@@ -85,11 +87,12 @@ class FmProcessor extends AudioWorkletProcessor {
     const instance = new WebAssembly.Instance(options.processorOptions.module, engineImports);
     this.api = instance.exports as unknown as Exports;
     this.api._initialize?.();
-    this.left = this.right = this.peaks = this.meters = this.reductions = this.scopeView = this.live = new Float32Array(0);
+    this.left = this.right = this.peaks = this.meters = this.reductions = this.raws = this.scopeView = this.live = new Float32Array(0);
     this.patch = new Uint8Array(0);
     this.views();
     this.trackPeaks = new Float32Array(this.api.mm_max_tracks());
-    this.trackReductions = new Float32Array(this.api.mm_max_tracks());
+    this.rawPeaks = new Float32Array(this.api.mm_max_tracks());
+    this.trackReductions = new Float32Array(this.api.mm_max_tracks() + 1);     // and the master's effects
     this.latency = this.api.mm_latency();
     this.player = new Player(this.api, sampleRate);
     this.player.live = true;
@@ -106,8 +109,9 @@ class FmProcessor extends AudioWorkletProcessor {
     this.right = new Float32Array(buffer, this.api.mm_right(), 1024);
     this.patch = new Uint8Array(buffer, this.api.mm_patch_buffer(), 128);
     this.peaks = new Float32Array(buffer, this.api.mm_track_peaks(), this.api.mm_max_tracks());
-    this.meters = new Float32Array(buffer, this.api.mm_meters(), 8);
-    this.reductions = new Float32Array(buffer, this.api.mm_track_reductions(), this.api.mm_max_tracks());
+    this.meters = new Float32Array(buffer, this.api.mm_meters(), 9);
+    this.raws = new Float32Array(buffer, this.api.mm_track_raw_peaks(), this.api.mm_max_tracks());
+    this.reductions = new Float32Array(buffer, this.api.mm_track_reductions(), this.api.mm_max_tracks() + 1);
     this.scopeView = new Float32Array(buffer, this.api.mm_scope_buffer(), this.api.mm_scope_size());
     this.live = new Float32Array(buffer, this.api.mm_input_buffer(), 256);
   }
@@ -130,6 +134,10 @@ class FmProcessor extends AudioWorkletProcessor {
       case 'param': a.mm_param(m.slot, m.id, m.value); break;
       case 'params': for (let i = 0; i < m.ids.length; i++) a.mm_param(m.slot, m.ids[i], m.values[i]); this.views(); break;
       case 'fxType': a.mm_fx_type(m.slot, m.index, m.value); break;
+      case 'rack': loadRack(a, m.slot, m.index, m.data); this.views(); break;
+      // Tracks wait for one whose effects take longer, and everything is that much later.
+      case 'hold': a.mm_hold(m.slot, m.frames); this.views(); this.latency = a.mm_latency(); if (m.slot < 0) this.needReport = true; break;
+      case 'scopeRack': a.mm_scope_rack(m.slot, m.index, m.module); this.scoping = true; break;
       case 'routing': a.mm_output(m.slot, m.output); (m.sends as [number, boolean][]).forEach(([bus, pre], k) => a.mm_send(m.slot, k, bus, pre ? 1 : 0)); break;
       case 'order': loadOrder(a, m.slots, m.all); break;
       case 'scope': a.mm_scope(m.slot); this.scoping = m.slot !== -1; break;
@@ -234,8 +242,11 @@ class FmProcessor extends AudioWorkletProcessor {
       peak = Math.max(peak, this.api.mm_render(n));
       for (let t = 0; t < this.trackPeaks.length; t++) {
         this.trackPeaks[t] = Math.max(this.trackPeaks[t], this.peaks[t]);
+        this.rawPeaks[t] = Math.max(this.rawPeaks[t], this.raws[t]);
         this.trackReductions[t] = Math.max(this.trackReductions[t], this.reductions[t]);
       }
+      const whole = this.trackPeaks.length;
+      this.trackReductions[whole] = Math.max(this.trackReductions[whole], this.reductions[whole]);
       for (let k = 0; k < 3; k++) this.held[k] = Math.max(this.held[k], this.meters[k]);
       out[0].set(this.left.subarray(0, n), at);
       if (out[1]) out[1].set(this.right.subarray(0, n), at);
@@ -271,12 +282,13 @@ class FmProcessor extends AudioWorkletProcessor {
         scope.set(v.subarray(0, at), v.length - at);
       }
       this.port.postMessage({
-        type: 'meter', peak: this.peak, voices: this.api.mm_active_voices(), tracks: this.trackPeaks.slice(),
+        type: 'meter', peak: this.peak, voices: this.api.mm_active_voices(), tracks: this.trackPeaks.slice(), raws: this.rawPeaks.slice(),
         reductions: this.trackReductions.slice(), scope,
-        master: [this.held[0], this.held[1], this.held[2], m[3], m[4], m[5], m[6], m[7]],
+        master: [this.held[0], this.held[1], this.held[2], m[3], m[4], m[5], m[6], m[7], m[8]],
       }, scope ? [scope.buffer] : []);
       this.peak = 0;
       this.trackPeaks.fill(0);
+      this.rawPeaks.fill(0);
       this.trackReductions.fill(0);
       this.held.fill(0);
       this.blocks = 0;
