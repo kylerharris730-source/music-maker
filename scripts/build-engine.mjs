@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { emxx } from './emscripten.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const engineSources = ['engine/src/api.cpp', 'engine/src/fm_synth.cpp', 'engine/src/fm_voice.cpp', 'engine/src/fm_core.cpp', 'engine/src/drums.cpp', 'engine/src/sampler.cpp'];
+export const engineSources = ['engine/src/api.cpp', 'engine/src/fm_synth.cpp', 'engine/src/fm_voice.cpp', 'engine/src/fm_core.cpp', 'engine/src/drums.cpp', 'engine/src/sampler.cpp', 'engine/src/rack.cpp'];
 export const engineFlags = ['-std=c++11', '-O3', '-fwrapv', '-fno-exceptions', '-fno-rtti'];
 
 export function buildEngine() {

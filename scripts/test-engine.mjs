@@ -64,3 +64,12 @@ run(mixerExe, ['banks']);
 const mixerJs = join(out, 'mixer_test.cjs');
 emxx([...engineFlags, 'engine/tests/mixer_test.cpp', ...engineSources, '-sNODERAWFS=1', '-sENVIRONMENT=node', '-sINITIAL_MEMORY=64MB', '-o', mixerJs], root);
 run('node', [mixerJs, 'banks']);
+
+console.log('\n5. The modular rack and the newer effects (native, then WebAssembly)');
+const rackExe = join(out, 'rack_test.exe');
+run('g++', ['-std=c++11', '-O2', '-fwrapv', '-msse2', '-mfpmath=sse', '-Wall', 'engine/tests/rack_test.cpp', ...engineSources, '-o', rackExe]);
+run(rackExe, []);
+const rackJs = join(out, 'rack_test.cjs');
+// The test keeps whole racks on its stack; the app keeps them on the heap.
+emxx([...engineFlags, 'engine/tests/rack_test.cpp', ...engineSources, '-sNODERAWFS=1', '-sENVIRONMENT=node', '-sINITIAL_MEMORY=64MB', '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=1MB', '-o', rackJs], root);
+run('node', [rackJs]);
