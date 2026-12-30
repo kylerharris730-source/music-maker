@@ -15,6 +15,7 @@ export interface GameTrackInfo { name: string; wav: { seconds: number; modified:
 export interface GameFolder { folder: string; tracks: GameTrackInfo[] }
 interface GameMusic {
   find(): Promise<GameFolder | null>;
+  known(): Promise<boolean>;
   pick(): Promise<GameFolder | null>;
   write(t: { name: string; wav: Uint8Array; m4a: Uint8Array | null }): Promise<{ written: string[]; kept: string[]; backups: string }>;
   revealBackups(): Promise<void>;
@@ -93,7 +94,7 @@ export async function exportToGame(state: AppState, name: string, range: { start
           : `“${name}” is a new track: the game does not play it until its code picks it and res/music.rc embeds it.`],
     };
   }
-  if (game) throw new Error('No Cinderlift folder found: use Export (Ctrl+E) to find it');
+  if (game) throw new Error('No Cinderlift folder found. It is looked for on the Desktop, in Documents, in source\\repos and in your user folder');
   download(`${name}.wav`, f.wav);
   if (f.m4a) download(`${name}.m4a`, f.m4a);
   return { ...base, written: [`${name}.wav`], kept: false, replaced: false, lines: [`Downloaded ${name}.wav${f.m4a ? ` and ${name}.m4a` : ''}: put them in res/music and web/music.`, facts] };
@@ -105,6 +106,8 @@ export async function exportDialog(state: AppState) {
   const game = window.gameMusic;
   const files = window.exportFiles;
   let folder: GameFolder | null = game ? await game.find().catch(() => null) : null;
+  // Only people making the game have any use for its tab.
+  const forGame = !!folder || !!await game?.known().catch(() => false);
 
   const status = h('div.export-status', { role: 'status', 'aria-live': 'polite' });
   const progress = h('progress.export-progress', { max: '1', value: '0', hidden: true }) as HTMLProgressElement;
@@ -205,7 +208,7 @@ export async function exportDialog(state: AppState) {
     },
   }, 'WAV…');
   const loopButton = h('button.export-action', {
-    title: 'The same seamless loop the game gets, at full quality and without the game\'s 1.8× boost',
+    title: 'Repeats with no click: the reverb and notes ringing at the end carry on over the start',
     onclick: async () => {
       setBusy(true);
       try {
@@ -277,7 +280,7 @@ export async function exportDialog(state: AppState) {
     h('input', { type: 'checkbox', checked: state.engine.gameEar, onchange: (e: Event) => state.engine.setGameEar((e.target as HTMLInputElement).checked) }),
     h('span', {}, 'Hear it as the game: 22,050 Hz (nothing above 11 kHz), with the game files\' 1.8× boost, at the game\'s 18% music level'));
 
-  // General export first; the game has its own tab. The last tab used comes back.
+  // General export first; the game has its own tab, where there is a game. The last tab used comes back.
   const filesPage = h('section.export-section', {},
     h('h3', {}, 'Audio and MIDI'),
     h('div.row', {}, wavButton, loopButton, midiButton),
@@ -305,10 +308,10 @@ export async function exportDialog(state: AppState) {
   const dialog = h('dialog.export', { 'aria-label': 'Export' },
     h('div.songs-head', {}, h('h2', {}, 'Export'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
     h('p.muted-text', {}, `Exports ${range.what}. ${song.loop.on ? 'Switch the loop off to export the whole song.' : 'Switch the loop on to export just its range.'}`),
-    h('div.tabs.export-tabs', { role: 'tablist' }, ...tabButtons.map(t => t.b)),
+    forGame ? h('div.tabs.export-tabs', { role: 'tablist' }, ...tabButtons.map(t => t.b)) : null,
     filesPage, gamePage,
     progress, status);
-  showPage(localStorage.getItem('export.tab') === 'game' ? 'game' : 'files');
+  showPage(forGame && localStorage.getItem('export.tab') === 'game' ? 'game' : 'files');
   dialog.addEventListener('close', () => dialog.remove());
   dialog.addEventListener('keydown', e => e.stopPropagation());
   dialog.addEventListener('keyup', e => e.stopPropagation());

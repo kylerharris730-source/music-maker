@@ -81,6 +81,8 @@ function writeAtomic(file, bytes) {
 
 const handlers = {
   find: () => describe(findGame()),
+  // Whether someone here has a Cinderlift folder: found, or picked once and since moved.
+  known: () => !!findGame() || !!readSettings().folder,
   async pick(e) {
     const win = BrowserWindow.fromWebContents(e.sender);
     const r = await dialog.showOpenDialog(win, { title: 'Find your Cinderlift folder', properties: ['openDirectory'] });

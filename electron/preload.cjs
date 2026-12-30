@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('songFiles', {
 // Cinderlift's music folder, and save/open dialogs for exports (game.cjs).
 const game = (name) => (...args) => ipcRenderer.invoke(`game:${name}`, ...args);
 contextBridge.exposeInMainWorld('gameMusic', {
-  find: game('find'), pick: game('pick'), write: game('write'), revealBackups: game('revealBackups'), reveal: game('reveal'),
+  find: game('find'), known: game('known'), pick: game('pick'), write: game('write'), revealBackups: game('revealBackups'), reveal: game('reveal'),
 });
 const file = (name) => (...args) => ipcRenderer.invoke(`files:${name}`, ...args);
 contextBridge.exposeInMainWorld('exportFiles', {
