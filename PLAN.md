@@ -336,7 +336,8 @@ searchable command palette.
 | 0.5 | Automation, piano roll tools, arranging |
 | 0.6 | Multitrack recording, comping, audio settings, higher-resolution audio |
 | 0.7 | More instruments and effects, multisampling, modular sound design (versions 2 and 3 below) |
-| 1.0 | Plugin hosting, performance, full production testing |
+| 1.0 | Performance, full production testing |
+| After 1.0 | Plugin hosting (VST3) |
 
 ### 0.2 progress
 
@@ -580,7 +581,7 @@ the interface stays as it is.
 
 ## 7. Left out on purpose
 
-VST hosting and time-stretching are back in (section 5). Still left out: sheet music, cloud collaboration, a large loop library, guitar amp models and video. Any of these can move back in if you want it.
+Time-stretching is back in (section 5), and so is VST hosting, after 1.0. Still left out: sheet music, cloud collaboration, a large loop library, guitar amp models and video. Any of these can move back in if you want it.
 
 ---
 

@@ -3,6 +3,21 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.7.1
+
+- A song whose file gets damaged, by a power cut for example, now opens from its newest backup and tells you. Before, it vanished from the list and another song opened. Saves are also safer against power cuts.
+- Exports come out at the mix's full level. They were about 2 dB too quiet, and so was a track resampled into an audio track. Songs already exported for a game are quieter than new exports until you export them again.
+- The piano roll shows more notes in smaller windows: its toolbar is tighter and the velocity strip shrinks with the panel. What the strip shows is now chosen from a list.
+- The Cinderlift tab in the Export window appears only on computers that have the game's folder.
+- The on-screen piano fits its panel again, so the letters for playing it from your computer's keys show.
+- F1 lists every keyboard shortcut. There is a button for it in the version window too.
+- Pasting notes while an audio track or bus is selected puts them on a track that can play them, instead of somewhere silent. Recordings go to audio tracks the same way.
+- Moving notes left no longer pushes them off the start of the song, and transposing past the end of the piano no longer squashes a chord.
+- Mixer strips show the whole track name in short windows.
+- MIDI files with an unusual time signature import; before, the whole file was refused.
+- One note on its own is no longer named as a power chord.
+- Long messages stay up long enough to read.
+
 ## 0.7.0
 
 - Recorded instruments: 19 real ones in the sound library, from a Steinway grand and a church organ to harp, marimba, recorder and wine glasses. Free to use in anything.

@@ -152,16 +152,18 @@ it hears, since some sets number octaves one lower.
 
 ## Export (Ctrl+E)
 
-**Export to Cinderlift** renders the loop range, or the whole song when the loop
-is off, as a seamless loop: the reverb and notes still ringing at the end carry
-on over the start, so it repeats with no click. It writes the game's two files,
+**Export to Cinderlift** has its own tab, shown only on computers with the
+game's folder (on the Desktop, in Documents, in `source\repos` or in your user
+folder). It renders the loop range, or the whole song when the loop is off, as a
+seamless loop: the reverb and notes still ringing at the end carry on over the
+start, so it repeats with no click. It writes the game's two files,
 `res/music/<track>.wav` (stereo, 22,050 Hz, 16-bit) and `web/music/<track>.m4a`,
-for the `title`, `game` or `boss` track. It finds the Cinderlift folder on the
-Desktop (or asks), asks before replacing a track, and first copies the old files
-to `Documents\Music Maker\Game music backups`. A development build of the
-game plays the new WAV at once; rebuild to embed it in the executable.
+for the `title`, `game` or `boss` track. It asks before replacing a track, and
+first copies the old files to `Documents\Music Maker\Game music backups`. A
+development build of the game plays the new WAV at once; rebuild to embed it in
+the executable.
 
-**Hear it as the game** (in the Export window) plays everything at the game's
+**Hear it as the game** (on the same tab) plays everything at the game's
 22,050 Hz, which holds nothing above 11 kHz, and its 18% music level. A badge
 by the meters shows while it is on; click it to turn it off.
 
@@ -243,6 +245,7 @@ the call (`app/src/claude/bridge.ts`).
 | Ctrl+E | Export |
 | Ctrl+wheel | Zoom |
 | Esc | Stop all sound |
+| F1 | This list |
 
 Letters always play notes, as in GarageBand's Musical Typing, so shortcuts
 use the keys the piano does not.
