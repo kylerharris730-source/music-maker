@@ -48,6 +48,14 @@ test('game files carry the 1.8x boost, held under the ceiling by the limiter', a
   console.log(`  boost: ${plain.integrated.toFixed(1)} -> ${loud.integrated.toFixed(1)} LUFS, peak ${loud.peakDb.toFixed(2)} dB`);
 });
 
+test('a render is the mix at its full level, whatever the speakers are set to', async () => {
+  const song = buildDemo(pick);
+  // A mix pushed hard into the limiter sits right under its ceiling.
+  const loud = { ...song, master: { ...song.master, 'master.gain': 12 } };
+  const r = await renderSong(await wasm(), loud, { start: 64, end: 80 });
+  assert.ok(r.peakDb > -1.3 && r.peakDb <= -1 + 1e-6, `peak ${r.peakDb.toFixed(2)} dB, not just under the -1 dB ceiling`);
+});
+
 test('halving the rate keeps the loop seamless and removes what 22,050 Hz cannot hold', () => {
   const rate = 44100, n = 44100;
   const x = new Float32Array(n);

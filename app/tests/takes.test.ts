@@ -94,7 +94,7 @@ test('takes cross over without a dip or a click, live and joined into one', asyn
   const flat = await renderSong(module, s.song, { start: 0, end: 4 });
   let off = 0;
   for (let i = 1000; i < 3.9 * rate; i++) off = Math.max(off, Math.abs(flat.left[i] - out.left[i]));
-  assert.ok(off < 0.02, `off by ${off}`);
+  assert.ok(off < 0.025, `off by ${off}`);
 });
 
 const stretches = (song: Song) => tempoStretches(song);

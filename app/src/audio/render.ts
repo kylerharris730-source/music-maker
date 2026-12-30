@@ -84,6 +84,8 @@ export function loadSong(e: EngineExports, song: Song): Map<number, number> {
   e.mm_hold(-1, mix.late);
   loadOrder(e as unknown as MixCalls, mix.order, max);
   masterParams.forEach((p, id) => e.mm_master(id, masterValue(song, p.key)));
+  // The speakers' volume, which a fresh engine starts at 0.8: a render is the mix itself.
+  e.mm_volume(1);
   return sampleSlots;
 }
 
