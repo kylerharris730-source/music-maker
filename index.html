@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Music Maker — A free music studio for Windows</title>
+  <meta name="description" content="Record, arrange, mix and export in a free DAW for Windows. Connect ChatGPT or Claude to work together on the notes in your project.">
+  <link rel="canonical" href="https://kylerharris730-source.github.io/music-maker/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Music Maker">
+  <meta property="og:url" content="https://kylerharris730-source.github.io/music-maker/">
+  <meta property="og:title" content="Music Maker — A free DAW for Windows">
+  <meta property="og:description" content="Record and mix on your own, or invite ChatGPT or Claude into your project. Hear Frostfield and try a one-bar edit.">
+  <meta property="og:image" content="https://kylerharris730-source.github.io/music-maker/assets/music-maker-preview.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Music Maker, a free DAW for Windows. A red kite flies over snowy mountains.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Music Maker — A free DAW for Windows">
+  <meta name="twitter:description" content="Hear Frostfield and try a one-bar edit in a free, AI-ready studio.">
+  <meta name="twitter:image" content="https://kylerharris730-source.github.io/music-maker/assets/music-maker-preview.jpg">
+  <meta name="twitter:image:alt" content="Music Maker, a free DAW for Windows. A red kite flies over snowy mountains.">
+  <link rel="icon" href="assets/mark.svg">
+  <link rel="preload" href="assets/winter.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="assets/audio-data.js"></script>
+  <script defer src="site.js"></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+  <symbol id="win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 1h10v10H1zm12 0h10v10H13zM1 13h10v10H1zm12 0h10v10H13z"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="m5 19 14-14M6 5h13v13"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4.7q0-2.4 2.1-1.2l13 7.3q2.1 1.2 0 2.4l-13 7.3Q6 21.7 6 19.3z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 3v12m0 4v2m8-18v3m0 4v11m8-18v10m0 4v4M1 15h6m2-6h6m2 6h6"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M10 4Q10 13 2 13q8 0 8 9 0-9 8-9-8 0-8-9ZM19 2v6m-3-3h6"/></symbol>
+  <symbol id="music" viewBox="0 0 24 24"><path d="M9 17V5l12-3v13M9 9l12-3"/><ellipse cx="6" cy="18" rx="3" ry="2.6"/><ellipse cx="18" cy="15" rx="3" ry="2.6"/></symbol>
+  <symbol id="undo" viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12h-3M10 4l-6 6 6 6"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+</svg>
+<main>
+  <section class="hero" id="top">
+    <header>
+      <a class="brand" href="#top"><img src="assets/mark.svg" alt="">Music Maker</a>
+      <nav id="nav" aria-label="Main">
+        <a href="#studio">The studio</a>
+        <a href="#ai">AI collaboration</a>
+        <a href="#process">The process</a>
+        <a href="https://github.com/kylerharris730-source/music-maker/blob/main/docs/guide.md" target="_blank" rel="noopener">Guide <svg><use href="#arrow"/></svg></a>
+      </nav>
+      <a class="pill small" href="https://github.com/kylerharris730-source/music-maker/releases/latest"><svg><use href="#download"/></svg>Download</a>
+      <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="Toggle navigation"><span></span><span></span></button>
+    </header>
+    <div class="wrap hero-main">
+      <div class="intro">
+        <h1>Make music.<br><em>Your way.</em></h1>
+        <p>A free digital audio workstation for Windows. Record, arrange, and mix on your own, or bring AI into the studio.</p>
+        <div class="actions">
+          <a class="pill" href="https://github.com/kylerharris730-source/music-maker/releases/latest"><svg><use href="#win"/></svg>Download for Windows</a>
+          <a class="link" href="#studio">Explore the studio <svg><use href="#down"/></svg></a>
+        </div>
+      </div>
+      <div class="now player" data-audio="frostfield">
+        <button class="play"></button>
+        <div class="record">
+          <div class="metadata"><strong>Frostfield</strong><span class="time"></span></div>
+          <div class="wave"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="studio" class="wrap section studio">
+    <div class="studio-text">
+      <div class="eyebrow"><svg><use href="#sliders"/></svg>The studio</div>
+      <h2>A full studio.<br><em>Free to use.</em></h2>
+      <p>From the first take to the final mix, everything runs on your PC. No account, subscription, or AI required.</p>
+      <div class="features">
+        <details open data-image="studio"><summary>Write and record</summary><p>Play 160 FM sounds, draw notes in the piano roll, and record audio and MIDI together. Loop a section and pick the best bits from each take.</p></details>
+        <details data-image="sampler"><summary>Sample and arrange</summary><p>Slice a recording across 16 pads, stretch it to the beat, then drag entire sections into place. Link repeated parts to edit them together.</p></details>
+        <details data-image="studio"><summary>Mix and export</summary><p>Shape each track with six-band EQ, effects, and automation. Export a stereo WAV, separate stems, a seamless loop, or MIDI.</p></details>
+      </div>
+    </div>
+    <div class="preview">
+      <button class="screen" aria-label="Enlarge Music Maker screenshot">
+        <img src="assets/studio.png" alt="The Music Maker timeline and piano roll with seven tracks open">
+        <span><svg><use href="#expand"/></svg></span>
+      </button>
+      <div class="caption"><span id="screen-label">Piano roll · Frostfield</span><span>Music Maker for Windows</span></div>
+    </div>
+  </section>
+
+  <section id="ai" class="ai">
+    <div class="wrap section">
+      <div class="eyebrow"><svg><use href="#spark"/></svg>AI collaboration</div>
+      <h2>Give AI a seat <em>at the piano.</em></h2>
+      <div class="ai-grid">
+        <div class="copy">
+          <p>Connect ChatGPT or Claude on desktop. Ask it to write a flute line over your chords or thin out a busy bar. The notes appear on your tracks, ready to edit.</p>
+          <p>With an audio-capable client, it can listen to a passage, too. Play the result, move a note yourself, or press <kbd>Ctrl</kbd> + <kbd>Z</kbd> to undo the edit.</p>
+          <a href="#connect" class="link setup">How to connect <svg><use href="#down"/></svg></a>
+        </div>
+        <div class="editor player" data-audio="original">
+          <div class="edit-head">
+            <button class="play"></button>
+            <div><strong>Frostfield</strong><small>Four-bar demo · 88 BPM</small></div>
+            <span class="time"></span>
+          </div>
+          <div class="timeline">
+            <div class="ruler"><span>1</span><span>2</span><span>3</span><span>4</span></div>
+            <div class="lanes"></div>
+            <input type="range" min="0" max="1000" value="0" aria-label="Seek through four bars">
+          </div>
+          <div class="request">
+            <q>Let the flute rest in bar 2. Keep the strings and bass.</q>
+            <button id="edit" class="pill small"></button>
+          </div>
+          <small id="feedback" aria-live="polite"></small>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="process" class="wrap section process">
+    <div class="eyebrow"><svg><use href="#music"/></svg>The process</div>
+    <h2>Three sketches. <em>One song.</em></h2>
+    <p>Start with a vivid scene and one musical idea. Ask AI for three short piano sketches, then step away from the screen. Which tune can you still hum?</p>
+    <div class="sketches">
+      <article class="player" data-audio="library">
+        <div class="cover"><img src="assets/library.webp" alt="Books floating in a flooded reading room"><button class="play"></button></div>
+        <div class="metadata"><h3>Flooded Library</h3><span class="time"></span></div>
+        <div class="wave"></div>
+      </article>
+      <article class="player" data-audio="light">
+        <div class="cover"><img src="assets/light.webp" alt="A beam of light across the sea at dusk"><button class="play"></button></div>
+        <div class="metadata"><h3>Last Lighthouse</h3><span class="time"></span></div>
+        <div class="wave"></div>
+      </article>
+      <article class="player" data-audio="piano">
+        <div class="cover"><img src="assets/winter.webp" style="object-position:94% center" alt="A red kite above snowy peaks"><button class="play"></button></div>
+        <div class="metadata"><h3>Frostfield</h3><span class="time"></span></div>
+        <div class="wave"></div>
+      </article>
+    </div>
+    <div class="story">
+      <div>
+        <h2>Inside <em>Frostfield.</em></h2>
+        <p>The idea was an icy landscape, with the bright, floating sound of the Lydian mode. The challenge for Claude was to keep the harmony moving beyond a four-chord loop.</p>
+        <p>Listen for the three rising notes on piano. In the full arrangement, a flute takes that line while the harp ripples underneath. Later, the music changes key and a choir comes in.</p>
+        <a class="link full-song" href="#top">Play the full song <svg><use href="#play"/></svg></a>
+      </div>
+      <div class="compare player" data-audio="piano">
+        <div class="choice" role="group" aria-label="Compare the same eight bars">
+          <button data-track="piano" aria-pressed="true">Piano sketch</button>
+          <button data-track="theme" aria-pressed="false">Full mix</button>
+        </div>
+        <div class="ab">
+          <button class="play"></button>
+          <div class="record">
+            <div class="metadata"><strong aria-live="polite">Frostfield · Piano</strong><span class="time"></span></div>
+            <div class="wave"></div>
+          </div>
+        </div>
+        <div class="caption"><span id="tempo">88 BPM</span><span>Bars 5–12</span></div>
+        <p>Switch while listening to stay on the same beat.</p>
+      </div>
+    </div>
+    <div class="credits">The Frostfield piano sketch is a reconstruction from the finished score. The full mix is the original recording.</div>
+  </section>
+  <section id="connect" class="connect">
+    <div class="wrap">
+      <h2>Open your <em>studio.</em></h2>
+      <a class="pill" href="https://github.com/kylerharris730-source/music-maker/releases/latest"><svg><use href="#win"/></svg>Download for Windows</a>
+      <details id="setup"><summary>Connect ChatGPT or Claude</summary>
+        <p>Install the Windows setup version and open Music Maker. Select <b>Connect AI</b>, then <b>Connect</b> beside your desktop app. Quit and reopen that app, start a new chat, and keep Music Maker open. Your AI provider’s plan limits apply.</p>
+      </details>
+    </div>
+  </section>
+</main>
+<footer class="wrap">
+  <a href="#top" class="brand"><img src="assets/mark.svg" alt="">Music Maker</a>
+  <a href="https://github.com/kylerharris730-source/music-maker/blob/main/docs/guide.md">Guide <svg><use href="#arrow"/></svg></a>
+  <a href="https://github.com/kylerharris730-source/music-maker">GitHub <svg><use href="#arrow"/></svg></a>
+</footer>
+<dialog aria-label="Music Maker screenshot"><button aria-label="Close screenshot">×</button><img alt=""></dialog>
+<div id="error" role="alert" hidden>Audio couldn’t play. Check that the assets folder is next to this page.</div>
+</body>
+</html>
