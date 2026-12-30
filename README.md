@@ -117,17 +117,18 @@ do by hand, and none of it needs an AI or an account.
 
 | Part | What it has |
 | --- | --- |
-| **Instruments** | 160 FM synth sounds (the M-VAVE FM-1's 128 and Yamaha's DX7 set) with a full sound editor, an 808 drum machine, and nine more drum kits, five of them recorded |
+| **Instruments** | 160 FM synth sounds (the M-VAVE FM-1's 128 and Yamaha's DX7 set) with a full sound editor, 19 recorded instruments from grand piano to church organ, an 808 drum machine, and nine more drum kits, five of them recorded |
+| **Racks** | Build your own synths and effects from 19 modules and patch cables, or start from 22 ready-made ones: acid bass, plucked strings, chip sounds, wavetable pads |
 | **Sampler** | Chop any recording across 16 pads, or pitch one across the keyboard. Each pad has its own pitch, envelope, filter and choke group. Waveform and spectrogram views |
 | **Recording** | Several tracks at once, notes and audio together. Loop to stack up takes and swipe together the best parts, or punch in over one spot. A crash doesn't lose the recording |
 | **Audio clips** | Drop in WAV, MP3, FLAC, OGG, M4A or AIFF. Clips can follow the song's tempo, change pitch, and be warped onto the beat |
 | **Writing** | Piano roll with chord names, scale lock, ghost notes, ready-made chord progressions, an arpeggiator, strum, humanize and grooves, and a step grid for drums |
 | **Arranging** | Song sections you can drag around, linked copies, tempo and time-signature changes, markers and folders |
-| **Mixing** | Effects in any order, a six-band EQ, buses, sends, sidechain compression, and a master with limiter and loudness meter |
+| **Mixing** | 24 effects in any order on tracks and on the whole mix, from EQ and compression to tape, pitch correction and granular; buses, sends, sidechains, loudness and stereo meters, and a reference track to compare with |
 | **Automation** | Draw a curve for almost any knob, or record yourself turning it |
 | **Playing** | MIDI keyboards and knobs, your computer's keys, MIDI out to other synths, and Capture for the take you forgot to record |
 | **Sample browser** | Search your own folders by name, tempo and key, and drag sounds into the song |
-| **Export** | WAV, seamless loops, stems and MIDI, and MIDI import |
+| **Export** | WAV, seamless loops, stems, layers for a game to fade between, and MIDI in and out |
 
 Songs save themselves as you work, in `Documents\Music Maker`, as folders of plain
 files with the last 20 versions kept.
@@ -142,6 +143,6 @@ The [guide](docs/guide.md) covers all of it, with every
   the code is laid out
 - Music Maker began as the way to score a game, Cinderlift, so it can also write
   a seamless loop straight into the game's folder.
-- Recorded drum kits are CC0:
-  [credits](app/public/kits/CREDITS.md). Where the synth came from:
+- Recorded drum kits and instruments are CC0:
+  [kits](app/public/kits/CREDITS.md), [instruments](app/public/instruments/CREDITS.md). Where the synth came from:
   [engine notices](engine/licenses/NOTICE.md) and [sound banks](banks/README.md).
