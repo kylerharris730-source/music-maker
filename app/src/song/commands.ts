@@ -105,6 +105,14 @@ const finite = (x: number, what: string) => {
   return x;
 };
 const minLength = 1 / 64;
+// No song is this long (over a day at 60 BPM): a place past it is a slip, and drawing that far would hang.
+const maxBeat = 99999;
+const placeOf = (beat: number) => clamp(finite(beat, 'start'), 0, maxBeat);
+// Notes go on tracks that play notes and recordings on audio tracks: anywhere else they would be silent.
+function mustTake(t: Track, audio: boolean) {
+  if (t.kind === 'bus') throw new CommandError('A bus plays other tracks, not regions of its own');
+  if (audio !== (t.kind === 'audio')) throw new CommandError(audio ? `“${t.name}” plays notes: recordings go on audio tracks` : `“${t.name}” is an audio track: it plays recordings, not notes`);
+}
 
 function cleanNote(n: NoteInput, id: number): Note {
   return {
@@ -172,7 +180,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       const loop = { ...song.loop };
       if (cmd.on !== undefined) loop.on = cmd.on;
       if (cmd.start !== undefined) loop.start = Math.max(0, finite(cmd.start, 'loop start'));
-      if (cmd.end !== undefined) loop.end = finite(cmd.end, 'loop end');
+      if (cmd.end !== undefined) loop.end = Math.max(0, finite(cmd.end, 'loop end'));
       if (loop.end < loop.start) [loop.start, loop.end] = [loop.end, loop.start];
       if (loop.end - loop.start < minLength) loop.end = loop.start + 1;
       return { song: { ...song, loop } };
@@ -221,11 +229,11 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
     }
 
     case 'addSection': {
-      const start = Math.max(0, finite(cmd.start, 'start')), list = song.sections ?? [];
+      const start = placeOf(cmd.start), list = song.sections ?? [];
       if (list.some(s => start > s.start - 1e-6 && start < s.start + s.length - 1e-6)) throw new CommandError('There is a section there already');
       const room = Math.min(...list.filter(s => s.start > start).map(s => s.start - start), Infinity);
       const id = song.nextId;
-      const section = withColor<Section>({ id, name: cmd.name?.trim() || `Section ${list.length + 1}`, start, length: Math.max(minLength, Math.min(room, finite(cmd.length, 'length'))) }, cmd.color);
+      const section = withColor<Section>({ id, name: cmd.name?.trim() || `Section ${list.length + 1}`, start, length: Math.max(minLength, Math.min(room, maxBeat, finite(cmd.length, 'length'))) }, cmd.color);
       return { song: { ...song, sections: [...list, section].sort((a, b) => a.start - b.start), nextId: id + 1 }, created: id };
     }
     case 'updateSection': {
@@ -233,8 +241,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       const others = song.sections!.filter(x => x !== s);
       const before = Math.max(0, ...others.filter(x => x.start < s.start).map(x => x.start + x.length));
       const after = Math.min(...others.filter(x => x.start > s.start).map(x => x.start), Infinity);
-      const start = clamp(finite(p.start ?? s.start, 'start'), before, after - minLength);
-      const length = clamp(finite(p.length ?? s.length, 'length'), minLength, after - start);
+      const start = clamp(placeOf(p.start ?? s.start), before, after - minLength);
+      const length = clamp(finite(p.length ?? s.length, 'length'), minLength, Math.min(maxBeat, after - start));
       const next = withColor<Section>({ ...s, name: p.name?.trim() || s.name, start, length }, p.color);
       return { song: { ...song, sections: song.sections!.map(x => x === s ? next : x) } };
     }
@@ -246,7 +254,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       return { song: next };
     }
     case 'moveSection': {
-      const s = sectionOf(song, cmd.id), end = s.start + s.length, to = betweenSections(song, finite(cmd.to, 'beat'), s);
+      const s = sectionOf(song, cmd.id), end = s.start + s.length, to = betweenSections(song, placeOf(cmd.to), s);
       if (to >= s.start && to <= end) return { song };
       return { song: cutTime(song, to < s.start
         ? [{ from: 0, to }, { from: s.start, to: end }, { from: to, to: s.start }, { from: end, to: Infinity }]
@@ -254,13 +262,13 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
     }
     case 'copySection': {
       const s = sectionOf(song, cmd.id), end = s.start + s.length;
-      const wanted = cmd.to === undefined ? end : betweenSections(song, finite(cmd.to, 'beat'), s);
+      const wanted = cmd.to === undefined ? end : betweenSections(song, placeOf(cmd.to), s);
       const to = wanted > s.start && wanted < end ? end : wanted;
       const next = cutTime(song, [{ from: 0, to }, { from: s.start, to: end, copy: true }, { from: to, to: Infinity }], cmd.linked);
       return { song: next, created: next.sections!.find(x => Math.abs(x.start - to) < 1e-6)?.id };
     }
     case 'insertTime': {
-      const at = Math.max(0, finite(cmd.at, 'beat')), silence = finite(cmd.length, 'length');
+      const at = placeOf(cmd.at), silence = Math.min(maxBeat, finite(cmd.length, 'length'));
       if (silence < minLength) return { song };
       return { song: cutTime(song, [{ from: 0, to: at }, { silence }, { from: at, to: Infinity }]) };
     }
@@ -351,16 +359,18 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       }));
 
     case 'addRegion': {
-      if (song.tracks.find(t => t.id === cmd.trackId)?.kind === 'bus') throw new CommandError('A bus plays other tracks, not regions of its own');
+      const onto = song.tracks.find(t => t.id === cmd.trackId);
+      if (!onto) throw new CommandError('No such track');
+      mustTake(onto, !!cmd.region.audio);
       const id = song.nextId;
       let nextId = id + 1;
       const r = cmd.region;
-      const length = Math.max(minLength, finite(r.length ?? 4, 'length'));
+      const length = clamp(finite(r.length ?? 4, 'length'), minLength, maxBeat);
       const audio = r.audio ? cleanClip(song, r.audio, length) : undefined;
       const region: Region = {
         id,
         name: r.name ?? '',
-        start: Math.max(0, finite(r.start ?? 0, 'start')),
+        start: placeOf(r.start ?? 0),
         length,
         loopLength: audio ? length : Math.max(minLength, r.loopLength ?? length),
         quantize: cleanQuantize(r.quantize ?? {}),
@@ -369,7 +379,6 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
         ...(audio ? { audio } : {}),
         ...(r.color ? withColor<{ color?: string }>({}, r.color) : {}),
       };
-      if (!song.tracks.some(t => t.id === cmd.trackId)) throw new CommandError('No such track');
       const next = mapTrack({ ...song, nextId }, cmd.trackId, t => ({ ...t, regions: sortRegions([...t.regions, region]) }));
       return { song: next.song, created: id };
     }
@@ -381,8 +390,8 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       const region: Region = {
         ...withColor(old, p.color),
         ...(p.name !== undefined ? { name: p.name } : {}),
-        ...(p.start !== undefined ? { start: Math.max(0, finite(p.start, 'start')) } : {}),
-        ...(p.length !== undefined ? { length: Math.max(minLength, finite(p.length, 'length')) } : {}),
+        ...(p.start !== undefined ? { start: placeOf(p.start) } : {}),
+        ...(p.length !== undefined ? { length: clamp(finite(p.length, 'length'), minLength, maxBeat) } : {}),
         ...(p.loopLength !== undefined ? { loopLength: Math.max(minLength, finite(p.loopLength, 'loop length')) } : {}),
         ...(p.quantize !== undefined ? { quantize: cleanQuantize({ ...old.quantize, ...p.quantize }) } : {}),
         ...(p.audio !== undefined && old.audio ? { audio: { ...(p.audio.sample !== undefined && !p.audio.takes ? { ...old.audio, takes: undefined, comp: undefined } : old.audio), ...p.audio } } : {}),
@@ -390,8 +399,9 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       // Fades never run past the region, however it was resized.
       if (region.audio) { region.audio = cleanClip(song, region.audio, region.length); region.loopLength = region.length; }
       const targetTrack = p.trackId ?? found.track.id;
-      if (p.trackId !== undefined && song.tracks.find(t => t.id === p.trackId)?.kind === 'bus') throw new CommandError('A bus plays other tracks, not regions of its own');
-      if (!song.tracks.some(t => t.id === targetTrack)) throw new CommandError('No such track');
+      const onto = song.tracks.find(t => t.id === targetTrack);
+      if (!onto) throw new CommandError('No such track');
+      mustTake(onto, !!region.audio);
       const tracks = song.tracks.map(t => {
         let regions = t.regions;
         if (t.id === found.track.id) regions = regions.filter(r => r.id !== cmd.id);
@@ -448,11 +458,14 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
       }
       const expanded = r.length > r.loopLength ? expandLoop(r) : r;
       const leftNotes = expanded.notes.filter(n => n.start < at);
+      // The repeats written out are new notes; the first time round keeps its ids.
+      const seen = new Set<number>();
+      const ownIds = (l: Note[]) => l.map(n => { if (!seen.has(n.id)) { seen.add(n.id); return n; } return { ...n, id: nextId++ }; });
       const rightNotes = expanded.notes.filter(n => n.start >= at)
         .map(n => ({ ...n, id: nextId++, start: n.start - at }));
       // A linked left part goes on sharing its notes, just shown shorter; the right part starts elsewhere in them, so it is on its own.
       const left: Region = r.link !== undefined ? { ...r, length: at } : { ...expanded, length: at, loopLength: expanded === r ? Math.min(r.loopLength, at) : at,
-        notes: leftNotes.map(n => n.start + n.length > at ? { ...n, length: at - n.start } : n),
+        notes: ownIds(leftNotes).map(n => n.start + n.length > at ? { ...n, length: at - n.start } : n),
         controls: expanded.controls.filter(c => c.beat < at) };
       const right: Region = { ...withoutLink(expanded), id: rightId, start: r.start + at, length: r.length - at,
         ...(expanded.quantize.groove ? { quantize: { ...expanded.quantize, groove: laterGroove(expanded.quantize.groove, at) } } : {}),
@@ -487,6 +500,7 @@ function run(song: Song, cmd: Command): { song: Song; created?: number } {
     case 'addNotes': {
       let nextId = song.nextId;
       const added = cmd.notes.map(n => cleanNote(n, nextId++));
+      if (locate(song, cmd.regionId)?.region.audio) throw new CommandError('That is a recording: notes go in a region on an instrument, drum or sampler track');
       const next = mapRegion({ ...song, nextId }, cmd.regionId, r => ({ ...r, notes: sortNotes([...r.notes, ...added]) }));
       return { song: next, created: added[0]?.id };
     }
@@ -769,7 +783,7 @@ function addTakes(song: Song, trackId: number, sampleId: number, list: Pass[], n
   const seconds = sampleOf(song, sampleId).frames / 44100;
   const passes = list.map(p => {
     const from = clamp(finite(p.from, 'from'), 0, seconds);
-    return { beat: Math.max(0, finite(p.beat, 'beat')), from, length: clamp(finite(p.length, 'length'), 0, seconds - from) };
+    return { beat: placeOf(p.beat), from, length: clamp(finite(p.length, 'length'), 0, seconds - from) };
   }).filter(p => p.length > 1e-3);
   if (!passes.length) throw new CommandError('Nothing was recorded');
   let first: number | undefined, nextId = song.nextId, regions = track.regions;
@@ -870,7 +884,6 @@ function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
         ...(s.choke ? { choke: clamp(Math.round(finite(s.choke, 'choke group')), 1, 8) } : {}),
       };
     }),
-    ...(zones.length ? { zones } : { zones: undefined }),
     start: pos(v.start, 'start'),
     end: pos(v.end, 'end'),
     root: clamp(Math.round(finite(v.root, 'root')), 0, 127),
@@ -884,6 +897,7 @@ function cleanSampler(song: Song, v: SamplerSettings): SamplerSettings {
     release: clamp(finite(v.release, 'release'), 0.003, 20),
     oneShot: !!v.oneShot, choke: !!v.choke, loop: !!v.loop, reverse: !!v.reverse,
   };
+  if (zones.length) out.zones = zones; else delete out.zones;
   if (out.end <= out.start) out.end = frames;
   if (out.loopEnd <= out.loopStart) { out.loopStart = out.start; out.loopEnd = out.end; }
   return out;
@@ -988,8 +1002,8 @@ function placeRegions(song: Song, places: RegionPlace[], copy: boolean, linked: 
     const { region: r, track } = found;
     const target = song.tracks.find(t => t.id === (p.trackId ?? track.id));
     if (!target) throw new CommandError('No such track');
-    if (target.kind === 'bus') throw new CommandError('A bus plays other tracks, not regions of its own');
-    const start = Math.max(0, finite(p.start, 'start'));
+    mustTake(target, !!r.audio);
+    const start = placeOf(p.start);
     let region: Region = { ...r, start };
     if (copy) {
       region = { ...withoutLink(region), id: song.nextId + i };

@@ -80,7 +80,9 @@ export class Arrange {
   private headerDrag: { id: number; y0: number; moving: boolean; target: { index: number; folder: number | null } | { into: number } | null } | null = null;
   private scrollY = 0;
   private drag: Drag | null = null;
-  private clipboard: { trackOffset: number; region: Region; from: Region }[] = [];
+  private songsOpened = 0;                 // grows with each song opened, to tell what was copied in another
+  private clipboardFrom = 0;
+  private clipboard: { track: number; trackOffset: number; region: Region; from: Region }[] = [];
 
   constructor(state: AppState, recorder: Recorder) {
     this.state = state;
@@ -129,6 +131,7 @@ export class Arrange {
     this.element.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.lanes.addEventListener('focus', () => { state.focus = 'arrange'; });
     state.on(why => {
+      if (why === 'load') this.songsOpened++;
       if (why === 'song' || why === 'load' || why === 'view' || why === 'selection' || why === 'transport') this.syncHeaders();
       this.draw();
     });
@@ -1369,9 +1372,9 @@ export class Arrange {
     const shift = Math.max(delta, -minStart);
     const places = d.ids.map((id: number, k: number): RegionPlace => {
       const r = findRegion(base, id)!.region;
-      // Recordings stay on audio tracks, and notes off them.
+      // Recordings stay on audio tracks, notes off them, and buses hold neither.
       const target = spots[k] >= 0 ? findTrack(base, shown[spots[k] + dt])! : base.tracks[indexes[k]];
-      const trackId = !!r.audio === (target.kind === 'audio') ? target.id : base.tracks[indexes[k]].id;
+      const trackId = target.kind !== 'bus' && !!r.audio === (target.kind === 'audio') ? target.id : base.tracks[indexes[k]].id;
       return { id, start: r.start + shift, trackId };
     });
     const automation = !!base.view.follow;
@@ -1522,22 +1525,37 @@ export class Arrange {
     if (!found.length) return;
     const first = Math.min(...found.map(f => s.song.tracks.indexOf(f.track)));
     const start = Math.min(...found.map(f => f.region.start));
-    this.clipboard = found.map(f => ({ trackOffset: s.song.tracks.indexOf(f.track) - first, from: f.region, region: { ...f.region, start: f.region.start - start } }));
+    this.clipboardFrom = this.songsOpened;
+    this.clipboard = found.map(f => ({ track: f.track.id, trackOffset: s.song.tracks.indexOf(f.track) - first, from: f.region, region: { ...f.region, start: f.region.start - start } }));
   }
 
   paste() {
     const s = this.state;
     if (!this.clipboard.length || !s.song.tracks.length) return;
     const base = Math.max(0, s.song.tracks.indexOf(s.selectedTrack!));
-    const places = this.clipboard.map(c => ({ trackId: s.song.tracks[Math.min(s.song.tracks.length - 1, base + c.trackOffset)].id, start: s.playhead + c.region.start }));
+    const tracks = s.song.tracks, same = this.clipboardFrom === this.songsOpened;
+    // A recording belongs to the song it was copied in.
+    const list = this.clipboard.filter(c => same || !c.region.audio);
+    if (list.length < this.clipboard.length) s.toast('Recordings can’t be pasted into another song: drop their files into this one instead');
+    // Each goes on the track it is for or, where that plays something else (notes
+    // on an audio track), its own track, or else the nearest that takes it.
+    const takes = (t: Track | undefined, c: { region: Region }) => !!t && t.kind !== 'bus' && !!c.region.audio === (t.kind === 'audio');
+    const places: { trackId: number; start: number }[] = [];
+    for (const c of list) {
+      const at = Math.min(tracks.length - 1, base + c.trackOffset), own = same ? tracks.find(t => t.id === c.track) : undefined;
+      const track = takes(tracks[at], c) ? tracks[at] : takes(own, c) ? own : tracks.filter(t => takes(t, c)).sort((a, b) => Math.abs(tracks.indexOf(a) - at) - Math.abs(tracks.indexOf(b) - at))[0];
+      if (!track) { s.toast(c.region.audio ? 'Add an audio track to paste this recording onto' : 'Add an instrument track to paste these notes onto'); return; }
+      places.push({ trackId: track.id, start: s.playhead + c.region.start });
+    }
+    if (!list.length) return;
     // Regions still as they were when copied are copied from the song, so their automation can come along.
-    if (this.clipboard.every(c => findRegion(s.song, c.from.id)?.region === c.from)) {
-      this.copyTo(this.clipboard.map((c, i) => ({ id: c.from.id, ...places[i] })), false, 'Paste');
+    if (same && list.every(c => findRegion(s.song, c.from.id)?.region === c.from)) {
+      this.copyTo(list.map((c, i) => ({ id: c.from.id, ...places[i] })), false, 'Paste');
       return;
     }
     s.history.begin('Paste');
     const made: number[] = [];
-    this.clipboard.forEach((c, i) => {
+    list.forEach((c, i) => {
       const id = s.do({ type: 'addRegion', trackId: places[i].trackId, region: { ...c.region, start: places[i].start } });
       if (id !== undefined) made.push(id);
     });

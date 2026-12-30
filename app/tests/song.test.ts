@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, expandLoop } from '../src/song/commands.ts';
 import { History } from '../src/song/history.ts';
-import { findRegion, newSong, parseSong, serializeSong } from '../src/song/model.ts';
+import { DamagedSong, findRegion, newSong, parseSong, serializeSong } from '../src/song/model.ts';
 import { compileSong } from '../src/audio/compile.ts';
 import { oneRegion, run, sound } from './helpers.ts';
 
@@ -224,4 +224,43 @@ test('folders keep their tracks together, and moving tracks in and out works', (
   messy.tracks[0].folder = 999;                      // a folder that does not exist
   const tidy = parseSong(JSON.stringify(messy));
   assert.equal(tidy.tracks.map(t => t.name + (t.folder !== undefined ? '*' : '')).join(' '), 'A E* D* F* B C', 'F rejoins its folder; A forgets the missing one');
+});
+
+test('a damaged song file is refused with a reason, small damage is put right', () => {
+  const text = serializeSong(oneRegion([{ pitch: 60, start: 0, length: 1 }]).song);
+  const changed = (f: (s: any) => void) => { const s = JSON.parse(text); f(s); return JSON.stringify(s); };
+  const damaged = (t: string, why: RegExp) => assert.throws(() => parseSong(t), (e: unknown) => e instanceof DamagedSong && why.test(e.message));
+  damaged('', /empty/);
+  damaged('\0\0\0\0', /garbled/);
+  damaged(text.slice(0, text.length / 2), /cut short/);
+  damaged(changed(s => { s.tracks = 3; }), /tracks/);
+  damaged(changed(s => { s.tempo = null; }), /tempo/);
+  damaged(changed(s => { s.tracks[0].regions[0].length = 'long'; }), /a region on/);
+  assert.throws(() => parseSong('{"format":"something"}'), /Not a Music Maker song/);
+  assert.throws(() => parseSong(changed(s => { s.version = 2; })), /newer Music Maker/);
+  const back = parseSong(changed(s => { s.loop = { on: true, start: 4, end: 'x' }; s.markers = [{ id: 90, beat: 2, name: 'a' }, null]; s.nextId = null; s.view.zoom = 0; s.masterChain = ['eq']; }));
+  assert.ok(back.loop.end > back.loop.start && back.view.zoom > 0 && back.nextId === 91);
+  assert.deepEqual(back.markers.map(m => m.name), ['a']);
+  assert.deepEqual(back.masterChain, ['eq'], 'effects on the master are fine');
+});
+
+test('notes go on tracks that play notes, recordings on audio tracks', () => {
+  let song = newSong();
+  const add = (kind: 'instrument' | 'audio' | 'bus') => { const r = apply(song, { type: 'addTrack', sound, kind }); song = r.song; return r.created!; };
+  const keys = add('instrument'), tape = add('audio'), bus = add('bus');
+  const r = apply(song, { type: 'addRegion', trackId: keys, region: { start: 0, length: 4 } }); song = r.song;
+  assert.throws(() => apply(song, { type: 'addRegion', trackId: tape, region: { start: 0, length: 4 } }), /recordings, not notes/);
+  for (const trackId of [tape, bus]) {
+    assert.throws(() => apply(song, { type: 'updateRegion', id: r.created!, props: { trackId } }));
+    assert.throws(() => apply(song, { type: 'moveRegions', moves: [{ id: r.created!, start: 0, trackId }] }));
+    assert.throws(() => apply(song, { type: 'copyRegions', copies: [{ id: r.created!, start: 0, trackId }] }));
+  }
+});
+
+test('cutting a looped region gives its written-out notes ids of their own', () => {
+  const { song, regionId } = oneRegion([{ pitch: 60, start: 0, length: 1 }]);
+  const looped = run(song, { type: 'updateRegion', id: regionId, props: { length: 16, loopLength: 4 } });
+  const cut = run(looped, { type: 'splitRegion', id: regionId, beat: 9 });
+  const ids = cut.tracks[0].regions.flatMap(x => x.notes.map(n => n.id));
+  assert.equal(new Set(ids).size, ids.length);
 });

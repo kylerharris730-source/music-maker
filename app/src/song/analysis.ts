@@ -98,10 +98,11 @@ const chordShapes: [string, number[]][] = [
   ['7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7', [0, 3, 7, 10]], ['m7b5', [0, 3, 6, 10]], ['5', [0, 7]],
 ];
 
-// The chord that best explains a set of weighted pitch classes, or '' for none.
+// The chord that best explains a set of weighted pitch classes, or '' for none
+// (nothing sounding, or one note alone, which could belong to many).
 export function nameChord(weight: number[], bass: number | null, flats = true): string {
   const total = weight.reduce((s, w) => s + w, 0);
-  if (total <= 0) return '';
+  if (total <= 0 || weight.filter(w => w > 0).length < 2) return '';
   let best = { score: -Infinity, name: '' };
   for (let root = 0; root < 12; root++) for (const [suffix, shape] of chordShapes) {
     const tones = new Set(shape.map(s => (root + s) % 12));
