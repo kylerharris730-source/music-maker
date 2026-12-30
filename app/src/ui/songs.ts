@@ -5,7 +5,7 @@ import { h } from '../dom';
 import { icon } from './icons';
 import { confirmDialog, promptDialog } from './inline';
 import { files, type SongEntry, type SongVersion } from '../storage';
-import { newSong, parseSong, serializeSong, type Song, type TrackSound } from '../song/model.ts';
+import { DamagedSong, newSong, parseSong, serializeSong, type Song, type TrackSound } from '../song/model.ts';
 import type { History } from '../song/history.ts';
 
 export class Session {
@@ -33,7 +33,12 @@ export class Session {
   async start(firstSound: TrackSound): Promise<void> {
     const last = localStorage.getItem('lastSong');
     if (last) {
-      try { await this.open(last); return; } catch (err) { console.warn('Could not reopen', last, err); }
+      try { await this.open(last); return; } catch (err) {
+        console.warn('Could not reopen', last, err);
+        // Deleted or moved away since: nothing to say. Otherwise say why another song is open.
+        const it = (await files.list().catch(() => [])).find(s => s.id === last);
+        if (it) this.onError(`Could not reopen “${it.title}”: ${(err as Error).message}`);
+      }
     }
     const songs = await files.list();
     if (songs.length) {
@@ -53,8 +58,17 @@ export class Session {
   async open(id: string) {
     await this.mustSave();
     const text = await files.read(id);
-    const song = parseSong(text);
-    await files.backup(id);
+    let song: Song, from: SongVersion | null = null;
+    try { song = parseSong(text); } catch (err) {
+      const good = err instanceof DamagedSong ? await this.lastGood(id) : null;
+      if (!good) throw err;
+      ({ song, from } = good);
+    }
+    await files.backup(id);        // a damaged file too, in case something in it can be saved
+    if (from) {
+      await files.write(id, serializeSong(song));
+      this.onError(`The file of “${song.title}” was damaged, so its ${from.kind === 'version' ? `version “${from.name}”` : 'backup'} from ${new Date(from.time).toLocaleString()} is open instead. Songs ▸ Versions has the others.`);
+    }
     this.id = id;
     this.savedText = serializeSong(song);
     this.savedTitle = song.title;
@@ -64,6 +78,14 @@ export class Session {
     try { this.moveTo(await files.rename(id, song.title)); } catch (err) { console.warn('Could not rename', id, err); }
     this.history.load(song);
     this.onStatus('Saved');
+  }
+
+  // The newest version or backup of a song that still opens.
+  private async lastGood(id: string): Promise<{ song: Song; from: SongVersion } | null> {
+    for (const from of await files.versions(id).catch(() => [])) {
+      try { return { song: parseSong(await files.readVersion(id, from.file)), from }; } catch { /* the one before, then */ }
+    }
+    return null;
   }
 
   // Saves a ready-made song (the demo) as a new song and opens it.
@@ -306,12 +328,14 @@ export async function songsDialog(session: Session, firstSound: () => TrackSound
       const del = h('button.small.quiet', { title: 'Move to the Recycle Bin' }, 'Delete');
       del.addEventListener('click', async () => {
         if (!await confirmDialog(`Move “${s.title}” to the Recycle Bin?`, 'Delete')) return;
-        await files.remove(s.id);
-        if (current) {
-          session.forget();     // its folder is in the Recycle Bin: nothing left to save
-          const rest = (await files.list()).filter(x => x.id !== s.id);
-          if (rest.length) await session.open(rest[0].id); else await session.create(firstSound());
-        }
+        try {
+          await files.remove(s.id);
+          if (current) {
+            session.forget();     // its folder is in the Recycle Bin: nothing left to save
+            const rest = (await files.list()).filter(x => x.id !== s.id);
+            if (rest.length) await session.open(rest[0].id); else await session.create(firstSound());
+          }
+        } catch (err) { toast(`Could not delete: ${(err as Error).message}`); }
         render(await files.list());
       });
       list.append(h('div.song-row', { role: 'listitem' }, open, reveal, del));

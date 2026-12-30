@@ -469,17 +469,71 @@ export function patchFromBase64(text: string): Uint8Array {
   return out;
 }
 
+// A song's file with something broken in it: half written, or edited wrongly by hand.
+export class DamagedSong extends Error {
+  constructor(what: string) { super(`The song’s file is damaged (${what})`); }
+}
+const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+// Everything the app counts on in what a song holds; without it a song would open and then fail somewhere else.
+function checkSong(song: Song) {
+  const need = (ok: boolean, what: string) => { if (!ok) throw new DamagedSong(what); };
+  const list = (x: unknown, what: string) => need(Array.isArray(x) && x.every(isObject), what);
+  list(song.tracks, 'its tracks');
+  list(song.samples, 'its samples');
+  list(song.folders, 'its folders');
+  need(song.folders.every(f => isNumber(f.id)), 'its folders');
+  for (const key of ['automation', 'tempoMap', 'signatures'] as const) if (song[key] !== undefined) list(song[key], key);
+  const names = (x: unknown) => x === undefined || (Array.isArray(x) && x.every(n => typeof n === 'string'));
+  need(names(song.masterChain), 'the master’s effects');
+  need(isNumber(song.tempo) && song.tempo > 0, 'its tempo');
+  const signature = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every(n => isNumber(n) && n > 0);
+  need(signature(song.timeSignature) && (song.signatures ?? []).every(p => isNumber(p.beat) && signature(p.timeSignature)), 'its time signature');
+  need((song.tempoMap ?? []).every(p => isNumber(p.beat) && isNumber(p.bpm) && p.bpm > 0), 'its tempo changes');
+  need(song.samples.every(s => isNumber(s.id) && typeof s.file === 'string' && isNumber(s.frames)), 'its samples');
+  const lanes = (l: AutomationLane[]) => l.every(a => isObject(a) && typeof a.param === 'string' && Array.isArray(a.points) && a.points.every(p => isObject(p) && isNumber(p.beat) && isNumber(p.value)));
+  need(lanes(song.automation ?? []), 'its automation');
+  for (const t of song.tracks) {
+    const what = `the track “${t.name}”`;
+    need(isNumber(t.id) && typeof t.name === 'string' && isObject(t.sound) && isNumber(t.volumeDb) && isNumber(t.pan) && Array.isArray(t.regions), what);
+    need(t.kind === undefined || ['instrument', 'drums', 'sampler', 'audio', 'bus'].includes(t.kind), what);
+    need(names(t.chain), what);
+    need((t.fx === undefined || isObject(t.fx)) && (t.kit === undefined || isObject(t.kit)) && (t.automation === undefined || (Array.isArray(t.automation) && lanes(t.automation))), what);
+    for (const r of t.regions) {
+      const at = `a region on “${t.name}”`;
+      need(isObject(r) && isNumber(r.id) && isNumber(r.start) && isNumber(r.length) && r.length > 0 && isNumber(r.loopLength) && r.loopLength > 0 && Array.isArray(r.notes), at);
+      need(r.audio === undefined || isObject(r.audio), at);
+      need(r.notes.every(n => isObject(n) && isNumber(n.id) && isNumber(n.pitch) && isNumber(n.start) && isNumber(n.length) && isNumber(n.velocity)), at);
+      need(r.controls === undefined || (Array.isArray(r.controls) && r.controls.every(c => isObject(c) && isNumber(c.beat) && isNumber(c.value))), at);
+    }
+  }
+}
+
 // Reads a song.json, filling anything an older or hand-edited file lacks.
+// Throws DamagedSong when what is there cannot be a song.
 export function parseSong(json: string): Song {
-  const raw = JSON.parse(json) as Partial<Song>;
-  if (raw.format !== 'music-maker-song') throw new Error('Not a Music Maker song');
-  if (raw.version !== 1) throw new Error(`Song version ${raw.version} is newer than this app`);
+  let raw: Partial<Song>;
+  try { raw = JSON.parse(json) as Partial<Song>; } catch { throw new DamagedSong(json.trim() ? 'it is cut short or garbled' : 'it is empty'); }
+  if (!isObject(raw) || raw.format !== 'music-maker-song') throw new Error('Not a Music Maker song');
+  if (!isNumber(raw.version) || raw.version < 1) throw new DamagedSong('its version');
+  if (raw.version !== 1) throw new Error(`This song was made with a newer Music Maker (song format ${raw.version}): update the app to open it`);
   const base = newSong(raw.title ?? 'Untitled');
   const song: Song = { ...base, ...raw, view: { ...base.view, ...(raw.view ?? {}) } } as Song;
+  song.samples ??= [];
+  song.folders ??= [];
+  checkSong(song);
+  // Small things a song plays without are put right or left out.
+  if (typeof song.title !== 'string') song.title = 'Untitled';
+  if (!isObject(song.loop) || !isNumber(song.loop.start) || !isNumber(song.loop.end) || song.loop.start < 0 || song.loop.end <= song.loop.start) song.loop = { ...base.loop };
+  song.markers = Array.isArray(song.markers) ? song.markers.filter(m => isObject(m) && isNumber(m.id) && isNumber(m.beat) && m.beat >= 0) : [];
+  if (song.sections !== undefined) song.sections = Array.isArray(song.sections) ? song.sections.filter(s => isObject(s) && isNumber(s.id) && isNumber(s.start) && isNumber(s.length) && s.length > 0) : [];
+  if (!song.sections?.length) delete song.sections;
+  if (!isNumber(song.view.zoom) || song.view.zoom <= 0) song.view.zoom = base.view.zoom;
+  if (!isNumber(song.view.scrollBeat)) song.view.scrollBeat = base.view.scrollBeat;
   let maxId = 0;
   const seen = (id: number) => { if (id > maxId) maxId = id; return id; };
-  song.master ??= {};
-  song.samples ??= [];
+  if (!isObject(song.master)) song.master = {};
   song.view.lanes ??= {};
   song.view.folded ??= [];
   for (const s of song.samples) seen(s.id);
@@ -503,9 +557,8 @@ export function parseSong(json: string): Song {
   for (const s of song.sections ?? []) seen(s.id);
   // A link is a number of its own, from the same counter.
   for (const t of song.tracks) for (const r of t.regions) if (r.link !== undefined) seen(r.link);
-  song.folders ??= [];
   for (const f of song.folders) seen(f.id);
-  song.nextId = Math.max(song.nextId ?? 1, maxId + 1);
+  song.nextId = Math.max(isNumber(song.nextId) ? song.nextId : 1, maxId + 1);
   return tidyFolders(song);
 }
 

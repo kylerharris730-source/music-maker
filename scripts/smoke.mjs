@@ -133,6 +133,11 @@ async function writeAndRead() {
     const a = song.split('\n'), b = (reopened.song ?? '').split('\n');
     for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) { console.log(` line ${i + 1}:\n  closed:   ${a[i]}\n  reopened: ${b[i]}`); break; }
   }
+  // What a power cut can leave: a file of the right length with nothing in it.
+  const file = join(profile, 'docs', 'Music Maker', reopened.id, 'song.json');
+  writeFileSync(file, Buffer.alloc(readFileSync(file).length));
+  const mended = await run('read');
+  check(mended.id === reopened.id && mended.song === song && readFileSync(file, 'utf8').length > 1000, 'a song whose file is damaged opens from its backup');
 }
 
 try {

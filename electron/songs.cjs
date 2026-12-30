@@ -44,8 +44,16 @@ function unique(name) {
 
 function writeAtomic(file, text) {
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, text);
+  // On the disk itself before it takes the old file's place, or a power cut could leave neither.
+  const f = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(f, text); fs.fsyncSync(f); } finally { fs.closeSync(f); }
   fs.renameSync(tmp, file);
+}
+
+// A song's title; null when its file is damaged, so the song is still listed and its backups can be opened.
+function titleIn(file) {
+  const text = fs.readFileSync(file, 'utf8');
+  try { const title = JSON.parse(text).title; return typeof title === 'string' ? title : null; } catch { return null; }
 }
 
 function partOf(id, file) {
@@ -60,17 +68,13 @@ const handlers = {
     for (const d of fs.readdirSync(base(), { withFileTypes: true })) {
       if (!d.isDirectory()) continue;
       const file = path.join(base(), d.name, 'song.json');
-      try {
-        const stat = fs.statSync(file);
-        const title = JSON.parse(fs.readFileSync(file, 'utf8')).title ?? d.name;
-        out.push({ id: d.name, title, modified: stat.mtimeMs });
-      } catch { /* not a song folder */ }
+      try { out.push({ id: d.name, title: titleIn(file) ?? d.name, modified: fs.statSync(file).mtimeMs }); }
+      catch { /* not a song folder */ }
     }
     for (const folder of known()) {
       try {
         const file = path.join(folder, 'song.json');
-        const stat = fs.statSync(file);
-        out.push({ id: folder, title: JSON.parse(fs.readFileSync(file, 'utf8')).title ?? path.basename(folder), modified: stat.mtimeMs });
+        out.push({ id: folder, title: titleIn(file) ?? path.basename(folder), modified: fs.statSync(file).mtimeMs });
       } catch { /* moved or deleted */ }
     }
     return out.sort((a, b) => b.modified - a.modified);

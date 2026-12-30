@@ -105,7 +105,7 @@ export interface MidiFile {
 export function importMidi(bytes: Uint8Array): MidiFile {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
-  if (tag(0) !== 'MThd') throw new Error('Not a MIDI file');
+  if (tag(0) !== 'MThd' || bytes.length < 14) throw new Error('Not a MIDI file');
   const division = v.getUint16(12);
   if (division & 0x8000) throw new Error('MIDI files timed in SMPTE frames are not supported');
   const count = v.getUint16(10);
@@ -198,11 +198,13 @@ export function importMidi(bytes: Uint8Array): MidiFile {
 export function addMidi(run: (cmd: Command) => number | undefined, song: () => Song, file: MidiFile,
   soundFor: (part: MidiPart) => TrackSound, drums: TrackSound): number[] {
   if (file.tempo) run({ type: 'setSong', tempo: Math.round(Math.min(maxTempo, Math.max(minTempo, file.tempo)) * 100) / 100 });
-  if (file.timeSignature && [2, 4, 8, 16].includes(file.timeSignature[1])) run({ type: 'setSong', timeSignature: file.timeSignature });
+  // A signature the app has no bars for is left out; the notes come in all the same.
+  const usable = ([count, unit]: [number, number]) => count >= 1 && count <= 32 && [1, 2, 4, 8, 16].includes(unit);
+  if (file.timeSignature && usable(file.timeSignature)) run({ type: 'setSong', timeSignature: file.timeSignature });
   if (file.tempo) run({ type: 'setTempoMap', points: file.tempoMap });
   if (file.timeSignature) {
     for (const p of song().signatures ?? []) run({ type: 'setSignature', beat: p.beat, timeSignature: null });
-    for (const p of file.signatures) if ([1, 2, 4, 8, 16].includes(p.timeSignature[1])) run({ type: 'setSignature', beat: p.beat, timeSignature: p.timeSignature });
+    for (const p of file.signatures) if (usable(p.timeSignature)) run({ type: 'setSignature', beat: p.beat, timeSignature: p.timeSignature });
   }
   const ids: number[] = [];
   for (const part of file.parts) {
