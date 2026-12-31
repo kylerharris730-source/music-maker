@@ -15,6 +15,7 @@ import { WavStream } from '../audio/wav.ts';
 import { joinChunks } from '../audio/mic.ts';
 import { audioSetting } from '../audio/settings.ts';
 import { secondsBetween } from '../song/tempo.ts';
+import { keyNames } from '../platform.ts';
 
 export interface AudioFile { name: string; bytes: Uint8Array }
 
@@ -54,7 +55,7 @@ export class Sampling {
     await Promise.all(waits);
     if (failed) {
       this.state.notify('song');
-      this.state.toast(`${failed} sample${failed > 1 ? 's are' : ' is'} missing from the song folder. Songs (Ctrl+O) ▸ Relink finds ${failed > 1 ? 'them' : 'it'}.`);
+      this.state.toast(`${failed} sample${failed > 1 ? 's are' : ' is'} missing from the song folder. Songs (${keyNames('Ctrl+O')}) ▸ Relink finds ${failed > 1 ? 'them' : 'it'}.`);
     }
   }
 

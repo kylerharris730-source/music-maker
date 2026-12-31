@@ -1,5 +1,6 @@
 import './style.css';
 import { h } from './dom';
+import { ctrlClickIsRightClick } from './platform.ts';
 import { Engine } from './engine';
 import { librarySounds, loadLibrary } from './library';
 import { loadInstruments, recordedName } from './audio/instruments.ts';
@@ -359,6 +360,8 @@ async function boot() {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+
+  ctrlClickIsRightClick();
 
   // --- Computer keyboard -----------------------------------------------------------
   const typingInto = (t: EventTarget | null) =>

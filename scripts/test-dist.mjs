@@ -1,5 +1,5 @@
-// Checks the packaged app (npm run dist first) as an AI app would use it. Opens
-// release/win-unpacked on a throwaway profile, reads the values that its
+// Checks the packaged app (npm run dist, or dist:mac on a Mac, first) as an AI app would use it. Opens
+// release/win-unpacked (release/mac-arm64 or release/mac) on a throwaway profile, reads the values that its
 // Connect your AI window shows, starts the server with exactly those, and asks
 // it for tools/list and the song. Then it presses both Connect buttons, with
 // made-up Claude and ChatGPT folders in that profile, and has both AIs work on
@@ -13,9 +13,11 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const exe = join(root, 'release', 'win-unpacked', 'Music Maker.exe');
+const exe = process.platform === 'darwin'
+  ? join(root, 'release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Music Maker.app', 'Contents', 'MacOS', 'Music Maker')
+  : join(root, 'release', 'win-unpacked', 'Music Maker.exe');
 const shots = process.argv[2];
-if (!existsSync(exe)) { console.error(`No ${exe}: run npm run dist first.`); process.exit(1); }
+if (!existsSync(exe)) { console.error(`No ${exe}: run npm run ${process.platform === 'darwin' ? 'dist:mac' : 'dist'} first.`); process.exit(1); }
 
 const profile = mkdtempSync(join(tmpdir(), 'music-maker-dist-'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));

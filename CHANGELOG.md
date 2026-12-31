@@ -3,6 +3,10 @@
 Each version's notes are shown in the app after it updates, and on its
 release page. Newest first; a version's heading is `## x.y.z`.
 
+## 0.8.0
+
+- Music Maker runs on Macs, both Apple silicon and Intel. It is the same app with the same sounds, and songs move between Windows and Mac. The Mac version says when an update is out but can't install it by itself.
+
 ## 0.7.1
 
 - A song whose file gets damaged, by a power cut for example, now opens from its newest backup and tells you. Before, it vanished from the list and another song opened. Saves are also safer against power cuts.

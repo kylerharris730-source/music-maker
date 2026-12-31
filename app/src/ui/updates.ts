@@ -3,12 +3,13 @@
 // process (electron/updater.cjs); this only shows its state.
 import { h } from '../dom';
 import { icon } from './icons';
+import { keyNames } from '../platform.ts';
 import changelog from '../../../CHANGELOG.md?raw';
 import guide from '../../../docs/guide.md?raw';
 
 // The notes for one version from CHANGELOG.md: its "- " lines.
 export function changesIn(version: string): string[] {
-  const section = changelog.split(/^## /m).find(s => s.split(/\s/)[0] === version);
+  const section = changelog.split(/^## /m).find(s => s.split(/\s/)[0] === version.replace(/-.*/, ''));     // a beta has its version's notes
   if (!section) return [];
   return section.split(/\r?\n(?=- )/).slice(1).map(l => l.replace(/^- /, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
 }
@@ -42,7 +43,7 @@ export function showWhatsNew() {
 }
 
 export interface UpdateState {
-  kind: 'installed' | 'portable' | 'source';
+  kind: 'installed' | 'portable' | 'manual' | 'source';
   version: string;
   auto: boolean;
   status: 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'error';
@@ -81,6 +82,7 @@ export function statusText(s: UpdateState): string {
     case 'none': return 'Up to date.';
     case 'available': return s.kind === 'portable'
       ? `Version ${s.latest} is out. This portable copy cannot update itself: download the new one (or the Setup version, which updates on its own).`
+      : s.kind === 'manual' ? `Version ${s.latest} is out. Download it, quit Music Maker, and drag the new copy into Applications in place of this one. Your songs stay where they are.`
       : `Version ${s.latest} is out.`;
     case 'downloading': return `Downloading version ${s.latest ?? ''}… ${s.percent}%`;
     case 'ready': return `Version ${s.latest} is downloaded. It installs when Music Maker restarts (or the next time you close it).`;
@@ -109,7 +111,7 @@ export function keysDialog() {
     .map(l => l.slice(2).split(' | ').map(c => c.replace(/\s*\|$/, '').trim()));
   const dialog = h('dialog.keys', { 'aria-label': 'Keyboard shortcuts' },
     h('div.songs-head', {}, h('h2', {}, 'Keyboard shortcuts'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
-    h('dl.key-list', {}, ...rows.flatMap(([key, does]) => [h('dt', {}, key), h('dd', {}, does)])));
+    h('dl.key-list', {}, ...rows.flatMap(([key, does]) => [h('dt', {}, keyNames(key)), h('dd', {}, does)])));
   dialog.addEventListener('close', () => dialog.remove());
   dialog.addEventListener('keydown', e => e.stopPropagation());
   dialog.addEventListener('keyup', e => e.stopPropagation());
@@ -141,17 +143,18 @@ export function updatesDialog() {
     const items = changesIn(s.version);
     notes.replaceChildren(...(items.length ? [h('h3', {}, `What's new in ${s.version}`), changeList(items)] : []));
     where.textContent = s.kind === 'installed' ? 'Installed copy: updates itself from GitHub.'
-      : s.kind === 'portable' ? 'Portable copy: checks GitHub and tells you when a new version is out.' : '';
+      : s.kind === 'portable' ? 'Portable copy: checks GitHub and tells you when a new version is out.'
+      : s.kind === 'manual' ? 'Mac copy: checks GitHub and tells you when a new version is out.' : '';
     status.textContent = statusText(s) + (s.checked && s.status === 'none' ? ` Checked ${new Date(s.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '');
     auto.checked = s.auto;
-    (autoLabel.lastChild as HTMLElement).textContent = s.kind === 'portable'
+    (autoLabel.lastChild as HTMLElement).textContent = s.kind !== 'installed'
       ? 'Check for new versions when Music Maker starts'
       : 'Update automatically: download new versions in the background and install them on the next restart';
     autoLabel.hidden = s.kind === 'source';
     checkButton.hidden = s.kind === 'source';
     checkButton.disabled = s.status === 'checking' || s.status === 'downloading';
     actButton.hidden = !(s.status === 'available' || s.status === 'ready');
-    actButton.textContent = s.status === 'ready' ? 'Restart and update' : s.kind === 'portable' ? 'Download' : 'Download update';
+    actButton.textContent = s.status === 'ready' ? 'Restart and update' : s.kind === 'installed' ? 'Download update' : 'Download';
   }
   auto.addEventListener('change', () => void u?.setAuto(auto.checked));
   actButton.addEventListener('click', () => {

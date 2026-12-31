@@ -26,7 +26,8 @@ const outDir = join(root, 'app/public/banks');
 mkdirSync(outDir, { recursive: true });
 const tool = join(root, 'build/tools/measure_levels.exe');
 mkdirSync(dirname(tool), { recursive: true });
-execFileSync('g++', ['-std=c++11', '-O2', '-fwrapv', '-msse2', '-mfpmath=sse', 'engine/tools/measure_levels.cpp',
+const sse = process.platform === 'darwin' ? [] : ['-msse2', '-mfpmath=sse'];     // for 32-bit MinGW; a Mac's compiler refuses them
+execFileSync('g++', ['-std=c++11', '-O2', '-fwrapv', ...sse, 'engine/tools/measure_levels.cpp',
   ...engineSources, '-o', tool], { cwd: root, stdio: 'inherit' });
 const levels = execFileSync(tool, banks.map(b => join(root, 'banks', b.file)), { encoding: 'utf8' })
   .trim().split(/\r?\n/).map(Number);

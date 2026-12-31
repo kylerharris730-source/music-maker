@@ -7,6 +7,7 @@ import { confirmDialog, promptDialog } from './inline';
 import { files, type SongEntry, type SongVersion } from '../storage';
 import { DamagedSong, newSong, parseSong, serializeSong, type Song, type TrackSound } from '../song/model.ts';
 import type { History } from '../song/history.ts';
+import { binName, keyNames, mac } from '../platform.ts';
 
 export class Session {
   id: string | null = null;
@@ -295,7 +296,7 @@ export async function songsDialog(session: Session, firstSound: () => TrackSound
       h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),
     h('p.where', {}, `Saved in ${files.where}`),
     extras ? h('div.row.song-actions', {},
-      h('button', { title: 'A copy of this song with its samples, under a new name (Ctrl+Shift+S)', onclick: async () => { if (await saveAsDialog(session, extras.title(), toast)) dialog.close(); } }, 'Save as…'),
+      h('button', { title: keyNames('A copy of this song with its samples, under a new name (Ctrl+Shift+S)'), onclick: async () => { if (await saveAsDialog(session, extras.title(), toast)) dialog.close(); } }, 'Save as…'),
       h('button', { title: 'Named versions and automatic backups of this song', onclick: () => { dialog.close(); void versionsDialog(session, toast); } }, 'Versions…'),
       extras.relink && (extras.missing?.() ?? 0) > 0
         ? h('button.warn', { onclick: () => { dialog.close(); extras.relink!(); } }, `Relink ${extras.missing!()} missing sample${extras.missing!() > 1 ? 's' : ''}…`)
@@ -323,11 +324,11 @@ export async function songsDialog(session: Session, firstSound: () => TrackSound
       open.addEventListener('click', async () => {
         try { if (!current) await session.open(s.id); dialog.close(); } catch (err) { toast(`Could not open: ${(err as Error).message}`); }
       });
-      const reveal = h('button.small.quiet', { title: 'Show in File Explorer' }, 'Show');
+      const reveal = h('button.small.quiet', { title: mac ? 'Show in Finder' : 'Show in File Explorer' }, 'Show');
       reveal.addEventListener('click', () => void files.reveal(s.id));
-      const del = h('button.small.quiet', { title: 'Move to the Recycle Bin' }, 'Delete');
+      const del = h('button.small.quiet', { title: `Move to the ${binName}` }, 'Delete');
       del.addEventListener('click', async () => {
-        if (!await confirmDialog(`Move “${s.title}” to the Recycle Bin?`, 'Delete')) return;
+        if (!await confirmDialog(`Move “${s.title}” to the ${binName}?`, 'Delete')) return;
         try {
           await files.remove(s.id);
           if (current) {

@@ -10,6 +10,7 @@ import { encodeM4a } from '../audio/m4a.ts';
 import { addMidi, exportMidi, importMidi } from '../song/midi.ts';
 import { barNumber } from '../song/tempo.ts';
 import { drumSound, type Song, type TrackSound } from '../song/model.ts';
+import { mac } from '../platform.ts';
 
 export interface GameTrackInfo { name: string; wav: { seconds: number; modified: number } | null; m4a: boolean }
 export interface GameFolder { folder: string; tracks: GameTrackInfo[] }
@@ -82,7 +83,7 @@ export async function exportToGame(state: AppState, name: string, range: { start
   const folder = game ? await game.find() : null;
   if (game && folder) {
     const old = folder.tracks.find(x => x.name === name)?.wav;
-    if (old && !await confirmDialog(`Replace Cinderlift's “${name}” music (${seconds(old.seconds)}) with this ${seconds(r.seconds)} loop? The old files are copied to Documents\\Music Maker\\Game music backups first.`, 'Replace'))
+    if (old && !await confirmDialog(`Replace Cinderlift's “${name}” music (${seconds(old.seconds)}) with this ${seconds(r.seconds)} loop? The old files are copied to ${['Documents', 'Music Maker', 'Game music backups'].join(mac ? '/' : '\\')} first.`, 'Replace'))
       return { ...base, written: [], kept: false, replaced: false, lines: ['Nothing written.'] };
     const out = await game.write({ name, wav: f.wav, m4a: f.m4a });
     return {

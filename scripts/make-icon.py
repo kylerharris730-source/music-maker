@@ -1,5 +1,6 @@
 """Draws the app icon: an FM waveform on the app's dark tile. Writes
-electron/icon.ico (all Windows sizes) and electron/icon.png."""
+electron/icon.ico (all Windows sizes), electron/icon.png, and
+electron/icon-mac.png, smaller in its square as Mac icons are."""
 import math
 import sys
 from pathlib import Path
@@ -23,4 +24,8 @@ for i in range(steps + 1):
 out.mkdir(parents=True, exist_ok=True)
 img.resize((256, 256), Image.LANCZOS).save(out / 'icon.png')
 img.save(out / 'icon.ico', sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+mac = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+side = round(S * 824 / (S - 80))   # makes the tile Apple's 824 of 1024
+mac.paste(img.resize((side, side), Image.LANCZOS), ((S - side) // 2, (S - side) // 2))
+mac.save(out / 'icon-mac.png')
 print('wrote', out / 'icon.ico')

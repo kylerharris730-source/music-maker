@@ -26,6 +26,7 @@ import { audioExtensions } from './sampling';
 import { toUnit, trackSpec } from '../audio/params.ts';
 import { isMoving, liveSetting, moveSetting, settingMenu } from './moving';
 import { EdgeScroll } from './edgescroll';
+import { keyNames, zooms } from '../platform.ts';
 
 const trackHeight = 62;    // unless you set another
 const minHeight = 26, maxHeight = 260;
@@ -1437,7 +1438,7 @@ export class Arrange {
   private wheel(e: WheelEvent) {
     const s = this.state;
     const inLanes = this.lanes.contains(e.target as Node) || this.ruler.contains(e.target as Node);
-    if (e.ctrlKey && inLanes) {
+    if (zooms(e) && inLanes) {
       e.preventDefault();
       const r = this.lanes.getBoundingClientRect();
       const x = e.clientX - r.left;
@@ -1619,7 +1620,7 @@ class TrackHeader {
     this.stripe = h('div.stripe');
     this.name = h('div.track-name', { title: 'Double-click to rename' });
     this.sound = h('button.track-sound', { title: 'Choose this track’s sound in the library' });
-    this.arm = h('button.ms.arm', { title: 'Arm for recording: Record takes down every armed track at once (Ctrl+click: only this one)', 'aria-label': 'Arm for recording' }, '●') as HTMLButtonElement;
+    this.arm = h('button.ms.arm', { title: keyNames('Arm for recording: Record takes down every armed track at once (Ctrl+click: only this one)'), 'aria-label': 'Arm for recording' }, '●') as HTMLButtonElement;
     this.arm.addEventListener('click', e => state.toggleArm(id, e.ctrlKey || e.metaKey));
     this.mute = h('button.ms', { title: 'Mute', 'aria-label': 'Mute' }, 'M') as HTMLButtonElement;
     this.solo = h('button.ms', { title: 'Solo', 'aria-label': 'Solo' }, 'S') as HTMLButtonElement;

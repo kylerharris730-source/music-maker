@@ -45,6 +45,12 @@ test('without the AI app nothing is made, and without a settings file one is', (
   assert.equal(setConnected('chatgpt', server, p).state, 'on');
 }));
 
+test('on a Mac their settings are in Application Support and the user folder', () => {
+  const p = realPlaces({}, 'darwin', join('/Users', 'someone'));
+  const support = join('/Users', 'someone', 'Library', 'Application Support');
+  assert.deepEqual(p, { local: support, roaming: support, codex: join('/Users', 'someone', '.codex') });
+});
+
 test('of several Claude folders the one in use is chosen', () => places(p => {
   const old = put(join(p.roaming, 'Claude'), 'claude_desktop_config.json', '{}');
   const store = put(join(p.local, 'Packages', 'Claude_abc', 'LocalCache', 'Roaming', 'Claude'), 'claude_desktop_config.json', '{}');

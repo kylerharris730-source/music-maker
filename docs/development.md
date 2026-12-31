@@ -29,6 +29,9 @@ quick interface work. Browsers block MIDI there unless you allow it.
 | `npm run check` | TypeScript types |
 | `npm run test:dist` | After `npm run dist`: the packaged app answers an AI app over stdio, started exactly as its Connect AI window says, and its Connect buttons work with both at once |
 
+The engine tests are for Windows: they use compiler flags that a Mac with Apple
+silicon refuses. `test:app`, `check` and `test:dist` work on a Mac too.
+
 The engine tests download the reference synths (pinned by hash) into
 `build/reference/`. FM1 Open's maths files there are GPL; they are compiled
 into the tests only, never the engine.
@@ -103,14 +106,43 @@ an instrument, raise its version number and keep the old folder.
 
 Add the version's notes to `CHANGELOG.md` (a `## x.y.z` section: they become
 the release notes and the app's *What's new* note after it updates), then bump
-the version and push its tag. GitHub Actions builds both .exe files and
-publishes the release, which installed copies pick up within a few hours (or at
-their next start):
+the version and push its tag. GitHub Actions builds both .exe files and both Mac
+.dmg files and publishes them together, which installed Windows copies pick up
+within a few hours (or at their next start):
 
 ```
 npm version patch
 git push --follow-tags
 ```
 
-`npm run dist` builds the same files locally into `release/` without
+To let people try a version first, use `npm version 1.2.0-beta.1` instead. It is
+published as a pre-release with the notes of 1.2.0: anyone can download it, but
+no installed copy updates to it.
+
+`npm run dist` builds the .exe files locally into `release/` without
 publishing.
+
+To try the builds first, run the workflow by hand on any branch (**Actions →
+Release → Run workflow**). The files are kept with the run and nothing is
+published unless **publish** is ticked.
+
+## The Mac version
+
+There is one codebase. What differs is small and in few places:
+
+| Where | What |
+| --- | --- |
+| `app/src/platform.ts` | Names of keys and places, and Ctrl+click. Write shortcuts as `Ctrl+…` and pass them through `keyNames()`; menu hints and the guide's table already are |
+| `electron/main.cjs` | The menu bar, and asking for the microphone |
+| `electron/updater.cjs` | The Mac copy is `manual`: it checks for updates but can't install them |
+| `electron/ai-apps.cjs`, `connect.cjs` | Where AI apps keep their settings; copies run from a disk image |
+| `package.json` (`build.mac`), `scripts/entitlements.mac.plist` | Packaging and permissions |
+
+The Mac job in `release.yml` packs the `dist/` that the Windows job built, then
+runs `test:dist` on the result. On a Mac, `npm run dist:mac` does it all; it needs
+Emscripten and Xcode's command line tools.
+
+**Signing** needs an Apple Developer account. Then: take `identity` and
+`notarize` out of `build.mac`, add a `zip` target (updates come from it), give the
+Mac job electron-builder's certificate and Apple ID secrets, publish the zips and
+`latest-mac.yml` too, and make `kind` in `updater.cjs` `installed` on a Mac.

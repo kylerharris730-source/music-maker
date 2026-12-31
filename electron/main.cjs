@@ -1,6 +1,6 @@
 // The desktop window. It serves the built app from dist/ over an app:// scheme,
 // because audio worklets and WebAssembly need a secure origin and fetch().
-const { app, BrowserWindow, protocol, net, session, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, protocol, net, session, ipcMain, dialog, Menu, systemPreferences } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { registerSongFiles } = require('./songs.cjs');
@@ -81,7 +81,8 @@ function createWindow() {
 //   write: plays every sound, edits a song, then closes the window at once;
 //   read:  reopens and reports the song, which must match what was written.
 // The same settings folder however the app is run (from this folder, or the
-// installed or portable app, whose name is "Music Maker"): %APPDATA%\music-maker.
+// installed or portable app, whose name is "Music Maker"): %APPDATA%\music-maker,
+// or ~/Library/Application Support/music-maker on a Mac.
 if (!process.env.MUSIC_MAKER_PROFILE) app.setPath('userData', path.join(app.getPath('appData'), 'music-maker'));
 if (process.env.MUSIC_MAKER_PROFILE) {
   app.setPath('userData', path.join(process.env.MUSIC_MAKER_PROFILE, 'user'));
@@ -284,6 +285,15 @@ function smokeTest(win, mode) {
 // Groups the window under its own taskbar button and icon, not Electron's.
 if (process.platform === 'win32') app.setAppUserModelId('MusicMaker.App');
 
+// A Mac shows its menu bar all the time, and copy and paste in text boxes work
+// through it. This is Electron's own menu without Reload (Cmd+R) and the
+// developer tools. Keys the page uses itself never reach it.
+if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([
+  { role: 'appMenu' }, { role: 'editMenu' },
+  { label: 'View', submenu: [{ role: 'togglefullscreen' }] },
+  { role: 'windowMenu' },
+]));
+
 app.whenReady().then(() => {
   protocol.handle('app', request => {
     const { pathname } = new URL(request.url);
@@ -301,8 +311,12 @@ app.whenReady().then(() => {
   };
   // Choosing which speakers to play through.
   const speakers = permission => permission === 'speaker-selection';
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, done, details) =>
-    done(midi(permission) || speakers(permission) || (permission === 'media' && micOnly(details))));
+  // macOS asks the person once as well, and gives silence, not an error, without a yes.
+  const micAllowed = async () => process.platform !== 'darwin' || !!process.env.MUSIC_MAKER_SMOKE || systemPreferences.askForMediaAccess('microphone');
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, done, details) => {
+    if (permission === 'media' && micOnly(details)) return void micAllowed().then(done, () => done(false));
+    done(midi(permission) || speakers(permission));
+  });
   session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) =>
     midi(permission) || speakers(permission) || (permission === 'media' && micOnly(details)));
   registerSongFiles();

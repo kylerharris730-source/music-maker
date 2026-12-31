@@ -10,6 +10,7 @@ import { bend, lanePoints, laneValue } from '../song/curve.ts';
 import { barsBetween, tempoAt, type TempoPoint } from '../song/tempo.ts';
 import { formatParam, fromUnit, toUnit, type ParamSpec } from '../audio/params.ts';
 import { findTrack, maxTempo, minTempo, type AutomationPoint, type Song } from '../song/model.ts';
+import { zooms } from '../platform.ts';
 
 const pad = 10;     // px above and below the line's range
 const hit = 7;      // px around a point that grabs it
@@ -390,7 +391,7 @@ class Row {
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
       const v = s.song.view;
-      if (e.ctrlKey) {
+      if (zooms(e)) {
         const anchor = this.beatOf(pos(e).x);
         const zoom = Math.max(4, Math.min(400, v.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
         s.history.setView({ zoom, scrollBeat: Math.max(0, anchor - pos(e).x / zoom) });

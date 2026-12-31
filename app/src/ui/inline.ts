@@ -1,6 +1,7 @@
 // Small shared pieces: an in-place text editor (Electron has no prompt()),
 // a confirm dialog, a context menu, and canvas sizing.
 import { h } from '../dom';
+import { keyNames } from '../platform.ts';
 
 export function editInPlace(anchor: HTMLElement | DOMRect, value: string, done: (text: string | null) => void) {
   const r = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : anchor;
@@ -67,7 +68,7 @@ export function contextMenu(x: number, y: number, items: (MenuItem | string | nu
     if (!item) { menu.append(h('div.menu-sep')); continue; }
     if (typeof item === 'string') { menu.append(h('div.menu-title', {}, item)); continue; }
     const b = h(`button.menu-item${item.danger ? '.danger' : ''}`, { role: 'menuitem', disabled: item.disabled ?? false, title: item.title },
-      h('span', {}, item.label), item.hint ? h('kbd', {}, item.hint) : null);
+      h('span', {}, item.label), item.hint ? h('kbd', {}, keyNames(item.hint)) : null);
     b.addEventListener('click', () => { close(); item.action(); });
     menu.append(b);
   }

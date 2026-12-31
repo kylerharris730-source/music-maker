@@ -7,6 +7,7 @@ import { audioSetting, measuredRoundTrip, roundTrip, setRoundTrip, type BufferSi
 import { findTestSignal, longestDelay, testSeconds, testSignal } from '../audio/latency.ts';
 import type { Bits } from '../audio/wav.ts';
 import type { AppState } from './state';
+import { mac, systemName } from '../platform.ts';
 
 // Plays the test sound and times its way back in, in seconds.
 async function measure(st: AppState): Promise<number> {
@@ -35,12 +36,14 @@ async function measure(st: AppState): Promise<number> {
   }
 }
 
+const usual = (what: 'input' | 'output') => mac ? `The Mac’s usual ${what}` : `Windows’ usual ${what}`;
+
 export function audioSettingsDialog(st: AppState, flush: () => Promise<boolean>) {
   const status = h('p.audio-status', { role: 'status', 'aria-live': 'polite' });
   const say = (text: string) => { status.textContent = text; };
   const ms = h('input.round-trip', { type: 'number', min: '0', max: '1000', step: '0.1', 'aria-label': 'Round trip in milliseconds' }) as HTMLInputElement;
   const how = h('span.muted-text.round-trip-how');
-  const reset = h('button.small', { type: 'button', title: 'Forget the measurement and go by what Windows reports' }, 'Use estimate') as HTMLButtonElement;
+  const reset = h('button.small', { type: 'button', title: `Forget the measurement and go by what ${systemName} reports` }, 'Use estimate') as HTMLButtonElement;
   const showTrip = () => {
     const measured = measuredRoundTrip();
     ms.value = String(Math.round(roundTrip(st.engine.context) * 10000) / 10);
@@ -49,8 +52,8 @@ export function audioSettingsDialog(st: AppState, flush: () => Promise<boolean>)
   };
   ms.addEventListener('change', () => { const v = Number(ms.value); if (ms.value !== '' && v >= 0 && v <= 1000) setRoundTrip(v / 1000); showTrip(); });
   reset.addEventListener('click', () => { setRoundTrip(null); showTrip(); });
-  const input = deviceSelect('audioinput', () => 'Windows’ usual input', () => audioSetting.input, name => { audioSetting.input = name; st.inputs.restart(); showTrip(); st.notify('transport'); });
-  const output = deviceSelect('audiooutput', () => 'Windows’ usual output', () => audioSetting.output, name => {
+  const input = deviceSelect('audioinput', () => usual('input'), () => audioSetting.input, name => { audioSetting.input = name; st.inputs.restart(); showTrip(); st.notify('transport'); });
+  const output = deviceSelect('audiooutput', () => usual('output'), () => audioSetting.output, name => {
     audioSetting.output = name;
     showTrip();
     void st.engine.setOutput(name).then(() => { say(st.engine.outputProblem ?? ''); showTrip(); });
@@ -84,7 +87,7 @@ export function audioSettingsDialog(st: AppState, flush: () => Promise<boolean>)
     showTrip();
   });
   const ctx = st.engine.context;
-  const facts = `Sound runs at 44.1 kHz with a ${Math.round(ctx.baseLatency * ctx.sampleRate)}-frame buffer (${(ctx.baseLatency * 1000).toFixed(1)} ms); Windows reports another ${((ctx.outputLatency || 0) * 1000).toFixed(0)} ms after it.`;
+  const facts = `Sound runs at 44.1 kHz with a ${Math.round(ctx.baseLatency * ctx.sampleRate)}-frame buffer (${(ctx.baseLatency * 1000).toFixed(1)} ms); ${systemName} reports another ${((ctx.outputLatency || 0) * 1000).toFixed(0)} ms after it.`;
   const row = (label: string, ...items: Node[]) => [h('span.caption', {}, label), h('div.row', {}, ...items)];
   const dialog = h('dialog.audio-settings', { 'aria-label': 'Audio settings' },
     h('div.songs-head', {}, h('h2', {}, 'Audio settings'), h('button.icon-button', { onclick: () => dialog.close(), 'aria-label': 'Close' }, icon('close'))),

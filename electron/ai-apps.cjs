@@ -16,12 +16,13 @@ const EXTENSION = 'local.mcpb.kyler.music-maker';      // the id Claude gives ou
 const BACKUP = '.before-music-maker';
 
 // Tests, and the app when it runs with a throwaway profile, use folders of their own.
-function realPlaces(env = process.env) {
+function realPlaces(env = process.env, platform = process.platform, user = os.homedir()) {
   const p = env.MUSIC_MAKER_PROFILE;
-  const home = p ? path.join(p, 'home') : os.homedir();
+  const home = p ? path.join(p, 'home') : user;
+  const support = !p && platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : null;
   return {
-    local: p ? path.join(p, 'local') : env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
-    roaming: p ? path.join(p, 'roaming') : env.APPDATA || path.join(home, 'AppData', 'Roaming'),
+    local: p ? path.join(p, 'local') : support || env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
+    roaming: p ? path.join(p, 'roaming') : support || env.APPDATA || path.join(home, 'AppData', 'Roaming'),
     codex: (!p && env.CODEX_HOME) || path.join(home, '.codex'),
   };
 }
@@ -31,7 +32,7 @@ const modified = file => { try { return fs.statSync(file).mtimeMs; } catch { ret
 const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // Claude has kept its settings in three places, by version and by how it was
-// installed, and an old folder can stay behind: the one in use changed last.
+// installed (on a Mac only one), and an old folder can stay behind: the one in use changed last.
 function claudeFolder({ local, roaming }) {
   const found = [
     ...list(path.join(local, 'Claude-Data')).filter(n => /^claude_/i.test(n)).map(n => path.join(local, 'Claude-Data', n)),

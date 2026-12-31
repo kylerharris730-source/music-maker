@@ -7,7 +7,7 @@ roll again. Music Maker gives an ordinary AI chat the instruments, the mixer and
 the piano roll instead. You say what you want in plain words, and it writes the
 song in front of you: real notes, on real tracks, that you can change.
 
-[**Download for Windows**](https://github.com/kylerharris730-source/music-maker/releases/latest) · [Connect your AI](#connect-your-ai) · [The full studio](#a-full-studio-with-or-without-the-ai) · [Guide](docs/guide.md)
+[**Download for Windows or Mac**](https://github.com/kylerharris730-source/music-maker/releases/latest) · [Connect your AI](#connect-your-ai) · [The full studio](#a-full-studio-with-or-without-the-ai) · [Guide](docs/guide.md)
 
 ## Hear it
 
@@ -73,8 +73,9 @@ to edit and nothing to paste.
 
 1. **Install Music Maker** from the
    [latest release](https://github.com/kylerharris730-source/music-maker/releases/latest)
-   and open it. Choose **Setup**. (It isn't signed, so Windows may say *Windows
-   protected your PC*: click **More info**, then **Run anyway**.)
+   and open it. On Windows, choose **Setup**. (It isn't signed, so Windows may say
+   *Windows protected your PC*: click **More info**, then **Run anyway**.) On a
+   Mac, see [below](#on-a-mac).
 2. **Click Connect AI**, at the right of the panel tabs, then **Connect** beside
    Claude, ChatGPT, or both. They work side by side on the same song.
 3. **Quit that AI app and open it again**, start a new chat, and keep Music Maker
@@ -107,6 +108,23 @@ the rest as it was. The version from before is kept beside it, with
 
 Then say what you like and what you don't, the way you would to a bandmate, and
 it reworks the song.
+
+## On a Mac
+
+The Mac version is new. It is the same app, built from the same code.
+
+1. Download the `.dmg` for your Mac: **arm64** for Apple silicon (M1 and later),
+   **x64** for Intel. **Apple menu → About This Mac** says which you have.
+2. Open it and drag **Music Maker** into **Applications**.
+3. Open it from there. It isn't signed with an Apple certificate, so macOS stops
+   it the first time. Go to **System Settings → Privacy & Security**, scroll down
+   and click **Open Anyway**.
+
+It tells you when a new version is out, but can't install it by itself: download
+it and drag it into Applications over the old one. Your songs stay where they
+are. macOS may ask for the microphone and Documents again after that.
+
+Shortcuts use **Cmd** where this page and the guide say Ctrl, and **Option** for Alt.
 
 ## A full studio, with or without the AI
 

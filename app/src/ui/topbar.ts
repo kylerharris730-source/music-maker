@@ -5,6 +5,7 @@ import { editInPlace } from './inline';
 import type { AppState } from './state';
 import type { Meter } from '../engine';
 import { barAt, secondsAt, signatureAt, tempoAt } from '../song/tempo.ts';
+import { keyNames } from '../platform.ts';
 
 export interface TopBarActions {
   playStop(): void;
@@ -55,9 +56,9 @@ export class TopBar {
       });
     });
     this.saveText = h('span.save-state', {}, '');
-    const songs = h('button.icon-button', { title: 'Songs (Ctrl+O)', 'aria-label': 'Songs' }, icon('folder'));
+    const songs = h('button.icon-button', { title: keyNames('Songs (Ctrl+O)'), 'aria-label': 'Songs' }, icon('folder'));
     songs.addEventListener('click', () => actions.songs());
-    const exportButton = h('button.icon-button', { title: 'Export to Cinderlift, WAV or MIDI (Ctrl+E)', 'aria-label': 'Export' }, icon('export'));
+    const exportButton = h('button.icon-button', { title: keyNames('Export to Cinderlift, WAV or MIDI (Ctrl+E)'), 'aria-label': 'Export' }, icon('export'));
     exportButton.addEventListener('click', () => actions.exportSong());
     const settings = h('button.icon-button', { title: 'Audio settings: devices, buffer, recording format and latency', 'aria-label': 'Audio settings' }, icon('gear'));
     settings.addEventListener('click', () => actions.audioSettings());
@@ -118,7 +119,7 @@ export class TopBar {
       else state.do({ type: 'setSong', timeSignature: [a, b] }, 'Time signature');
     });
 
-    this.library = h('button.library-button', { title: 'Show or hide the sound library (Ctrl+F searches it)' }, icon('library'), h('span.label', {}, 'Sounds')) as HTMLButtonElement;
+    this.library = h('button.library-button', { title: keyNames('Show or hide the sound library (Ctrl+F searches it)') }, icon('library'), h('span.label', {}, 'Sounds')) as HTMLButtonElement;
     this.library.addEventListener('click', () => actions.toggleLibrary());
     const volume = h('input.master-volume', { type: 'range', min: '0', max: '1.5', step: '0.01', 'aria-label': 'Master volume',
       title: 'Master volume (this computer only; not saved in the song)' }) as HTMLInputElement;
@@ -169,8 +170,8 @@ export class TopBar {
     if (this.title.textContent !== song.title) this.title.textContent = song.title;
     this.undo.disabled = !s.history.canUndo;
     this.redo.disabled = !s.history.canRedo;
-    this.undo.title = s.history.canUndo ? `Undo ${s.history.undoLabel} (Ctrl+Z)` : 'Nothing to undo';
-    this.redo.title = s.history.canRedo ? `Redo ${s.history.redoLabel} (Ctrl+Shift+Z)` : 'Nothing to redo';
+    this.undo.title = s.history.canUndo ? `Undo ${s.history.undoLabel} (${keyNames('Ctrl+Z')})` : 'Nothing to undo';
+    this.redo.title = s.history.canRedo ? `Redo ${s.history.redoLabel} (${keyNames('Ctrl+Shift+Z')})` : 'Nothing to redo';
     const playing = s.engine.playing;
     this.play.replaceChildren(icon(playing ? 'stop' : 'play'));
     this.play.setAttribute('aria-label', playing ? 'Stop' : 'Play');

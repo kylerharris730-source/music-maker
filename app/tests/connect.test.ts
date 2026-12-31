@@ -9,6 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { terminalCommand } from '../src/claude/connect.ts';
+import { keyNames } from '../src/platform.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const index = join(root, 'mcp', 'index.mjs');
@@ -60,10 +61,18 @@ test('with the app closed it still lists its tools, and a call says to open the 
   assert.match(call.result.content[0].text, /not running: open it/);
 });
 
-test('without APPDATA the server looks in AppData/Roaming', { skip: process.platform !== 'win32' }, () => {
+test('without APPDATA the server looks where the app keeps its settings', { skip: !['win32', 'darwin'].includes(process.platform) }, () => {
   const { APPDATA: _, MUSIC_MAKER_BRIDGE: __, ...env } = process.env;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', "import { bridgeFile } from './mcp/server.mjs'; process.stdout.write(bridgeFile());"], { cwd: root, env, encoding: 'utf8' });
-  assert.equal(r.stdout, join(homedir(), 'AppData', 'Roaming', 'music-maker', 'claude-bridge.json'), r.stderr);
+  const settings = process.platform === 'darwin' ? join('Library', 'Application Support') : join('AppData', 'Roaming');
+  assert.equal(r.stdout, join(homedir(), settings, 'music-maker', 'claude-bridge.json'), r.stderr);
+});
+
+test('shortcuts are named for the keyboard they are on', () => {
+  assert.equal(keyNames('Ctrl+Z, Ctrl+Shift+Z', true), 'Cmd+Z, Cmd+Shift+Z');
+  assert.equal(keyNames('Alt+wheel, or Ctrl+wheel over the keys', true), 'Option+wheel, or Cmd+wheel over the keys');
+  assert.equal(keyNames('Shift+R', true), 'Shift+R');
+  assert.equal(keyNames('Ctrl+Z', false), 'Ctrl+Z');
 });
 
 test('the terminal commands quote the paths', () => {

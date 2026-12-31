@@ -13,6 +13,7 @@ import { drumForNote, drumParts, kickPresets, kitPart, matchingPreset, presetSet
 import type { ParamSpec } from '../audio/params.ts';
 import type { Note, Region, Track } from '../song/model.ts';
 import { barsBetween } from '../song/tempo.ts';
+import { keyNames, zooms } from '../platform.ts';
 
 const nameWidth = 112;
 const rulerHeight = 18;
@@ -90,7 +91,7 @@ export class StepGrid {
       h('label.tool', {}, h('span.caption', {}, 'Step'), this.stepSelect),
       h('label.tool', { title: `How many steps the pattern has before it repeats (1 to ${maxSteps})` }, h('span.caption', {}, 'Length'), this.lengthInput, h('span.muted-text', {}, 'steps')),
       h('label.tool', { title: 'Plays every second step later: 50% is straight, 66% a triplet feel, 75% the most' }, h('span.caption', {}, 'Swing'), this.swing, this.swingText),
-      h('div.tool', { title: 'Step size on screen. Also Ctrl+wheel; Shift+wheel scrolls sideways' }, h('span.caption', {}, 'Zoom'),
+      h('div.tool', { title: keyNames('Step size on screen. Also Ctrl+wheel; Shift+wheel scrolls sideways') }, h('span.caption', {}, 'Zoom'),
         h('button.small', { 'aria-label': 'Smaller steps', onclick: () => this.setCell(this.geometry().cell / 1.2) }, '−'),
         h('button.small', { 'aria-label': 'Bigger steps', onclick: () => this.setCell(this.geometry().cell * 1.2) }, '+'),
         this.fitButton),
@@ -409,7 +410,7 @@ export class StepGrid {
     this.wrap.addEventListener('pointerdown', () => { this.heldUntil = performance.now() + 3000; });
     this.wrap.addEventListener('wheel', e => {
       this.heldUntil = performance.now() + 3000;
-      if (e.ctrlKey) {
+      if (zooms(e)) {
         e.preventDefault();
         const b = c.getBoundingClientRect();
         const cell = this.geometry().cell, next = cell * Math.exp(-e.deltaY * 0.0025);

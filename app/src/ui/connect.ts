@@ -2,6 +2,7 @@
 // connect the Claude and ChatGPT apps to the open song, and what to paste to do it by hand.
 import { h } from '../dom';
 import { icon } from './icons';
+import { mac } from '../platform.ts';
 import { serverName, terminalCommand, variable, type AiId, type AiStatus, type Connection } from '../claude/connect.ts';
 
 interface AiConnection {
@@ -37,7 +38,8 @@ const names: Record<AiId, string> = { claude: 'Claude', chatgpt: 'ChatGPT' };
 
 function describe(id: AiId, s: AiStatus, portable: boolean, changed: boolean): { on: boolean; label: string; button: string | null; note: string } {
   const name = names[id];
-  const restart = `Now quit ${name} and open it again. If it has an icon by the clock, right-click that and choose Quit.`;
+  const restart = mac ? `Now quit ${name} with Cmd+Q and open it again. Closing its window isn't enough.`
+    : `Now quit ${name} and open it again. If it has an icon by the clock, right-click that and choose Quit.`;
   const off = (label: string, note: string, button: string | null = 'Connect') => ({ on: false, label, button, note });
   if (s.state === 'on') return {
     on: true, label: 'Connected', button: 'Disconnect',
@@ -46,6 +48,7 @@ function describe(id: AiId, s: AiStatus, portable: boolean, changed: boolean): {
   if (s.extension) return { on: true, label: 'Connected', button: null, note: 'Through the extension you installed. To disconnect, turn it off in Claude.' };
   if (s.state === 'missing') return off('Not found', `Install the ${name} desktop app and open it once, then come back here.`, null);
   if (s.state === 'unreadable') return off('Not connected', `${name}'s settings file can't be changed safely, so it was left alone. Use the steps below.`, null);
+  if (portable && mac) return off('Not connected', 'Move Music Maker to your Applications folder and open it from there to connect.', null);
   if (portable) return off('Not connected', id === 'claude' ? 'This is the portable copy: use the steps below.' : 'This is the portable copy: install the Setup version to connect ChatGPT.', null);
   if (s.state === 'broken') return off('Needs reconnecting', 'It was connected to a copy of Music Maker that has moved or gone.', 'Reconnect');
   return off('Not connected', changed ? restart : `Adds Music Maker to ${name}'s settings. Nothing else in them changes.`);
@@ -87,12 +90,16 @@ export function connectDialog() {
     h('ol', {},
       h('li', {}, 'In the Claude app, open ', h('b', {}, 'Settings → Desktop app'), ' and click ', h('b', {}, 'Manage'), ' next to Extensions. (In older versions: Settings → Extensions.)'),
       h('li', {}, 'Click ', h('b', {}, 'Advanced settings'), ', then ', h('b', {}, 'Install Extension…')),
-      h('li', {}, 'Paste this into the File name box and click ', h('b', {}, 'Open'), ':', value(extension)),
+      mac ? h('li', {}, 'Press ', h('b', {}, 'Cmd+Shift+G'), ', paste this, press Return and click ', h('b', {}, 'Open'), ':', value(extension))
+        : h('li', {}, 'Paste this into the File name box and click ', h('b', {}, 'Open'), ':', value(extension)),
       h('li', {}, 'Click ', h('b', {}, 'Install'), ', then start a new chat.')),
     h('button', { onclick: () => void ai.showExtension() }, 'Show the file'),
   ] : [h('p', {}, 'The Claude extension has not been built: run npm run build.')];
 
-  const noPath = () => [
+  const noPath = () => mac ? [
+    h('p', {}, 'This copy is running from its disk image or from Downloads, a place that goes when it closes, so an AI app would lose it.'),
+    h('p', {}, 'Quit Music Maker, drag it to your Applications folder and open it from there.'),
+  ] : [
     h('p', {}, 'This is the portable copy. It runs from a temporary folder that goes when it closes, so ChatGPT, Codex and Claude Code would lose it.'),
     h('p', {}, 'Install the Setup version of Music Maker to connect them. The Claude app works with either.'),
     h('button', { onclick: () => void window.appUpdates?.openPage() }, 'Releases page'),

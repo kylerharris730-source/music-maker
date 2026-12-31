@@ -10,6 +10,9 @@
 // what antivirus programs object to), so it only checks and says when a new
 // version is out, with a link to the download.
 //
+// The Mac copy only checks too: macOS lets an app replace itself only when it
+// is signed with an Apple developer certificate, and ours is not.
+//
 // Settings: <userData>/updates.json. A log of every check: <userData>/updates.log.
 const { app, ipcMain, shell, net, BrowserWindow } = require('electron');
 const fs = require('node:fs');
@@ -37,8 +40,9 @@ function log(level, ...parts) {
 const logger = { info: (...a) => log('info', ...a), warn: (...a) => log('warn', ...a), error: (...a) => log('error', ...a), debug: () => {} };
 
 // installed: the Setup build, which updates itself. portable: the single .exe.
-// source: run from the project folder (npm start, the desktop shortcut).
-const kind = !app.isPackaged ? 'source' : process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'installed';
+// manual: the Mac app, replaced by hand. source: run from the project folder (npm start, the desktop shortcut).
+const kind = !app.isPackaged ? 'source' : process.platform === 'darwin' ? 'manual'
+  : process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'installed';
 
 // What the page shows. status: idle, checking, none (up to date), available,
 // downloading, ready (installs on restart), error.
@@ -48,11 +52,11 @@ function set(changes) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('updates:state', state);
 }
 
-// "1.2.3" > "1.2.0"
+// "1.2.3" > "1.2.0", and "1.2.0" > "1.2.0-beta.1"
 function newer(a, b) {
   const pa = String(a).replace(/^v/, '').split(/[.-]/).map(Number), pb = String(b).replace(/^v/, '').split(/[.-]/).map(Number);
   for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
-  return false;
+  return !String(a).includes('-') && String(b).includes('-');
 }
 
 let updater = null;
@@ -85,14 +89,14 @@ async function check() {
     try { await installedUpdater().checkForUpdates(); } catch (err) { logger.error(err); set({ status: 'error', error: friendly(err) }); }
     return state;
   }
-  // portable: ask GitHub for the latest release and compare.
+  // portable and manual: ask GitHub for the latest release and compare.
   set({ status: 'checking', error: null });
   try {
     const r = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'music-maker' } });
     if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
     const release = await r.json();
     const latest = String(release.tag_name || '').replace(/^v/, '');
-    logger.info('portable check', { current: state.version, latest });
+    logger.info(`${kind} check`, { current: state.version, latest });
     set({ status: latest && newer(latest, state.version) ? 'available' : 'none', latest: latest || null, checked: Date.now(), page: release.html_url || releasesPage });
   } catch (err) { logger.error(err); set({ status: 'error', error: friendly(err) }); }
   return state;
@@ -120,7 +124,7 @@ function registerUpdates({ beforeInstall }) {
   ipcMain.handle('updates:openPage', () => shell.openExternal(state.page));
   if (kind === 'source') return;
   // The first check waits for the window to settle; then every few hours.
-  // The portable copy checks only if its box is ticked; the installed one always
+  // The portable and Mac copies check only if their box is ticked; the installed one always
   // checks, and downloads only if "Update automatically" is on.
   const scheduled = () => { if (kind === 'installed' || readSettings().auto) void check(); };
   setTimeout(scheduled, 8000);
@@ -128,7 +132,7 @@ function registerUpdates({ beforeInstall }) {
 }
 
 async function download() {
-  if (kind === 'portable') { await shell.openExternal(state.page); return state; }
+  if (kind === 'portable' || kind === 'manual') { await shell.openExternal(state.page); return state; }
   if (kind !== 'installed' || state.status !== 'available') return state;
   set({ status: 'downloading', percent: 0 });
   try { await installedUpdater().downloadUpdate(); } catch (err) { logger.error(err); set({ status: 'error', error: friendly(err) }); }

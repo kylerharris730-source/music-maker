@@ -26,6 +26,7 @@ import type { SamplerValues } from '../song/commands.ts';
 import type { Notes } from '../notes';
 import { settingControl } from './moving';
 import type { AppState } from './state';
+import { keyNames, zooms } from '../platform.ts';
 
 // The typing keys that play pads 1-16 at the keyboard's home octave (A = C4).
 const padKeys = ['A', 'W', 'S', 'E', 'D', 'F', 'T', 'G', 'Y', 'H', 'U', 'J', 'K', 'O', 'L', 'P'];
@@ -249,7 +250,7 @@ export class SamplerPanel {
       h('div.row', {},
         info ? h('span.muted-text', {}, `${(info.frames / sampleRate).toFixed(2)} s · ${info.channels === 2 ? 'stereo' : 'mono'}${info.source ? ` · ${info.source}` : ''}`) : null,
         h('div.segmented', { role: 'group', 'aria-label': 'View' }, ...views),
-        h('button.small.quiet', { title: 'Show the whole sample (Ctrl+wheel zooms)', onclick: () => { this.range = null; this.redraw(); } }, 'Fit')));
+        h('button.small.quiet', { title: keyNames('Show the whole sample (Ctrl+wheel zooms)'), onclick: () => { this.range = null; this.redraw(); } }, 'Fit')));
 
     const audio = this.audio;
     const ownSamples = s.mode === 'chop' && s.slices.some(x => x.sample !== undefined);
@@ -816,7 +817,7 @@ export class SamplerPanel {
       e.preventDefault();
       const audio = this.audio!;
       const span = g.b - g.a;
-      if (e.ctrlKey || !this.range) {
+      if (zooms(e) || !this.range) {
         const at = this.frameOf(xOfEvent(e), g.w, g.a, g.b);
         const next = Math.max(256, Math.min(audio.frames, span * Math.exp(e.deltaY * 0.002)));
         const a = Math.max(0, Math.min(audio.frames - next, at - (at - g.a) * next / span));

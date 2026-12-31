@@ -221,6 +221,8 @@ the call (`app/src/claude/bridge.ts`).
 
 ## Keys
 
+On a Mac, read Cmd for Ctrl and Option for Alt.
+
 | Key | Does |
 | --- | --- |
 | A W S E D F T G Y H U J K O L P ; ' | Piano keys, from C |

@@ -11,6 +11,7 @@ import { regionNotesInSong, type Command, type NoteInput } from '../song/command
 import { chordsByBar, nameChord } from '../song/analysis.ts';
 import { findRegion, quantized, type ControlKind, type Note, type Region, type Song, type Track } from '../song/model.ts';
 import { barAt, barsBetween } from '../song/tempo.ts';
+import { keyNames, zooms } from '../platform.ts';
 
 const keysWidth = 54;
 const barStrip = 22;
@@ -224,7 +225,7 @@ export class PianoRoll {
       h('div.tool', {}, h('span.caption', {}, 'Transpose'), transpose(-12), transpose(-1), transpose(1), transpose(12)),
       h('div.tool', {}, h('span.caption', {}, 'Scale'), root, scale, lock),
       h('label.tool', {}, h('span.caption', {}, 'Lane'), lane),
-      h('div.tool', { title: 'Row height. Also Alt+wheel, or Ctrl+wheel over the keys' }, h('span.caption', {}, 'Height'),
+      h('div.tool', { title: keyNames('Row height. Also Alt+wheel, or Ctrl+wheel over the keys') }, h('span.caption', {}, 'Height'),
         h('button.small', { onclick: () => this.zoomRows(-1), 'aria-label': 'Shorter rows' }, '−'),
         h('button.small', { onclick: () => this.zoomRows(1), 'aria-label': 'Taller rows' }, '+')),
     );
@@ -666,11 +667,11 @@ export class PianoRoll {
     });
     c.addEventListener('wheel', e => {
       e.preventDefault();
-      if (e.altKey || (e.ctrlKey && pos(e).x < keysWidth)) {
+      if (e.altKey || (zooms(e) && pos(e).x < keysWidth)) {
         this.zoomRows(e.deltaY < 0 ? 1 : -1);
         return;
       }
-      if (e.ctrlKey) {
+      if (zooms(e)) {
         const at = this.beatOf(pos(e).x);
         const zoom = Math.min(600, Math.max(10, this.zoom * Math.exp(-e.deltaY * 0.0025)));
         this.state.history.setView({ rollZoom: zoom });
