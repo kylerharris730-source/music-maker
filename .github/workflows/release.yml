@@ -70,7 +70,6 @@ jobs:
             release/Music-Maker-Setup-*.exe.blockmap
             release/Music-Maker-*-portable.exe
             release/latest.yml
-            release/beta.yml
           if-no-files-found: error
           compression-level: 0
 
@@ -105,7 +104,6 @@ jobs:
 
   publish:
     needs: [windows, mac]
-    if: github.ref_type == 'tag' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,20 +112,25 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
+      - name: Every file is there
+        run: |
+          v=$(node -p "require('./package.json').version")
+          files=("files/release-windows/Music-Maker-Setup-$v.exe" "files/release-windows/Music-Maker-Setup-$v.exe.blockmap" "files/release-windows/Music-Maker-$v-portable.exe" "files/release-windows/latest.yml"
+            "files/release-mac/Music-Maker-$v-mac-arm64.dmg" "files/release-mac/Music-Maker-$v-mac-x64.dmg" "files/app/build/mcpb/Music-Maker.mcpb")
+          ls -l "${files[@]}"
+          mkdir upload && mv "${files[@]}" upload/
       - name: Publish the release
+        if: github.ref_type == 'tag' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(node -p "require('./package.json').version")
           node scripts/release-notes.mjs "$v" > notes.md
-          case "$v" in *-*) channel=beta; kind=--prerelease;; *) channel=latest; kind=--latest;; esac
-          files=("files/release-windows/Music-Maker-Setup-$v.exe" "files/release-windows/Music-Maker-Setup-$v.exe.blockmap" "files/release-windows/Music-Maker-$v-portable.exe" "files/release-windows/$channel.yml"
-            "files/release-mac/Music-Maker-$v-mac-arm64.dmg" "files/release-mac/Music-Maker-$v-mac-x64.dmg" "files/app/build/mcpb/Music-Maker.mcpb")
-          ls -l "${files[@]}"
+          case "$v" in *-*) kind=--prerelease;; *) kind=--latest;; esac
           if gh release view "v$v" > /dev/null 2>&1; then
-            gh release upload "v$v" "${files[@]}" --clobber
+            gh release upload "v$v" upload/* --clobber
             gh release edit "v$v" --notes-file notes.md
           else
-            gh release create "v$v" "${files[@]}" --title "Music Maker $v" --notes-file notes.md --verify-tag $kind
+            gh release create "v$v" upload/* --title "Music Maker $v" --notes-file notes.md --verify-tag $kind
           fi
           gh release view "v$v" --json assets -q '.assets[].name'
