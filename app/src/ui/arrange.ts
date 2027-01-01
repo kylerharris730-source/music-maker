@@ -3,7 +3,7 @@
 import { h } from '../dom';
 import { icon } from './icons';
 import { kitItems, kitName, newKitTrack } from './kits';
-import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog, type MenuItem } from './inline';
+import { contextMenu, context2d, editInPlace, fitCanvas, promptDialog, snapSwitch, type MenuItem } from './inline';
 import { regionColor, trackColor, type AppState } from './state';
 import { addSoundTrack } from './instruments';
 import { recordedName } from '../audio/instruments.ts';
@@ -46,7 +46,7 @@ type Drag =
 
 const snaps: [string, string][] = [
   ['', 'By the zoom'], ['-1', 'Bar'], ['2', '1/2'], ['1', '1/4'], ['0.5', '1/8'], ['0.25', '1/16'], ['0.125', '1/32'],
-  [String(2 / 3), '1/4 triplet'], [String(1 / 3), '1/8 triplet'], [String(1 / 6), '1/16 triplet'], ['0', 'Off'],
+  [String(2 / 3), '1/4 triplet'], [String(1 / 3), '1/8 triplet'], [String(1 / 6), '1/16 triplet'],
 ];
 const signatures = ['2/4', '3/4', '4/4', '5/4', '6/8', '7/8', '9/8', '12/8'];
 
@@ -76,6 +76,7 @@ export class Arrange {
   private rowCache: { song: Song; rows: Row[]; tops: number[] } | null = null;
   private overview: Overview;
   private snapSelect: HTMLSelectElement;
+  private snapSwitch: ReturnType<typeof snapSwitch>;
   private overviewButton: HTMLButtonElement;
   private headerDrop: HTMLElement;
   private headerDrag: { id: number; y0: number; moving: boolean; target: { index: number; folder: number | null } | { into: number } | null } | null = null;
@@ -110,15 +111,20 @@ export class Arrange {
       const n = this.state.song.markers.length + 1;
       this.state.do({ type: 'addMarker', beat: this.snap(this.state.playhead), name: `Marker ${n}` });
     });
-    this.snapSelect = h('select.small', { title: 'The grid that regions, sections and points jump to while you drag them. Hold Shift to go free of it.' },
+    this.snapSwitch = snapSwitch(state);
+    this.snapSelect = h('select.small', { 'aria-label': 'Grid', title: 'The grid that regions, sections and points jump to while you drag them. Hold Shift to go free of it.' },
       ...snaps.map(([value, name]) => h('option', { value }, name))) as HTMLSelectElement;
-    this.snapSelect.addEventListener('change', () => { state.history.setView({ snap: this.snapSelect.value === '' ? undefined : Number(this.snapSelect.value) }); this.snapSelect.blur(); });
+    this.snapSelect.addEventListener('change', () => {
+      state.history.setView({ snap: this.snapSelect.value === '' ? undefined : Number(this.snapSelect.value) });
+      state.setSnapping(true);     // choosing a grid is asking for it
+      this.snapSelect.blur();
+    });
     this.overviewButton = h('button.small.toggle', { title: 'Show the whole song in a strip above the timeline' }, 'Overview') as HTMLButtonElement;
     this.overviewButton.addEventListener('click', () => state.history.setView({ overview: state.song.view.overview === false }));
     this.overview = new Overview(state, () => this.lanes.clientWidth / this.zoom);
     const empty = h('div.empty-arrange', {}, h('p', {}, 'No tracks yet.'), h('p', {}, 'Pick a sound in the library, or press ', h('strong', {}, '+ Track'), '.'));
     this.element = h('section.arrange', {},
-      h('div.arrange-corner', {}, h('div.row', {}, addTrack, addMarker, this.overviewButton), h('label.row.snap-row', {}, h('span.caption', {}, 'Snap'), this.snapSelect)),
+      h('div.arrange-corner', {}, h('div.row', {}, addTrack, addMarker, this.overviewButton), h('div.row.snap-row', {}, this.snapSwitch.element, this.snapSelect)),
       this.overview.canvas,
       this.ruler,
       h('div.track-headers-clip', {}, this.headers, this.headerDrop),
@@ -223,7 +229,8 @@ export class Arrange {
     const want: HTMLElement[] = [];
     this.element.classList.toggle('no-overview', song.view.overview === false);
     this.overviewButton.setAttribute('aria-pressed', String(song.view.overview !== false));
-    const snap = song.view.snap === undefined ? '' : String(song.view.snap);
+    this.snapSwitch.update();
+    const snap = song.view.snap ? String(song.view.snap) : '';
     if (![...this.snapSelect.options].some(o => o.value === snap)) this.snapSelect.append(h('option', { value: snap }, `${+Number(snap).toFixed(3)} beats`));
     if (document.activeElement !== this.snapSelect) this.snapSelect.value = snap;
     for (const row of rows) {
@@ -1390,7 +1397,7 @@ export class Arrange {
     const raw = d.side === 'fadeIn' ? this.beatOf(x) - r.start : r.start + r.length - this.beatOf(x);
     const other = d.side === 'fadeIn' ? r.audio.fadeOut ?? 0 : r.audio.fadeIn ?? 0;
     const step = s.stepAt(r.start);
-    const snapped = free ? raw : Math.round(raw / step) * step;
+    const snapped = free || !s.snapping ? raw : Math.round(raw / step) * step;
     const length = Math.max(0, Math.min(r.length - other, snapped));
     s.history.preview([{ type: 'updateRegion', id: r.id, props: { audio: { [d.side]: length } } }]);
   }

@@ -7,6 +7,7 @@ import { describe as label, History } from '../src/song/history.ts';
 import { barAt, barCeil, barNumber, barsBetween, barStart, beatAtSeconds, secondsAt, secondsBetween, tempoAt } from '../src/song/tempo.ts';
 import { cutLane, lanePoints, laneValue, tidyLane } from '../src/song/curve.ts';
 import { audioSound, findRegion, findTrack, newSong, parseSong, playedVelocity, quantized, serializeSong, type Song } from '../src/song/model.ts';
+import { AppState } from '../src/ui/state.ts';
 import { oneRegion, run, sound } from './helpers.ts';
 
 const near = (a: number, b: number, what = '', eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${what} ${a} is not ${b}`);
@@ -226,4 +227,29 @@ test('an audio clip cut in a song that changes tempo carries on where it was', (
   const r = apply(t.song, { type: 'addRegion', trackId: t.created!, region: { start: 2, length: 8, audio: { sample: s.created!, offset: 1 } } });
   song = apply(r.song, { type: 'splitRegion', id: r.created!, beat: 6 }).song;
   near(findTrack(song, t.created!)!.regions[1].audio!.offset, 1 + 1 + 2);
+});
+
+test('with snap off, a place in the song is exactly where you put it', () => {
+  const st = new AppState(new History(newSong()), {} as never, []);
+  st.history.setView({ snap: 1 });
+  assert.equal(st.snapBeat(5.37), 5);
+  assert.equal(st.stepAt(5), 1);
+  st.setSnapping(false);
+  assert.equal(st.snapBeat(5.37), 5.37);
+  assert.equal(st.snapBeat(5.37, true), 5.37);
+  assert.equal(st.snapBeat(-1), 0, 'but never before the song');
+  assert.ok(st.stepAt(5) < 0.05);
+  assert.equal(st.grid, 1, 'the grid you chose is still drawn, and is back when you switch it on');
+  st.setSnapping(true);
+  assert.equal(st.snapBeat(5.37), 5);
+});
+
+test('a song saved with the old grid "Off" opens with snap off, and can be switched on', () => {
+  const st = new AppState(new History(newSong()), {} as never, []);
+  st.history.setView({ snap: 0 });
+  assert.equal(st.snapping, false);
+  assert.equal(st.snapBeat(5.37), 5.37);
+  st.setSnapping(true);
+  assert.equal(st.snapping, true);
+  assert.notEqual(st.snapBeat(5.37), 5.37);
 });

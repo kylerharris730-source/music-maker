@@ -396,6 +396,11 @@ async function boot() {
       case 'KeyX': keyboard.shiftOctave(1); break;
       case 'KeyC': keyboard.setVelocity(keyboard.velocity - 10); break;
       case 'KeyV': keyboard.setVelocity(keyboard.velocity + 10); break;
+      case 'KeyN':
+        if (e.repeat) break;
+        state.setSnapping(!state.snapping);
+        state.toast(state.snapping ? 'Snap on: drags land on the grid' : 'Snap off: things go exactly where you drag them');
+        break;
       case 'Tab': if (!e.repeat) keyboard.setSustain(true, e.timeStamp); break;
       case 'ArrowDown': if (state.focus === 'browser') browser.step(1); else return; break;
       case 'ArrowUp': if (state.focus === 'browser') browser.step(-1); else return; break;

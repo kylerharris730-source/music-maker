@@ -15,6 +15,10 @@ diff or back up. Every time a song is opened, its previous file is copied to
 - **Regions:** drag to move (Alt+drag copies), drag the right edge to resize,
   the top-right corner to repeat, the left edge to trim. Double-click an empty
   lane for a new one; double-click a region to open it in the piano roll.
+- **Snap:** the button beside the grid menu, or N, turns snapping to the beat
+  off and on, for clips and their edges, fades, loops, takes, warp pins, notes and
+  automation alike. It stays how you leave it. Holding Shift while you drag a
+  clip or note goes free just once. Sections keep to whole bars.
 - **Piano roll:** Ctrl+click or double-click to add a note, drag to move,
   drag a note's end to resize, double-click a note to delete it. The lane below
   edits velocity, vibrato, bend and pedal. Quantize is kept apart from what you
@@ -228,6 +232,7 @@ On a Mac, read Cmd for Ctrl and Option for Alt.
 | A W S E D F T G Y H U J K O L P ; ' | Piano keys, from C |
 | Z / X | Octave down / up |
 | C / V | Softer / harder |
+| N | Snap to the grid on / off |
 | Tab (hold) | Sustain pedal |
 | Space | Play / stop |
 | R | Record / stop |
@@ -240,7 +245,7 @@ On a Mac, read Cmd for Ctrl and Option for Alt.
 | Ctrl+J | Merge the selected regions, or write out a looped one |
 | Ctrl+T | Split regions at the playhead |
 | Ctrl+A | Select all (regions or notes, whichever panel you clicked last) |
-| Arrows (piano roll) | Transpose (Shift: octave), move by the snap (Shift: bar) |
+| Arrows (piano roll) | Transpose (Shift: octave), move by the grid (Shift: bar) |
 | Up / Down (library) | Previous / next sound |
 | Ctrl+F | Search sounds |
 | Ctrl+O | Songs |

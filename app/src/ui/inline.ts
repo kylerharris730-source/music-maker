@@ -2,6 +2,7 @@
 // a confirm dialog, a context menu, and canvas sizing.
 import { h } from '../dom';
 import { keyNames } from '../platform.ts';
+import type { AppState } from './state';
 
 export function editInPlace(anchor: HTMLElement | DOMRect, value: string, done: (text: string | null) => void) {
   const r = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : anchor;
@@ -56,6 +57,15 @@ export function promptDialog(message: string, value: string, action: string): Pr
     dialog.showModal();
     input.select();
   });
+}
+
+// The switch for the grid, beside each of its menus.
+export function snapSwitch(state: AppState): { element: HTMLButtonElement; update: () => void } {
+  const element = h('button.small.toggle', { title: 'Snap to the grid while dragging (N). Off: clips, their edges, notes and points go exactly where you put them. Holding Shift does that for one drag.' }, 'Snap') as HTMLButtonElement;
+  element.addEventListener('click', () => { state.setSnapping(!state.snapping); element.blur(); });
+  const update = () => element.setAttribute('aria-pressed', String(state.snapping));
+  update();
+  return { element, update };
 }
 
 export interface MenuItem { label: string; action: () => void; danger?: boolean; disabled?: boolean; hint?: string; title?: string }

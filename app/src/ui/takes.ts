@@ -65,7 +65,7 @@ export class TakesEditor {
   // Song beats, on the grid unless free; the clip's own edges count as grid.
   private snapped(x: number, r: Region, free: boolean) {
     const beats = this.beatsAt(x, r);
-    if (free) return r.start + beats;
+    if (free || !this.st.snapping) return r.start + beats;
     const at = Math.max(r.start, Math.min(r.start + r.length, this.st.snapBeat(r.start + beats)));
     const edge = beats > r.length - 6 * r.length / this.width ? r.start + r.length : beats < 6 * r.length / this.width ? r.start : at;
     return edge;

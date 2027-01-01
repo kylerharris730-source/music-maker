@@ -1,7 +1,7 @@
 // The piano roll: edit the notes of one region, with a lane below for
 // velocity, mod wheel, pitch bend or sustain pedal.
 import { h } from '../dom';
-import { contextMenu, context2d, editInPlace, fitCanvas } from './inline';
+import { contextMenu, context2d, editInPlace, fitCanvas, snapSwitch } from './inline';
 import { EdgeScroll } from './edgescroll';
 import { editorSwitch } from './editorswitch';
 import { canStep, stepRows } from '../audio/drums.ts';
@@ -75,6 +75,7 @@ export class PianoRoll {
   private chords: { tracks: Song['tracks']; signatures: unknown; names: string[] } | null = null;
   private redraw: () => void;
   private controls = {} as Record<string, HTMLElement>;
+  private snapSwitch!: ReturnType<typeof snapSwitch>;
   private switcher: { element: HTMLElement; update: () => void };
 
   constructor(state: AppState) {
@@ -115,7 +116,7 @@ export class PianoRoll {
   }
   // A beat of region r to the lines of the grid, which start again at every bar.
   private snap(r: Region, beat: number, free = false, floor = false) {
-    if (free) return beat;
+    if (free || !this.state.snapping) return beat;
     const at = r.start + beat, bar = barAt(this.state.song, Math.max(0, at));
     const g = this.snapSetting === -1 ? bar.length : this.snapSetting, x = (at - bar.start) / g;
     const to = (floor ? Math.floor(x + 1e-9) : Math.round(x)) * g;
@@ -189,9 +190,10 @@ export class PianoRoll {
       const all = this.regions;
       for (const r of all) s.do({ type: 'updateRegion', id: r.id, props: { quantize: { swing: Number(qSwing.value) / 100 } } }, 'Swing', `swing:${all[0].id}`);
     });
-    const snap = h('select.grid-size', { 'aria-label': 'Snap' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
+    this.snapSwitch = snapSwitch(s);
+    const snap = h('select.grid-size', { 'aria-label': 'Grid' }, ...grids.map(([label, v]) => h('option', { value: String(v) }, label))) as HTMLSelectElement;
     snap.value = String(this.snapSetting);
-    snap.addEventListener('change', () => { this.snapSetting = Number(snap.value); prefs.set('snap', this.snapSetting); this.draw(); });
+    snap.addEventListener('change', () => { this.snapSetting = Number(snap.value); prefs.set('snap', this.snapSetting); s.setSnapping(true); });
     const transpose = (by: number) => h('button.small', { onclick: () => this.transpose(by), title: `Transpose ${by > 0 ? 'up' : 'down'} ${Math.abs(by) === 12 ? 'an octave' : 'a semitone'}` },
       `${by > 0 ? '+' : '−'}${Math.abs(by)}`);
     const root = h('select', { 'aria-label': 'Scale key' }, ...noteNames.map((n, i) => h('option', { value: String(i) }, n))) as HTMLSelectElement;
@@ -221,7 +223,7 @@ export class PianoRoll {
       h('div.tool', {}, tools, ghosts),
       h('label.tool', {}, h('span.caption', {}, 'Quantize'), qGrid, qStrength, qValue),
       h('label.tool', { title: 'Plays every second 1/8 or 1/16 later: 50% is straight, 66% a triplet feel. Works with quantize on.' }, h('span.caption', {}, 'Swing'), qSwing, qSwingValue),
-      h('label.tool', {}, h('span.caption', {}, 'Snap'), snap),
+      h('div.tool', {}, this.snapSwitch.element, snap),
       h('div.tool', {}, h('span.caption', {}, 'Transpose'), transpose(-12), transpose(-1), transpose(1), transpose(12)),
       h('div.tool', {}, h('span.caption', {}, 'Scale'), root, scale, lock),
       h('label.tool', {}, h('span.caption', {}, 'Lane'), lane),
@@ -253,6 +255,7 @@ export class PianoRoll {
     const c = this.controls as { name: HTMLElement; qGrid: HTMLSelectElement; qStrength: HTMLInputElement; qValue: HTMLElement; qSwing: HTMLInputElement; qSwingValue: HTMLElement };
     if (!r) return;
     this.switcher.update();
+    this.snapSwitch.update();
     const more = this.regions.length - 1, ghosts = this.state.song.view.ghosts;
     c.name.textContent = (r.name || this.state.editingRegion!.track.name) + (more ? ` +${more}` : '');
     c.name.title = more ? `Rename region. ${more} more selected in the timeline ${more === 1 ? 'is' : 'are'} edited along with it` : 'Rename region';
@@ -775,6 +778,7 @@ export class PianoRoll {
 
   private resizeNotes(d: Extract<Drag, { kind: 'resize' }>, x: number, free: boolean) {
     const s = this.state;
+    free ||= !s.snapping;
     const dx = (x - d.x0) / this.zoom;
     s.history.preview(this.inBase(d.ids).map(({ region, notes }): Command => {
       const changes = notes.map(n => {

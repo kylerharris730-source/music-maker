@@ -23,6 +23,10 @@ export function soundOf(s: Sound): TrackSound {
   return { name: s.name, source: `${s.bankName}, voice ${s.index + 1}`, patch: patchToBase64(s.data), engine: 'fm1', trimDb: s.trimDb };
 }
 
+// Whether drags land on the grid, kept on this computer for every song.
+const snapKey = 'snap.on';
+const store = typeof localStorage === 'undefined' ? null : localStorage;
+
 export class AppState {
   readonly history: History;
   readonly engine: Engine;
@@ -43,6 +47,7 @@ export class AppState {
   inputs!: Inputs;             // set by main
   record: () => void = () => {};   // set by main: starts or ends a recording
   private listeners = new Set<(why: Why) => void>();
+  private snapOn = store?.getItem(snapKey) !== 'false';
 
   constructor(history: History, engine: Engine, sounds: Sound[]) {
     this.history = history;
@@ -88,11 +93,20 @@ export class AppState {
     if (snap === undefined) return zoom >= 70 ? 0.25 : zoom >= 22 ? 1 : 'bar';
     return snap === -1 ? 'bar' : snap;
   }
-  // The grid's step at a beat, in beats (none: the smallest a drag can make).
-  stepAt(beat: number): number { const g = this.grid; return g === 'bar' ? this.barAt(beat).length : g || 1 / 64; }
-  // The grid line nearest a beat. fine: no coarser than a sixteenth. Lines are counted from each bar's start.
+  // Whether drags land on the grid, in the timeline, the piano roll and every strip.
+  // (Songs from before the switch can have a timeline grid of 0, which was its "Off".)
+  get snapping(): boolean { return this.snapOn && this.song.view.snap !== 0; }
+  setSnapping(on: boolean) {
+    this.snapOn = on;
+    store?.setItem(snapKey, String(on));
+    if (on && this.song.view.snap === 0) this.history.setView({ snap: undefined });
+    this.notify('view');
+  }
+  // The grid's step at a beat, in beats (not snapping: the smallest a drag can make).
+  stepAt(beat: number): number { const g = this.snapping ? this.grid : 0; return g === 'bar' ? this.barAt(beat).length : g || 1 / 64; }
+  // The grid line nearest a beat; the beat itself when not snapping. fine: no coarser than a sixteenth. Lines are counted from each bar's start.
   snapBeat(beat: number, fine = false): number {
-    let g = this.grid;
+    let g = this.snapping ? this.grid : 0;
     if (fine && (g === 'bar' || g > 0.25)) g = 0.25;
     beat = Math.max(0, beat);
     if (g === 'bar') return barRound(this.song, beat);

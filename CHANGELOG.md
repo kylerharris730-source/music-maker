@@ -6,6 +6,7 @@ release page. Newest first; a version's heading is `## x.y.z`.
 ## 0.8.0
 
 - Music Maker runs on Macs, both Apple silicon and Intel. It is the same app with the same sounds, and songs move between Windows and Mac. The Mac version says when an update is out but can't install it by itself.
+- Snap can be switched off: press N, or the Snap button beside the grid menu in the timeline and the piano roll. Clips, their start and end, fades, notes and automation then go exactly where you drag them, until you switch it back on.
 
 ## 0.7.1
 

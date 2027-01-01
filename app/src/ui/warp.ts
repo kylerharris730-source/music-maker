@@ -4,7 +4,7 @@
 // The strip shows the clip as it plays, on the song's beat grid, with the
 // recording's hits as ticks along the top. Double-click to pin a point
 // (the first pin also pins the clip's start); drag a pin to move that point of
-// the recording to another beat (snapping to 16ths; Shift for free);
+// the recording to another beat (snapping to 16ths; free with Shift or Snap off);
 // double-click or right-click a pin to remove it.
 import { h } from '../dom';
 import { context2d, contextMenu, fitCanvas } from './inline';
@@ -157,7 +157,7 @@ export class WarpStrip {
       const c = now.audio;
       const rect = this.canvas.getBoundingClientRect();
       let beats = this.beatsAt(ev.clientX - rect.left, now);
-      if (!ev.shiftKey) beats = Math.round((now.start + beats) * 4) / 4 - now.start;
+      if (!ev.shiftKey && st.snapping) beats = Math.round((now.start + beats) * 4) / 4 - now.start;
       const list = c.warp!.map(m => ({ ...m }));
       const startBeat = clipTimeToBeat(c, c.offset);
       const lo = i > 0 ? list[i - 1].beat + 1 / 32 : -Infinity, hi = i + 1 < list.length ? list[i + 1].beat - 1 / 32 : Infinity;
