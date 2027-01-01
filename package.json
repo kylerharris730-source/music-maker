@@ -1,6 +1,6 @@
 {
   "name": "music-maker",
-  "version": "0.8.0-beta.1",
+  "version": "0.8.0-beta.2",
   "private": true,
   "description": "A music maker for Cinderlift, built around the FM-1's six-operator FM synth.",
   "type": "module",
